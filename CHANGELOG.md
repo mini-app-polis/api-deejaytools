@@ -1,3 +1,16 @@
+# [1.50.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.49.0...v1.50.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.14.4 ([1c9ff29](https://github.com/mini-app-polis/api-deejaytools/commit/1c9ff2915a3f289b56e273cfe66f13b9ef83314e))
+* **memory:** fix glibc's mmap threshold so freed song buffers return to the system ([0136550](https://github.com/mini-app-polis/api-deejaytools/commit/013655064ddfb1f97ff56e1934b60631a1e3df90))
+
+
+### Features
+
+* **ci:** build, test, release and deploy through the canonical pipeline, running the service from its GHCR image ([526203b](https://github.com/mini-app-polis/api-deejaytools/commit/526203ba2a6d5f9c016c460887ea9145862ae9ed))
+
 # [1.49.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.48.3...v1.49.0) (2026-12-01)
 
 
