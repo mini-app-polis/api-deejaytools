@@ -33,7 +33,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 |-------|------|
 | `GET /` | public — redirects to `/docs` (Swagger UI); the OpenAPI schema is at `/openapi.json` |
 | `GET /health` | public — always `200 {"status":"ok"}`, liveness only |
-| `GET /version` | public — package version and deployed commit, for the post-deploy smoke test and the web app's `useApiVersion` hook |
+| `GET /version` | public — package version and the commit the image was built from, for the pipeline's verify stage, deejaytools.com's live contract suite and the web app's `useApiVersion` hook |
 | `GET /internal/tick` | `x-tick-secret` header matching `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps); `403` when `TICK_SECRET` is unset |
 | `POST /v1/auth/sync` | authenticated-only — upserts the `users` row and provisions the principal |
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
@@ -212,13 +212,29 @@ refused.
 
 ## Deployment
 
-Railway, building the root Dockerfile, whose CMD runs migrations, then the
-principal backfill, then uvicorn. The service's settings — builder,
-healthcheck, restart policy, limits, and the variables it reads — are
-declared in `.railway/railway.ts` and applied to production by CI, as infra
-applies Terraform: the `dev` → `main` pull request is planned and, once
-merged, applied — removals only with the `allow-destroy` label. Development
-keeps its dashboard settings (`.railway/README.md`).
+The canonical pipeline in mini-app-polis/.github builds, tests, releases
+and deploys this service, called from `.github/workflows/ci.yml` with the
+`api-service` profile. It builds the root Dockerfile, whose CMD runs
+migrations, then the principal backfill, then uvicorn, into an image; a
+push to `dev` deploys that image to development, and a release on `main`
+deploys it to production behind the `production` GitHub Environment. The
+deploy pushes the image to GHCR (`ghcr.io/mini-app-polis/api-deejaytools`),
+moves the environment's tag (`:development` or `:production`) to it and
+asks Railway for a deployment of the service, which runs that tag; Railway
+does not build this repository or deploy from a branch. The pipeline's
+verify stage then checks `/health` and `/version`, and two jobs after it in
+`ci.yml` check that an authenticated route refuses without a token and, on
+`dev`, ask deejaytools.com to run its live contract suite. The checks that
+need the database beyond pytest (the drizzle baseline, the web app's
+schemas against `docs/openapi.json`, the conformance suite) run in the
+pipeline's integration stage, from `scripts/integration_checks.sh`.
+
+The service's settings — its image source, healthcheck, restart policy,
+limits, and the variables it reads — are declared in `.railway/railway.ts`
+and applied to production by CI, as infra applies Terraform: the `dev` →
+`main` pull request is planned and, once merged, applied — removals only
+with the `allow-destroy` label. Development keeps its dashboard settings
+(`.railway/README.md`).
 Configuration comes from this repo's own Doppler project, whose configs
 hold the names in `.env.example`.
 Discord notifications (`DISCORD_WEBHOOK_URL`, optionally

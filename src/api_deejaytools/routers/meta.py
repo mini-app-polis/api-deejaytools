@@ -30,7 +30,8 @@ class VersionResponse(BaseModel):
 
     version: str = Field(..., description="Package version.")
     commit: str | None = Field(
-        None, description="Git commit Railway built from; null outside Railway."
+        None,
+        description="Git commit the image was built from; null outside a pipeline build.",
     )
 
 
@@ -80,10 +81,10 @@ async def health() -> dict[str, str]:
     summary="Deployed version",
     description=(
         "The package version and the commit this deploy was built from. "
-        "Intentionally public and unversioned: the post-deploy smoke test "
-        "(.github/workflows/deployed.yml) waits for `commit` to be the "
-        "deploy it was triggered by. The web app reads it to show the API's "
-        "version."
+        "Intentionally public and unversioned: the pipeline's verify stage "
+        "reads `version`, deejaytools.com's live contract suite waits for "
+        "`commit` to be the commit it was asked to test, and the web app "
+        "reads it to show the API's version."
     ),
     response_model=VersionResponse,
 )
@@ -91,7 +92,7 @@ async def version() -> dict[str, str | None]:
     """The deployed version and commit. Intentionally public."""
     return {
         "version": __version__,
-        "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA"),
+        "commit": os.environ.get("SOURCE_COMMIT") or None,
     }
 
 

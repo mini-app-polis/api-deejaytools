@@ -19,6 +19,14 @@
 // repositories, so this file manages api-deejaytools and nothing else.
 // Removing the service from this file would delete it on the next apply.
 //
+// The service runs an image, never a branch: the canonical pipeline's build
+// stage builds the Dockerfile, and its deploy stage pushes that image to
+// GHCR, moves the environment's tag (`:production` here) to it and asks
+// Railway for a deployment. This file says where the image comes from; the
+// pipeline says what that image is. With no GitHub source Railway has no
+// branch to deploy from, and with auto-updates off it never moves to a
+// newer tag on its own.
+//
 // The start command is the image's CMD (Dockerfile), and is deliberately not
 // declared here as well: two declarations are two to keep in step.
 //
@@ -42,7 +50,7 @@
 // tests/unit/test_railway_variables.py fails when a Settings field is
 // neither declared here nor listed there as deliberately left out.
 
-import { defineRailway, github, preserve, project, service } from "railway/iac";
+import { defineRailway, image, preserve, project, service } from "railway/iac";
 
 export const partial = "api-deejaytools";
 
@@ -76,9 +84,9 @@ export default defineRailway((ctx) => {
   }
 
   const api = service("api-deejaytools", {
-    source: github("mini-app-polis/api-deejaytools", { branch: "main" }),
-    // Root Dockerfile with digest-pinned bases and a non-root user (CD-021).
-    build: { builder: "DOCKERFILE" as const, dockerfilePath: "Dockerfile" },
+    source: image("ghcr.io/mini-app-polis/api-deejaytools:production", {
+      autoUpdates: { type: "disabled" },
+    }),
     replicas: { [REGION]: 1 },
     domains: [{ domain: "api.deejaytools.com", port: 3001 }],
     deploy: {

@@ -7,9 +7,12 @@ app; it needs a running server. Its route ledger
 ([`conformance/harness/route-ledger.ts`](../conformance/harness/route-ledger.ts))
 fails the run unless every route in the fixed contract table
 ([`conformance/harness/routes.ts`](../conformance/harness/routes.ts)) was
-called at least once. CI runs it in the `test` job of
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml), after pytest,
-and it gates like everything else.
+called at least once. CI runs it in the canonical pipeline's integration
+stage, after pytest, through
+[`scripts/integration_checks.sh`](../scripts/integration_checks.sh)
+(`integration-commands` in
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), and it gates
+like everything else.
 
 Prerequisites: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 22 or
 later (pnpm through corepack, pinned by `conformance/package.json`), and a

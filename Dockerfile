@@ -1,6 +1,7 @@
-# The API's image. Railway builds it from here, so the base image,
+# The API's image. The canonical pipeline's build stage builds it from here,
+# and Railway runs that image (.railway/railway.ts), so the base image,
 # interpreter patch and system packages are recorded in the repo instead of
-# inferred by the builder at build time (CD-021).
+# inferred by a builder at build time (CD-021).
 #
 # Base images are pinned by digest (CD-022) — the same python and uv digests
 # as db-ops. To move to a newer patch, look up the tag's current digest and
@@ -27,6 +28,10 @@
 # 32 MiB), so song chunks, assembled songs and Drive transfers land in the
 # arenas, and a worker holds its busiest moment's memory until it restarts
 # (docs/OPERATIONS.md, "Memory").
+#
+# SOURCE_COMMIT is the commit the image is built from, which the build stage
+# passes as a build argument and GET /version reports. Empty outside a
+# pipeline build.
 
 FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 
@@ -51,6 +56,10 @@ COPY src ./src
 COPY scripts ./scripts
 COPY migrations ./migrations
 RUN uv sync --locked --no-dev
+
+# After the layers above, so a new commit reuses them.
+ARG SOURCE_COMMIT=""
+ENV SOURCE_COMMIT=${SOURCE_COMMIT}
 
 # CD-023: the final stage runs unprivileged. Song upload chunks are written under /tmp/dj-upload-chunks, which an
 # unprivileged user can create.

@@ -15,7 +15,7 @@
 #
 # PG_DUMP overrides the pg_dump command. pg_dump refuses a server newer than
 # itself, so CI runs the one inside the Postgres service container instead
-# (see .github/workflows/ci.yml).
+# (see scripts/integration_checks.sh).
 #
 # Regenerating the baseline (only ever from drizzle's result, never by hand):
 #   REGENERATE=1 PGURL=... scripts/check_baseline.sh
