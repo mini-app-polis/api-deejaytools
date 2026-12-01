@@ -60,14 +60,31 @@ Memory is most of the service's Railway bill: Railway charges for what the
 container holds, every minute, whether or not it is busy. An idle worker
 holds about 165 MB.
 
-A song upload is assembled in memory (up to 100 MB), tagged and sent to
-Drive in worker threads (`asyncio.to_thread`). glibc gives each thread its
-own malloc arena and keeps freed memory in it, which is the likely reason
-the service grew from 0.66 GB after a deploy to 4.1 GB in November 2026,
-while its CPU stayed near idle. The Dockerfile sets `MALLOC_ARENA_MAX=2`
-so the threads share two arenas and freed buffers are reused. A worker that
-still grows upload after upload points at the assembly itself, which would
-then need to stream from the chunk files instead.
+A song upload is read in chunks of up to 10 MB, assembled in memory (up to
+100 MB), stored, tagged and sent to Drive, much of it in worker threads
+(`asyncio.to_thread`); the song-length pass downloads whole files from
+Drive. Every step makes buffers of several megabytes. glibc gives each
+thread a malloc arena and keeps freed memory in it, and by default it
+raises the size from which a buffer gets its own mapping to the largest
+buffer freed so far (up to 32 MiB), so after the first upload these
+buffers are carved from the arenas. Freed, they stay with the worker,
+fragmented: a worker climbs to the memory of its busiest moment within a
+day or two of a deploy and holds it until it restarts, while its CPU stays
+near idle.
+
+The Dockerfile sets two glibc variables against this:
+
+- `MALLOC_ARENA_MAX=2`: the threads share two arenas, so the small
+  allocations are reused rather than spread over one arena per thread.
+- `MALLOC_MMAP_THRESHOLD_=131072`: every buffer of 128 KiB or more gets a
+  mapping of its own and is returned to the system when freed. In a
+  simulation of the upload path (threads assembling, re-encoding and
+  copying 3–25 MB songs among long-lived small objects), a process with
+  only `MALLOC_ARENA_MAX=2` climbed to about 400 MB and stayed there;
+  with the threshold fixed it stayed near 40 MB.
+
+A worker that still grows upload after upload with both set points at
+something holding the bytes, not the allocator.
 
 ## Sleeping when idle
 
