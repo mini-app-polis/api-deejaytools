@@ -47,6 +47,14 @@ def _is_refused_recipient(error: Exception) -> bool:
     return _has_reason(error, "invalidSharingRequest")
 
 
+def _is_unauthorized_child(error: Exception) -> bool:
+    """Whether Drive refused because the folder holds a file the app cannot
+    write (``appNotAuthorizedToChild``): one put there outside the app, which
+    the app's Drive scope does not reach. Retrying cannot change that answer
+    until the file is moved out."""
+    return _has_reason(error, "appNotAuthorizedToChild")
+
+
 async def _holds_folder_role(db: AsyncSession, event_id: str, user_id: str) -> bool:
     """Whether the person is the event's DJ or event manager now."""
     held = (
@@ -139,6 +147,12 @@ async def _run_share_folder_job(db: AsyncSession, job: _Job) -> None:
             raise DriveJobRefused(
                 f"{job.kind}: Drive refuses to share the event folder with the "
                 f"address of user {user_id} (invalidSharingRequest)"
+            )
+        if _is_unauthorized_child(error):
+            raise DriveJobRefused(
+                f"{job.kind}: Drive refuses to share event folder {folder_id}: "
+                "it holds a file added outside the app, which the app cannot "
+                "share (appNotAuthorizedToChild)"
             )
         raise error
     if not result.shared:
