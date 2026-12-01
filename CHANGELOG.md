@@ -1,3 +1,16 @@
+# [1.49.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.48.3...v1.49.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** bump the minor-and-patch group with 5 updates ([36f4219](https://github.com/mini-app-polis/api-deejaytools/commit/36f42192e599b0aa8ff29af2c39c2d3a243f85ce))
+* **drive-jobs:** fail an event folder share at once when the folder holds a file added outside the app ([ef9cfe4](https://github.com/mini-app-polis/api-deejaytools/commit/ef9cfe4f352e90f82cf42c69a61c8671997dd2ee))
+
+
+### Features
+
+* **partners:** link a partner to the account their email belongs to, so the owner's songs are shared with them ([aefe886](https://github.com/mini-app-polis/api-deejaytools/commit/aefe886585522d17dbec15da8dbf0804f877ff43))
+
 ## [1.48.3](https://github.com/mini-app-polis/api-deejaytools/compare/v1.48.2...v1.48.3) (2026-11-26)
 
 
