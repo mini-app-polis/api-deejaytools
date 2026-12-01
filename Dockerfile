@@ -19,8 +19,14 @@
 #
 # MALLOC_ARENA_MAX caps glibc's per-thread malloc arenas. Song uploads are
 # assembled, tagged and sent in worker threads (asyncio.to_thread), and each
-# thread's arena kept the freed buffers, so a worker's memory only grew
-# between deploys (docs/OPERATIONS.md, "Memory").
+# arena keeps the buffers freed into it.
+#
+# MALLOC_MMAP_THRESHOLD_ fixes the size from which glibc gives a buffer its
+# own mapping, returned to the system when it is freed, at 128 KiB. Left to
+# glibc, the threshold rises to the largest buffer freed so far (up to
+# 32 MiB), so song chunks, assembled songs and Drive transfers land in the
+# arenas, and a worker holds its busiest moment's memory until it restarts
+# (docs/OPERATIONS.md, "Memory").
 
 FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 
@@ -33,6 +39,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     WEB_CONCURRENCY=2 \
     MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
     PATH="/app/.venv/bin:${PATH}"
 
 # Dependencies first, so a code-only change reuses this layer. The version
