@@ -158,7 +158,7 @@ Always **200**; there are no error responses.
 
 **Auth:** public
 
-**Purpose:** The running build: package version and the commit the deploy was built from. Called by the post-deploy smoke test (`.github/workflows/deployed.yml`, which waits for `commit` to be the deploy it was triggered by) and by the web app's `useApiVersion` hook.
+**Purpose:** The running build: package version and the commit the deploy was built from. Read by the pipeline's verify stage (`version`), by deejaytools.com's live contract suite (which waits for `commit` to be the commit it was asked to test) and by the web app's `useApiVersion` hook.
 
 **Path params / Query params:** none
 
@@ -170,7 +170,7 @@ Always **200**; there are no error responses.
 { "version": "…", "commit": "…" }
 ```
 
-`commit` is `RAILWAY_GIT_COMMIT_SHA`, `null` outside Railway.
+`commit` is `SOURCE_COMMIT`, which the pipeline's build stage bakes into the image; `null` outside a pipeline build.
 
 **Errors:** none.
 

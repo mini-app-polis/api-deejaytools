@@ -1,168 +1,135 @@
 name: CI
 
+# The canonical pipeline, from mini-app-polis/.github at its current major
+# (that repository's README, "The canonical pipeline"), with this
+# repository's inputs: api-service, an image deployed to the Railway
+# service api-deejaytools. Every stage is a job of this one run, so the
+# run's graph shows every stage of a commit with its result: lint, unit,
+# integration and security, build, then on dev a deploy to development and
+# on main the release and its deploy to production, each verified.
+#
+# Two jobs follow the pipeline, at its post-deploy extension point: a smoke
+# test of the API that is now live, and on dev the request to deejaytools.com
+# to run its live contract suite against it.
 on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev]
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # Delegates to the fleet's shared security workflow: gitleaks over
-  # full history, pip-audit against the resolved dependency set, semgrep,
-  # and a CycloneDX SBOM retained as a build artifact.
-  security:
-    uses: mini-app-polis/.github/.github/workflows/security.yml@v3
-    with:
-      language: python
-      package-manager: uv
-
-  test:
-    runs-on: ubuntu-latest
-    # Real Postgres, never SQLite (ADR-0010): the schema uses
-    # Postgres enums and check constraints, and the queue and the Drive job
-    # queue depend on row locks. The tests refuse any database that is not
-    # local and named *_test.
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: deejaytools_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/deejaytools_test
-      ENVIRONMENT: test
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      # CD-020. `uv sync` without --locked silently re-resolves when the
-      # lockfile and pyproject.toml disagree; this refuses the drift here,
-      # where it is cheap to fix, rather than at deploy.
-      - name: Verify the lockfile matches pyproject
-        run: uv lock --check
-
-      - name: Install dependencies
-        run: uv sync --all-extras
-
-      - name: Lint
-        run: uv run ruff check src/ tests/ scripts/
-
-      - name: Type check
-        run: uv run mypy src/
-
-      # ADR-0009 point 2: the baseline must be the schema
-      # drizzle builds. pg_dump refuses a server newer than itself, so the
-      # one inside the service container is used.
-      - name: Baseline matches drizzle
-        env:
-          PGURL: postgres://postgres:postgres@localhost:5432
-          PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump
-        run: bash scripts/check_baseline.sh
-
-      - name: Test
-        run: uv run pytest --cov=src --cov-report=term-missing
-
-      # ADR-0010 Testing point 3: its integration suite,
-      # copied into conformance/, driving this service over HTTP. It gates
-      # like the rest. See conformance/README.md.
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          package_json_file: conformance/package.json
-
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: conformance/pnpm-lock.yaml
-
-      - name: Install conformance suite
-        working-directory: conformance
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm typecheck
-
-      # The web app's endpoint catalog against this change's OpenAPI
-      # document, docs/openapi.json (the unit tests fail when it is stale).
-      # deejaytools.com owns the check, src/contract/apiSnapshot.test.ts, and
-      # keeps a copy of the document for its own pull requests; this runs the
-      # check from its dev branch with this change's document in place of that
-      # copy, so a change that would break the web app fails here, before it
-      # merges. It reuses the pnpm and Node set up above. No credentials: both
-      # repositories are public.
-      - name: Check out the web app
-        uses: actions/checkout@v7
-        with:
-          repository: mini-app-polis/deejaytools-com
-          ref: dev
-          path: deejaytools-com
-          persist-credentials: false
-
-      - name: Check the web app's schemas against this document
-        working-directory: deejaytools-com
-        run: |
-          pnpm install --frozen-lockfile
-          cp ../docs/openapi.json src/contract/api-deejaytools.openapi.json
-          pnpm exec vitest run src/contract/apiSnapshot.test.ts
-
-      - name: Conformance
-        env:
-          DEEJAYTOOLS_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/conformance_test
-          DEEJAYTOOLS_CLERK_JWKS_URL: http://127.0.0.1:4455/.well-known/jwks.json
-          DEEJAYTOOLS_CLERK_ISSUER: https://clerk.integration.test
-          TICK_SECRET: conformance-tick
-        run: |
-          psql postgres://postgres:postgres@localhost:5432/postgres -c "CREATE DATABASE conformance_test"
-          uv run uvicorn src.api_deejaytools.main:app --port 3999 > target.log 2>&1 &
-          for _ in $(seq 1 60); do curl -sf http://localhost:3999/health > /dev/null && break; sleep 1; done
-          cd conformance
-          INTEGRATION_BASE_URL=http://localhost:3999 \
-          DATABASE_URL="$DEEJAYTOOLS_DATABASE_URL" \
-          INTEGRATION_EXTRA_MIGRATIONS=../migrations \
-          INTEGRATION_TICK_SECRET="$TICK_SECRET" \
-            pnpm test
-
-  release:
-    needs: [test, security]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+  # The pipeline's stages ask for these, and GitHub checks a reusable
+  # workflow's permissions before any job's `if`; each stage is granted
+  # only its own.
+  pipeline:
     permissions:
       contents: write
       issues: write
       pull-requests: write
-    # VER-006: semantic-release and its plugins from the fleet's shared lockfile.
-    uses: mini-app-polis/.github/.github/workflows/release.yml@v3
+      id-token: write
+      packages: write
+      statuses: write
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+    with:
+      profile: api-service
+      python-version: "3.14"
+      # The coverage floor ([tool.coverage.report] fail_under) is the whole
+      # suite's, unit and integration together, so it is enforced in the
+      # integration stage, which runs both with Postgres. The unit stage
+      # measures its own coverage and reports it without the floor.
+      # tests/unit is named outright because pyproject's testpaths lists
+      # tests/integration too, which pytest's --ignore does not drop.
+      unit-pytest-args: "tests/unit --cov=src --cov-report=term-missing --cov-fail-under=0"
+      integration-pytest-args: "tests/unit --cov=src --cov-report=term-missing"
+      # Real Postgres, never SQLite (ADR-0010): the schema uses Postgres
+      # enums and check constraints, and the queue and the Drive job queue
+      # depend on row locks. The tests refuse any database that is not
+      # local and named *_test.
+      postgres-image: postgres:16
+      postgres-database: deejaytools_test
+      # After pytest, beside the same database: the drizzle baseline, the
+      # web app's schemas against docs/openapi.json, and the conformance
+      # suite. The script says what each is.
+      integration-commands: bash scripts/integration_checks.sh
+      railway-service: api-deejaytools
+      url: ${{ vars.API_URL_PRODUCTION }}
+      url-development: ${{ vars.API_URL_DEVELOPMENT }}
+    # The promote App's credentials for the release, the evaluation key, the
+    # errors channel's webhook and the two Railway project tokens
+    # (RAILWAY_TOKEN for production, RAILWAY_TOKEN_DEVELOPMENT for
+    # development), which the pipeline passes to its stages.
+    secrets: inherit
 
-  # Conformance is graded on every push to main once CI passes, before the
-  # release (CD-031), so a promotion that cuts no release (docs or chore
-  # commits only) is graded too. Nothing waits for the answer: the job
-  # reports whether the request landed, never what was found.
-  evaluate:
-    needs: [test, security]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: mini-app-polis/.github/.github/workflows/evaluate.yml@v3
-    secrets:
-      api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+  # The pipeline's verify stage reads /health and /version. This asks an
+  # authenticated route without a token, which must refuse with the error
+  # envelope: a 500 there means the app is up but broken. Authentication
+  # runs before the handler, so it touches no data.
+  smoke:
+    needs: pipeline
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      API: ${{ github.ref == 'refs/heads/main' && vars.API_URL_PRODUCTION || vars.API_URL_DEVELOPMENT }}
+    steps:
+      - name: Smoke-test the live API
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$API" ] \
+            || fail "Set the API_URL_DEVELOPMENT and API_URL_PRODUCTION repository variables."
+          case "$API" in http://*|https://*) ;; *) API="https://$API" ;; esac
+          API="${API%/}"
+          # A 5xx or no answer is asked again for up to two minutes, in case
+          # the service is still starting.
+          deadline=$(( $(date +%s) + 120 ))
+          while :; do
+            code=$(curl -sS --max-time 30 -o body.json -w '%{http_code}' "$API/v1/auth/me") || true
+            case "$code" in 5??|000) ;; *) break ;; esac
+            [ "$(date +%s)" -lt "$deadline" ] || break
+            sleep 10
+          done
+          [ "$code" = 401 ] || fail "$API/v1/auth/me without a token answered $code, not 401."
+          jq -e '.error.code | type == "string"' body.json >/dev/null \
+            || fail "$API/v1/auth/me answered 401 without the error envelope."
+          echo "API OK at $API"
+
+  # Once development runs this commit, deejaytools.com is asked to run its
+  # live contract suite against it; the suite lives there, next to the
+  # schemas it checks, and waits until /version reports this commit.
+  # Production gets only the smoke test: the contract suite writes data and
+  # never runs there. A repeated ask (a re-run) is harmless.
+  #
+  # A repository_dispatch needs a token with Contents: write on
+  # deejaytools-com, which GITHUB_TOKEN never has, so it is the promote
+  # App's (the same org secrets as promote and automerge).
+  contract:
+    needs: [pipeline, smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint an App token for deejaytools-com
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          owner: mini-app-polis
+          repositories: deejaytools-com
+          permission-contents: write
+
+      - name: Run the contract suite against the new API
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh api repos/mini-app-polis/deejaytools-com/dispatches \
+            -f event_type=dev-api-deployed \
+            -f "client_payload[api_sha]=$SHA"
+          echo "Asked deejaytools-com to run the contract suite against $SHA."
