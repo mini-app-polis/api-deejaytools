@@ -651,7 +651,9 @@ for its original and tagged file; a job still queued for it finds it removed.
 The pool is not shared with anyone; the service account alone reads it.
 The event folder is shared with the event's DJs and event managers already,
 so its `FX/` folder reaches them with nothing new shared.
-`GET /v1/events/:id/drive-folder/divisions` leaves `FX` out.
+`GET /v1/events/:id/drive-folder/divisions` leaves `FX` out;
+`GET /v1/events/:id/drive-folder/fx` finds it, so DJs open every FX song at
+once.
 
 ---
 

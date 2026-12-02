@@ -285,6 +285,58 @@ async def list_drive_divisions(
     )
 
 
+@router.get(
+    "/{id}/drive-folder/fx",
+    response_model=DriveFolderResponse,
+    summary="The FX folder in an event's Drive folder",
+    description=(
+        "The event's FX folder (ADR-0015), <event>/FX/, inside its shared Drive "
+        "folder, so its DJs open every FX song at once. Both fields are null "
+        "until the folder is shared and an FX song has been copied into it. "
+        "Read from Drive on each call. Requires deejaytools.queue.read on the "
+        "event: the people the folder is shared with (its DJs and event "
+        "managers) and admins."
+    ),
+    responses={
+        **AUTH,
+        404: {"model": ErrorResponse, "description": "No such event."},
+        502: {"model": ErrorResponse, "description": "Google Drive did not answer."},
+    },
+)
+async def get_fx_drive_folder(
+    id: EventId,
+    # The same readers as the event folder itself (get_drive_folder).
+    caller: Caller = Depends(require_event_scope("deejaytools.queue.read", THIS_EVENT)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """The event's FX folder, found in its shared Drive folder."""
+    await _require_event(session, id)
+    folder_id = await _shared_folder_id(session, id)
+    fx_id: str | None = None
+    if folder_id is not None:
+        try:
+            folders = await drive.list_subfolders(folder_id)
+        except Exception as exc:
+            sentry_sdk.capture_exception(exc)
+            logger.error(
+                with_log_prefix(
+                    LOG_FAILURE,
+                    f"drive_fx_folder_failed event={id} user={caller.user_id}: {exc!r}",
+                )
+            )
+            return JSONResponse(
+                status_code=502,
+                content=error_body(ErrorCode.INTERNAL, "Google Drive did not answer"),
+            )
+        fx_id = next((f.folder_id for f in folders if f.name == drive.FX_FOLDER), None)
+    return success(
+        {
+            "folder_id": fx_id,
+            "url": DRIVE_FOLDER_URL.format(folder_id=fx_id) if fx_id else None,
+        }
+    )
+
+
 async def _shared_folder_id(session: AsyncSession, event_id: str) -> str | None:
     """The event's Drive folder, as its newest completed share recorded it.
 

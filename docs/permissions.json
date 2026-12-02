@@ -141,6 +141,11 @@
       "event-manager",
       "admin"
     ],
+    "GET /v1/events/{id}/drive-folder/fx": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "GET /v1/events/{id}/entities": [
       "dancer",
       "coordinator",
