@@ -1,3 +1,15 @@
+# [1.51.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.50.0...v1.51.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **railway:** declare the Dockerfile builder, whose CMD is the service's start command (CD-017) ([82525d3](https://github.com/mini-app-polis/api-deejaytools/commit/82525d3c8b2f091b0c30650baad5d8d12e4bc77b))
+
+
+### Features
+
+* **railway:** run the service with no source, deployed by the pipeline uploading the commit it tested ([983ed77](https://github.com/mini-app-polis/api-deejaytools/commit/983ed779527721aebafb3c5cba0f8c4578d80e20))
+
 # [1.50.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.49.0...v1.50.0) (2026-12-01)
 
 
