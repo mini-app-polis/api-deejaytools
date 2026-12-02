@@ -36,9 +36,41 @@ def js_words(value: str) -> list[str]:
     return _JS_WS_RUN.split(trimmed) if trimmed else []
 
 
-# Each run of digits has one way to match, so a long string of them can't
-# make the match backtrack.
-_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
+_ASCII_DIGITS = frozenset("0123456789")
+
+
+def _digits_from(text: str, i: int) -> int:
+    """The index after the run of ASCII digits starting at ``i``."""
+    while i < len(text) and text[i] in _ASCII_DIGITS:
+        i += 1
+    return i
+
+
+def _is_decimal(text: str) -> bool:
+    """JavaScript's decimal literal: ``[+-]?(digits[.digits?] | .digits)``,
+    then an optional ``e[+-]?digits``. Read in one pass, with no regular
+    expression, so its time is linear in the length of what it is given."""
+    i = 1 if text[:1] in ("+", "-") else 0
+    whole_end = _digits_from(text, i)
+    digits = whole_end - i
+    i = whole_end
+    if text[i : i + 1] == ".":
+        fraction_end = _digits_from(text, i + 1)
+        digits += fraction_end - i - 1
+        i = fraction_end
+    if digits == 0:
+        return False
+    if text[i : i + 1] in ("e", "E"):
+        i += 1
+        if text[i : i + 1] in ("+", "-"):
+            i += 1
+        exponent_end = _digits_from(text, i)
+        if exponent_end == i:
+            return False
+        i = exponent_end
+    return i == len(text)
+
+
 _RADIX = {"0x": 16, "0o": 8, "0b": 2}
 _RADIX_DIGITS = {16: "0123456789abcdef", 8: "01234567", 2: "01"}
 
@@ -66,7 +98,7 @@ def js_number(value: Any) -> float:
         if digits and all(c in _RADIX_DIGITS[radix] for c in digits):
             return float(int(digits, radix))
         return math.nan
-    if _DECIMAL.match(text):
+    if _is_decimal(text):
         return float(text)
     return math.nan
 
