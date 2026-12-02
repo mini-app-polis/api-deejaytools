@@ -36,7 +36,9 @@ def js_words(value: str) -> list[str]:
     return _JS_WS_RUN.split(trimmed) if trimmed else []
 
 
-_DECIMAL = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
+# Each run of digits has one way to match, so a long string of them can't
+# make the match backtrack.
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 _RADIX = {"0x": 16, "0o": 8, "0b": 2}
 _RADIX_DIGITS = {16: "0123456789abcdef", 8: "01234567", 2: "01"}
 

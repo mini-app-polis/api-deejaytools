@@ -50,6 +50,7 @@ from .song_uploads import (
     _number,
     _read_done,
     _remove,
+    _staging_dir,
     _text,
     _wait_for_assembly,
     _write_done,
@@ -188,7 +189,7 @@ async def _upload_chunk(
     if len(chunk_bytes) > MAX_CHUNK_BYTES:
         raise bad_request("Chunk exceeds 10 MB limit")
 
-    upload_dir = FX_CHUNK_BASE / f"{caller.user_id}_{upload_id}"
+    upload_dir = _staging_dir(FX_CHUNK_BASE, caller.user_id, upload_id)
     index, total = int(chunk_index), int(total_chunks)
     last = index == total - 1
     if not last and len(chunk_bytes) * (total - 1) + 1 > MAX_ASSEMBLED_BYTES:
