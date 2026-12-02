@@ -85,6 +85,9 @@ export default defineRailway((ctx) => {
   }
 
   const api = service("api-deejaytools", {
+    // Railway builds what the deploy stage uploads, from the root
+    // Dockerfile, whose CMD is the start command.
+    build: { builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
     replicas: { [REGION]: 1 },
     domains: [{ domain: "api.deejaytools.com", port: 3001 }],
     deploy: {
