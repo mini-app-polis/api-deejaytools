@@ -215,13 +215,13 @@ refused.
 The canonical pipeline in mini-app-polis/.github builds, tests, releases
 and deploys this service, called from `.github/workflows/ci.yml` with the
 `api-service` profile. It builds the root Dockerfile, whose CMD runs
-migrations, then the principal backfill, then uvicorn, into an image; a
-push to `dev` deploys that image to development, and a release on `main`
-deploys it to production behind the `production` GitHub Environment. The
-deploy pushes the image to GHCR (`ghcr.io/mini-app-polis/api-deejaytools`),
-moves the environment's tag (`:development` or `:production`) to it and
-asks Railway for a deployment of the service, which runs that tag; Railway
-does not build this repository or deploy from a branch. The pipeline's
+migrations, then the principal backfill, then uvicorn, into an image and
+tests it; a push to `dev` deploys to development, and a release on `main`
+deploys to production behind the `production` GitHub Environment. The
+deploy pushes that image to GHCR (`ghcr.io/mini-app-polis/api-deejaytools`)
+as the record of what runs, and uploads the same commit to the Railway
+service, which builds it from the Dockerfile; Railway does not deploy from
+a branch. The pipeline's
 verify stage then checks `/health` and `/version`, and two jobs after it in
 `ci.yml` check that an authenticated route refuses without a token and, on
 `dev`, ask deejaytools.com to run its live contract suite. The checks that
@@ -229,7 +229,7 @@ need the database beyond pytest (the drizzle baseline, the web app's
 schemas against `docs/openapi.json`, the conformance suite) run in the
 pipeline's integration stage, from `scripts/integration_checks.sh`.
 
-The service's settings — its image source, healthcheck, restart policy,
+The service's settings — its healthcheck, restart policy,
 limits, and the variables it reads — are declared in `.railway/railway.ts`
 and applied to production by CI, as infra applies Terraform: the `dev` →
 `main` pull request is planned and, once merged, applied — removals only
