@@ -858,3 +858,212 @@ async def test_an_upload_for_a_missing_event_is_refused(
     category = await _category(client, admin, "Walk-ons")
     res = await _upload(client, admin, category, path=_event_upload_path("nope"))
     assert res.status_code == 404
+
+
+# --- sub-categories and event categories ------------------------------------
+
+
+async def _sub(client: httpx.AsyncClient, who: Any, parent: str, name: str) -> str:
+    res = await client.post(
+        "/v1/fx/categories",
+        json={"name": name, "parent_id": parent},
+        headers=who.headers,
+    )
+    assert res.status_code == 200, res.text
+    sub_id: str = res.json()["data"]["id"]
+    return sub_id
+
+
+async def _event_category(
+    client: httpx.AsyncClient,
+    who: Any,
+    event_id: str,
+    name: str,
+    parent: str | None = None,
+) -> httpx.Response:
+    body: dict[str, Any] = {"name": name}
+    if parent:
+        body["parent_id"] = parent
+    return await client.post(
+        f"/v1/events/{event_id}/fx/categories", json=body, headers=who.headers
+    )
+
+
+async def test_an_admin_adds_sub_categories_one_level_deep(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin = await person("root", admin=True)
+    manager = await person("em")
+    event = await _event(client, admin)
+    await _grant(client, admin, event, manager.id, "event-manager")
+    walk_on = await _category(client, admin, "Walk-on")
+    bumpers = await _category(client, admin, "Bumpers")
+    judge = await _sub(client, admin, walk_on, "Judge")
+    await _sub(client, admin, walk_on, "Competitor")
+    # The same name under another parent is fine; under the same one, not.
+    await _sub(client, admin, bumpers, "Judge")
+    dup = await client.post(
+        "/v1/fx/categories",
+        json={"name": "judge", "parent_id": walk_on},
+        headers=admin.headers,
+    )
+    assert dup.status_code == 409
+    deeper = await client.post(
+        "/v1/fx/categories",
+        json={"name": "X", "parent_id": judge},
+        headers=admin.headers,
+    )
+    assert deeper.status_code == 400
+    res = await client.post(
+        "/v1/fx/categories",
+        json={"name": "Host", "parent_id": walk_on},
+        headers=manager.headers,
+    )
+    assert res.status_code == 403
+
+    listed = (await client.get("/v1/fx/categories", headers=manager.headers)).json()[
+        "data"
+    ]
+    assert [(c["name"], c["parent_id"] is not None) for c in listed] == [
+        ("Bumpers", False),
+        ("Judge", True),
+        ("Walk-on", False),
+        ("Competitor", True),
+        ("Judge", True),
+    ]
+    # A category with sub-categories is not deleted.
+    res = await client.delete(f"/v1/fx/categories/{walk_on}", headers=admin.headers)
+    assert res.status_code == 409
+
+
+async def test_a_song_in_a_sub_category_is_tagged_and_filed_under_both(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: dict[str, list[Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    walk_on = await _category(client, admin, "Walk-on")
+    judge = await _sub(client, admin, walk_on, "Judge")
+    song = (await _upload(client, admin, judge, "Gavel")).json()["data"]["song"]
+    assert (song["category_id"], song["category_name"], song["subcategory_name"]) == (
+        judge,
+        "Walk-on",
+        "Judge",
+    )
+    plain = (await _upload(client, admin, walk_on, "Lights")).json()["data"]["song"]
+    assert (plain["category_name"], plain["subcategory_name"]) == ("Walk-on", None)
+    # The top-level category's filter takes in its sub-categories.
+    res = await client.get(
+        "/v1/fx/songs", params={"category_id": walk_on}, headers=admin.headers
+    )
+    assert {s["title"] for s in res.json()["data"]} == {"Gavel", "Lights"}
+
+    await _ready(song["id"])
+    assert fake_drive["tags"][-1]["artist"] == "Walk-on - Judge"
+    added = await client.post(
+        f"/v1/events/{event}/fx", json={"fx_song_id": song["id"]}, headers=admin.headers
+    )
+    fx = added.json()["data"]
+    assert (fx["category_name"], fx["subcategory_name"]) == ("Walk-on", "Judge")
+    await _place(fx["id"])
+    copy = fake_drive["copies"][-1]
+    assert (copy["category"], copy["subcategory"]) == ("Walk-on", "Judge")
+
+    # Renaming the top-level category re-tags its sub-categories' songs.
+    await client.patch(
+        f"/v1/fx/categories/{walk_on}", json={"name": "Walk-ons"}, headers=admin.headers
+    )
+    retags = [j["fx_song_id"] for j in await _jobs(db, "retag_fx_song")]
+    assert song["id"] in retags[-2:] and plain["id"] in retags[-2:]
+
+
+async def test_an_events_managers_keep_its_own_categories(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: dict[str, list[Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    manager = await person("em")
+    dj = await person("dj")
+    event = await _event(client, admin)
+    other = await _event(client, admin, "Other")
+    await _grant(client, admin, event, manager.id, "event-manager")
+    await _grant(client, admin, event, dj.id, "dj")
+
+    res = await _event_category(client, dj, event, "Spotlight")
+    assert res.status_code == 403
+    res = await _event_category(client, manager, event, "Post spotlight jingle")
+    assert res.status_code == 200, res.text
+    jingle = res.json()["data"]
+    assert jingle["event_id"] == event
+    short = (
+        await _event_category(client, manager, event, "Short", jingle["id"])
+    ).json()["data"]
+    # Not shared: not listed there, and not usable for the pool or elsewhere.
+    shared = (await client.get("/v1/fx/categories", headers=admin.headers)).json()[
+        "data"
+    ]
+    assert shared == []
+    own = (
+        await client.get(f"/v1/events/{event}/fx/categories", headers=dj.headers)
+    ).json()["data"]
+    assert [c["name"] for c in own] == ["Post spotlight jingle", "Short"]
+    assert (await _upload(client, admin, short["id"])).status_code == 404
+    res = await _upload(client, admin, short["id"], path=_event_upload_path(other))
+    assert res.status_code == 404
+    res = await _event_category(client, admin, other, "X", jingle["id"])
+    assert res.status_code == 404
+
+    # The event's own upload goes in it, and is filed under it.
+    res = await _upload(
+        client, manager, short["id"], "Ta-da", path=_event_upload_path(event)
+    )
+    assert res.status_code == 200, res.text
+    fx = res.json()["data"]["fx"]
+    assert (fx["category_name"], fx["subcategory_name"]) == (
+        "Post spotlight jingle",
+        "Short",
+    )
+    await _ready(fx["fx_song_id"])
+    [place] = await _jobs(db, "place_event_fx")
+    await _place(place["event_fx_id"])
+    copy = fake_drive["copies"][-1]
+    assert (copy["category"], copy["subcategory"]) == ("Post spotlight jingle", "Short")
+
+    # Not deleted while a song is in it; renamed by its managers.
+    res = await client.delete(
+        f"/v1/events/{event}/fx/categories/{short['id']}", headers=manager.headers
+    )
+    assert res.status_code == 409
+    res = await client.patch(
+        f"/v1/events/{event}/fx/categories/{short['id']}",
+        json={"name": "Quick"},
+        headers=manager.headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["song_count"] == 1
+
+    # Deleting the event deletes its categories.
+    assert (
+        await client.delete(f"/v1/events/{event}", headers=admin.headers)
+    ).status_code == 200
+    assert await db.fetchval("SELECT count(*) FROM fx_categories") == 0
+
+
+async def test_an_empty_event_category_is_deleted(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    cat = (await _event_category(client, admin, event, "Spotlight")).json()["data"]
+    res = await client.delete(
+        f"/v1/events/{event}/fx/categories/{cat['id']}", headers=admin.headers
+    )
+    assert res.status_code == 200
+    listed = await client.get(
+        f"/v1/events/{event}/fx/categories", headers=admin.headers
+    )
+    assert listed.json()["data"] == []

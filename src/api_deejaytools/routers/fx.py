@@ -43,7 +43,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Path, Query
 from mini_app_polis.logger import get_logger
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -56,6 +56,7 @@ from ..errors import (
     ErrorCode,
     ErrorResponse,
     api_error,
+    bad_request,
     conflict,
     not_found,
     success,
@@ -64,6 +65,7 @@ from ..errors import (
 from ..models import Event, EventFxSong, FxCategory, FxSong, FxUpload, User
 from ..services import change_feed
 from ..services.drive_jobs import PLACE_EVENT_FX, RETAG_FX_SONG, add_drive_job
+from ..services.drive_jobs.fx_jobs import category_names
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import trimmed, zod_body
@@ -91,11 +93,24 @@ AUTH: dict[int | str, dict[str, Any]] = {
 
 
 class FxCategoryData(BaseModel):
-    """A category of the FX pool."""
+    """An FX category: shared, or one event's own; top-level, or a
+    sub-category of one."""
 
     id: str = Field(..., description="Category id.")
     name: str = Field(..., description="Category name.")
-    song_count: int = Field(..., description="Songs in the pool in this category.")
+    parent_id: str | None = Field(
+        ..., description="The category this is a sub-category of; null at top level."
+    )
+    event_id: str | None = Field(
+        ..., description="The event this category belongs to; null when shared."
+    )
+    song_count: int = Field(
+        ...,
+        description=(
+            "Songs directly in it: pool songs for a shared category, the "
+            "event's own songs for an event's."
+        ),
+    )
     created_at: int = Field(..., description="Created, epoch ms.")
     updated_at: int = Field(..., description="Last changed, epoch ms.")
 
@@ -107,7 +122,7 @@ class FxCategoryResponse(Envelope[FxCategoryData]):
 
 
 class FxCategoryListResponse(Envelope[list[FxCategoryData]]):
-    """The pool's categories, by name."""
+    """Categories by name, each top-level one followed by its sub-categories."""
 
     data: list[FxCategoryData] = Field(..., description="The categories.")
 
@@ -117,8 +132,13 @@ class FxSongData(BaseModel):
 
     id: str = Field(..., description="FX song id.")
     title: str = Field(..., description="Title.")
-    category_id: str | None = Field(..., description="Category id.")
-    category_name: str | None = Field(..., description="Category name.")
+    category_id: str | None = Field(
+        ..., description="Category id: a top-level category or a sub-category."
+    )
+    category_name: str | None = Field(..., description="Top-level category name.")
+    subcategory_name: str | None = Field(
+        ..., description="Sub-category name; null when directly in the category."
+    )
     original_filename: str = Field(..., description="The file as uploaded.")
     mime_type: str = Field(..., description="Detected audio format.")
     size_bytes: int = Field(..., description="File size in bytes.")
@@ -155,7 +175,10 @@ class EventFxData(BaseModel):
     event_id: str = Field(..., description="Event id.")
     fx_song_id: str = Field(..., description="FX song id.")
     title: str = Field(..., description="Title.")
-    category_name: str | None = Field(..., description="Category name.")
+    category_name: str | None = Field(..., description="Top-level category name.")
+    subcategory_name: str | None = Field(
+        ..., description="Sub-category name; null when directly in the category."
+    )
     in_pool: bool = Field(
         ...,
         description=(
@@ -202,9 +225,22 @@ class DeletedResponse(Envelope[DeletedData]):
 
 
 class CategoryBody(ZodModel):
-    """Body of ``POST /v1/fx/categories`` and ``PATCH /v1/fx/categories/{id}``."""
+    """Body of renaming a category."""
 
     name: CategoryName = Field(..., description="Category name, 1-60 characters.")
+
+
+class CreateCategoryBody(ZodModel):
+    """Body of creating a category, shared or an event's."""
+
+    name: CategoryName = Field(..., description="Category name, 1-60 characters.")
+    parent_id: str | None = Field(
+        None,
+        description=(
+            "Make it a sub-category of this top-level category (of the same "
+            "scope: shared, or the same event's)."
+        ),
+    )
 
 
 class PatchFxSongBody(ZodModel):
@@ -224,6 +260,7 @@ CategoryId = Annotated[str, Path(description="Category id.")]
 SongId = Annotated[str, Path(description="FX song id.")]
 EventId = Annotated[str, Path(description="Event id.")]
 EventFxId = Annotated[str, Path(description="Id of the song's place on the event.")]
+EventCategoryId = Annotated[str, Path(description="Category id, one of the event's.")]
 
 
 # ---------------------------------------------------------------------------
@@ -232,33 +269,171 @@ EventFxId = Annotated[str, Path(description="Id of the song's place on the event
 
 
 async def _category_name_taken(
-    session: AsyncSession, name: str, *, other_than: str | None = None
+    session: AsyncSession,
+    name: str,
+    *,
+    parent_id: str | None,
+    event_id: str | None,
+    other_than: str | None = None,
 ) -> bool:
-    query = select(FxCategory.id).where(func.lower(FxCategory.name) == name.lower())
+    """Whether a sibling (same event or shared, same parent) has the name."""
+    query = select(FxCategory.id).where(
+        func.lower(FxCategory.name) == name.lower(),
+        FxCategory.parent_id.is_(None)
+        if parent_id is None
+        else FxCategory.parent_id == parent_id,
+        FxCategory.event_id.is_(None)
+        if event_id is None
+        else FxCategory.event_id == event_id,
+    )
     if other_than is not None:
         query = query.where(FxCategory.id != other_than)
     return (await session.execute(query.limit(1))).first() is not None
 
 
 async def _map_category(session: AsyncSession, row: FxCategory) -> dict[str, Any]:
-    count = (
-        await session.execute(
-            select(func.count())
-            .select_from(FxSong)
-            .where(
-                FxSong.category_id == row.id,
-                FxSong.deleted_at.is_(None),
-                FxSong.event_id.is_(None),
-            )
-        )
-    ).scalar_one()
+    songs = (
+        select(func.count())
+        .select_from(FxSong)
+        .where(FxSong.category_id == row.id, FxSong.deleted_at.is_(None))
+    )
+    if row.event_id is None:
+        songs = songs.where(FxSong.event_id.is_(None))
+    count = (await session.execute(songs)).scalar_one()
     return {
         "id": row.id,
         "name": row.name,
+        "parent_id": row.parent_id,
+        "event_id": row.event_id,
         "song_count": int(count),
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+
+
+async def _list_categories(session: AsyncSession, event_id: str | None) -> Any:
+    """The shared categories (or one event's), each top-level one followed by
+    its sub-categories, by name."""
+    parent = aliased(FxCategory)
+    rows = (
+        await session.execute(
+            select(FxCategory)
+            .outerjoin(parent, parent.id == FxCategory.parent_id)
+            .where(
+                FxCategory.event_id.is_(None)
+                if event_id is None
+                else FxCategory.event_id == event_id
+            )
+            .order_by(
+                func.lower(func.coalesce(parent.name, FxCategory.name)),
+                func.coalesce(parent.id, FxCategory.id),
+                FxCategory.parent_id.is_not(None),
+                func.lower(FxCategory.name),
+                FxCategory.id,
+            )
+        )
+    ).scalars()
+    return success_list([await _map_category(session, r) for r in rows])
+
+
+async def _create_category(
+    session: AsyncSession,
+    caller: Caller,
+    body: CreateCategoryBody,
+    *,
+    event_id: str | None,
+) -> dict[str, Any]:
+    """Create a category in a scope (shared, or the event's), under
+    ``body.parent_id`` when given: a top-level category of the same scope."""
+    if body.parent_id is not None:
+        parent = await session.get(FxCategory, body.parent_id)
+        if parent is None or parent.event_id != event_id:
+            raise not_found("Category")
+        if parent.parent_id is not None:
+            raise bad_request("A sub-category cannot have sub-categories")
+    if await _category_name_taken(
+        session, body.name, parent_id=body.parent_id, event_id=event_id
+    ):
+        raise conflict("A category with that name already exists there")
+    now = now_ms()
+    row = FxCategory(
+        id=str(uuid.uuid4()),
+        name=body.name,
+        created_by=caller.user_id,
+        parent_id=body.parent_id,
+        event_id=event_id,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(row)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise conflict("A category with that name already exists there") from exc
+    return success(await _map_category(session, row))
+
+
+async def _scoped_category(
+    session: AsyncSession, category_id: str, *, event_id: str | None
+) -> FxCategory:
+    """A category of the scope: shared, or the event's own; 404 otherwise."""
+    row = await session.get(FxCategory, category_id)
+    if row is None or row.event_id != event_id:
+        raise not_found("Category")
+    return row
+
+
+async def _rename_category(
+    session: AsyncSession, row: FxCategory, body: CategoryBody
+) -> dict[str, Any]:
+    """Rename a category; a shared one's pool songs (its own and its
+    sub-categories') are re-tagged."""
+    if await _category_name_taken(
+        session,
+        body.name,
+        parent_id=row.parent_id,
+        event_id=row.event_id,
+        other_than=row.id,
+    ):
+        raise conflict("A category with that name already exists there")
+    if row.name != body.name:
+        row.name = body.name
+        row.updated_at = now_ms()
+        if row.event_id is None:
+            await _retag(session, category_id=row.id)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise conflict("A category with that name already exists there") from exc
+    return success(await _map_category(session, row))
+
+
+async def _delete_category(session: AsyncSession, row: FxCategory) -> dict[str, Any]:
+    """Delete a category with no sub-categories and no songs in it."""
+    has_children = (
+        await session.execute(
+            select(FxCategory.id).where(FxCategory.parent_id == row.id).limit(1)
+        )
+    ).first() is not None
+    if has_children:
+        raise conflict("Delete its sub-categories first")
+    if (await _map_category(session, row))["song_count"]:
+        raise conflict("Move or remove the category's songs first")
+    await session.delete(row)
+    await session.commit()
+    return success({"deleted": True})
+
+
+async def check_song_category(
+    session: AsyncSession, category_id: str, *, event_id: str | None
+) -> None:
+    """A song's category: a shared one, or (for a song uploaded for one
+    event) that event's own; 404 otherwise."""
+    row = await session.get(FxCategory, category_id)
+    if row is None or row.event_id not in (None, event_id):
+        raise not_found("Category")
 
 
 async def _song_rows(
@@ -270,15 +445,18 @@ async def _song_rows(
         .group_by(EventFxSong.fx_song_id)
         .subquery()
     )
+    category_name, subcategory_name, joins = category_names()
     query = (
-        select(
-            FxSong,
-            FxCategory.name.label("category_name"),
-            User.first_name,
-            User.last_name,
-            func.coalesce(events.c.n, 0).label("event_count"),
+        joins(
+            select(
+                FxSong,
+                category_name,
+                subcategory_name,
+                User.first_name,
+                User.last_name,
+                func.coalesce(events.c.n, 0).label("event_count"),
+            )
         )
-        .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
         .outerjoin(User, User.id == FxSong.uploaded_by_user_id)
         .outerjoin(events, events.c.fx_song_id == FxSong.id)
         .where(FxSong.deleted_at.is_(None), FxSong.event_id.is_(None))
@@ -286,9 +464,16 @@ async def _song_rows(
     if song_id is not None:
         query = query.where(FxSong.id == song_id)
     if category_id is not None:
-        query = query.where(FxSong.category_id == category_id)
+        # A top-level category takes in its sub-categories' songs.
+        subs = select(FxCategory.id).where(FxCategory.parent_id == category_id)
+        query = query.where(
+            or_(FxSong.category_id == category_id, FxSong.category_id.in_(subs))
+        )
     query = query.order_by(
-        func.lower(FxCategory.name), func.lower(FxSong.title), FxSong.id
+        func.lower(category_name),
+        func.lower(func.coalesce(subcategory_name, "")),
+        func.lower(FxSong.title),
+        FxSong.id,
     )
     return list((await session.execute(query)).all())
 
@@ -309,6 +494,7 @@ def _map_song(row: Any, caller: Caller) -> dict[str, Any]:
         "title": song.title,
         "category_id": song.category_id,
         "category_name": row.category_name,
+        "subcategory_name": row.subcategory_name,
         "original_filename": song.original_filename,
         "mime_type": song.mime_type,
         "size_bytes": song.size_bytes,
@@ -368,6 +554,23 @@ async def retire_event_only_songs(
     ]
 
 
+async def drop_event_categories(session: AsyncSession, *, event_id: str) -> None:
+    """Delete the event's own categories, first taking them off the songs in
+    them (its event-only songs, retired by then). Done before the event row
+    goes: left to the cascades, the songs' updates would still point at
+    categories already deleted."""
+    own = select(FxCategory.id).where(FxCategory.event_id == event_id)
+    await session.execute(
+        update(FxSong).where(FxSong.category_id.in_(own)).values(category_id=None)
+    )
+    await session.execute(
+        delete(FxCategory).where(
+            FxCategory.event_id == event_id, FxCategory.parent_id.is_not(None)
+        )
+    )
+    await session.execute(delete(FxCategory).where(FxCategory.event_id == event_id))
+
+
 async def _retag(
     session: AsyncSession,
     *,
@@ -384,7 +587,10 @@ async def _retag(
     if song_id is not None:
         query = query.where(FxSong.id == song_id)
     if category_id is not None:
-        query = query.where(FxSong.category_id == category_id)
+        subs = select(FxCategory.id).where(FxCategory.parent_id == category_id)
+        query = query.where(
+            or_(FxSong.category_id == category_id, FxSong.category_id.in_(subs))
+        )
     for found in (await session.execute(query.order_by(FxSong.id))).scalars():
         add_drive_job(session, RETAG_FX_SONG, fx_song_id=found)
 
@@ -398,21 +604,28 @@ async def _event_fx_rows(
     session: AsyncSession, event_id: str, *, event_fx_id: str | None = None
 ) -> list[dict[str, Any]]:
     adder = aliased(User)
+    category_name, subcategory_name, joins = category_names()
     query = (
-        select(
-            EventFxSong,
-            FxSong.title,
-            FxSong.deleted_at,
-            FxSong.event_id.label("song_event_id"),
-            FxCategory.name.label("category_name"),
-            adder.first_name,
-            adder.last_name,
+        joins(
+            select(
+                EventFxSong,
+                FxSong.title,
+                FxSong.deleted_at,
+                FxSong.event_id.label("song_event_id"),
+                category_name,
+                subcategory_name,
+                adder.first_name,
+                adder.last_name,
+            ).join(FxSong, FxSong.id == EventFxSong.fx_song_id)
         )
-        .join(FxSong, FxSong.id == EventFxSong.fx_song_id)
-        .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
         .outerjoin(adder, adder.id == EventFxSong.added_by_user_id)
         .where(EventFxSong.event_id == event_id)
-        .order_by(func.lower(FxCategory.name), func.lower(FxSong.title), FxSong.id)
+        .order_by(
+            func.lower(category_name),
+            func.lower(func.coalesce(subcategory_name, "")),
+            func.lower(FxSong.title),
+            FxSong.id,
+        )
     )
     if event_fx_id is not None:
         query = query.where(EventFxSong.id == event_fx_id)
@@ -426,6 +639,7 @@ async def _event_fx_rows(
                 "fx_song_id": placed.fx_song_id,
                 "title": row.title,
                 "category_name": row.category_name,
+                "subcategory_name": row.subcategory_name,
                 "in_pool": row.deleted_at is None and row.song_event_id is None,
                 "event_only": row.song_event_id is not None,
                 "added_by_user_id": placed.added_by_user_id,
@@ -450,10 +664,11 @@ async def _event_fx_rows(
 @router.get(
     "/v1/fx/categories",
     response_model=FxCategoryListResponse,
-    summary="The FX pool's categories",
+    summary="The shared FX categories",
     description=(
-        "Every category, by name, with how many pool songs are in it. "
-        "Requires deejaytools.fx.read through a role (an admin's) or on any "
+        "Every shared category, by name, each top-level one followed by its "
+        "sub-categories (parent_id), with how many pool songs are directly in "
+        "it. Requires deejaytools.fx.read through a role (an admin's) or on any "
         "event: every event's coordinators, DJs and event managers."
     ),
     responses=AUTH,
@@ -462,62 +677,45 @@ async def list_categories(
     _caller: Caller = Depends(require_scope("deejaytools.fx.read", any_event=True)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """List the categories."""
-    rows = (
-        await session.execute(
-            select(FxCategory).order_by(func.lower(FxCategory.name), FxCategory.id)
-        )
-    ).scalars()
-    return success_list([await _map_category(session, r) for r in rows])
+    """List the shared categories."""
+    return await _list_categories(session, None)
 
 
 @router.post(
     "/v1/fx/categories",
     response_model=FxCategoryResponse,
-    summary="Create an FX category",
+    summary="Create a shared FX category or sub-category",
     description=(
-        "Names are unique ignoring case: a taken name is 409. Requires "
+        "With parent_id, a sub-category of that shared top-level category (one "
+        "level deep: a sub-category's parent_id is 400). Names are unique "
+        "ignoring case among siblings: a taken name is 409. Requires "
         "deejaytools.fx-categories.write (admins)."
     ),
     responses={
         **AUTH,
-        400: {"model": ErrorResponse, "description": "Invalid name."},
+        400: {"model": ErrorResponse, "description": "Invalid name or parent."},
+        404: {"model": ErrorResponse, "description": "No such parent."},
         409: {"model": ErrorResponse, "description": "Name taken."},
     },
 )
 async def create_category(
     caller: Caller = Depends(require_scope("deejaytools.fx-categories.write")),
-    body: CategoryBody = Depends(zod_body(CategoryBody)),
+    body: CreateCategoryBody = Depends(zod_body(CreateCategoryBody)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Create a category."""
-    if await _category_name_taken(session, body.name):
-        raise conflict("A category with that name already exists")
-    now = now_ms()
-    row = FxCategory(
-        id=str(uuid.uuid4()),
-        name=body.name,
-        created_by=caller.user_id,
-        created_at=now,
-        updated_at=now,
-    )
-    session.add(row)
-    try:
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise conflict("A category with that name already exists") from exc
-    return success(await _map_category(session, row))
+    """Create a shared category."""
+    return await _create_category(session, caller, body, event_id=None)
 
 
 @router.patch(
     "/v1/fx/categories/{id}",
     response_model=FxCategoryResponse,
-    summary="Rename an FX category",
+    summary="Rename a shared FX category",
     description=(
-        "Renaming re-tags each of its songs' pool files with the new name "
-        "(queued Drive jobs); events' copies stay as they are. Requires "
-        "deejaytools.fx-categories.write (admins)."
+        "Renaming re-tags the pool files of its songs, and of its "
+        "sub-categories' songs, with the new name (queued Drive jobs); events' "
+        "copies stay as they are. Requires deejaytools.fx-categories.write "
+        "(admins)."
     ),
     responses={
         **AUTH,
@@ -532,36 +730,23 @@ async def rename_category(
     body: CategoryBody = Depends(zod_body(CategoryBody)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Rename a category."""
-    row = await session.get(FxCategory, id)
-    if row is None:
-        raise not_found("Category")
-    if await _category_name_taken(session, body.name, other_than=id):
-        raise conflict("A category with that name already exists")
-    if row.name != body.name:
-        row.name = body.name
-        row.updated_at = now_ms()
-        await _retag(session, category_id=id)
-    try:
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise conflict("A category with that name already exists") from exc
-    return success(await _map_category(session, row))
+    """Rename a shared category."""
+    row = await _scoped_category(session, id, event_id=None)
+    return await _rename_category(session, row, body)
 
 
 @router.delete(
     "/v1/fx/categories/{id}",
     response_model=DeletedResponse,
-    summary="Delete an FX category",
+    summary="Delete a shared FX category",
     description=(
-        "Only an empty category: one with songs in the pool is 409. Requires "
-        "deejaytools.fx-categories.write (admins)."
+        "Only one with no sub-categories and no pool songs in it: anything "
+        "else is 409. Requires deejaytools.fx-categories.write (admins)."
     ),
     responses={
         **AUTH,
         404: {"model": ErrorResponse, "description": "No such category."},
-        409: {"model": ErrorResponse, "description": "Songs are in it."},
+        409: {"model": ErrorResponse, "description": "Not empty."},
     },
 )
 async def delete_category(
@@ -569,15 +754,112 @@ async def delete_category(
     _caller: Caller = Depends(require_scope("deejaytools.fx-categories.write")),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Delete an empty category."""
-    row = await session.get(FxCategory, id)
-    if row is None:
-        raise not_found("Category")
-    if (await _map_category(session, row))["song_count"]:
-        raise conflict("Move or remove the category's songs first")
-    await session.delete(row)
-    await session.commit()
-    return success({"deleted": True})
+    """Delete an empty shared category."""
+    row = await _scoped_category(session, id, event_id=None)
+    return await _delete_category(session, row)
+
+
+@router.get(
+    "/v1/events/{id}/fx/categories",
+    response_model=FxCategoryListResponse,
+    summary="An event's own FX categories",
+    description=(
+        "The categories kept for this event only, for the songs uploaded for "
+        "it, by name, each top-level one followed by its sub-categories. The "
+        "shared ones are GET /v1/fx/categories. Requires deejaytools.fx.read on "
+        "the event."
+    ),
+    responses={**AUTH, 404: {"model": ErrorResponse, "description": "No such event."}},
+)
+async def list_event_categories(
+    id: EventId,
+    _caller: Caller = Depends(require_event_scope("deejaytools.fx.read", THIS_EVENT)),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """List the event's categories."""
+    await _require_event(session, id)
+    return await _list_categories(session, id)
+
+
+@router.post(
+    "/v1/events/{id}/fx/categories",
+    response_model=FxCategoryResponse,
+    summary="Create an FX category or sub-category for this event only",
+    description=(
+        "A category the pool never sees, for the songs uploaded for this event "
+        "only; with parent_id, a sub-category of one of the event's top-level "
+        "categories. Names are unique ignoring case among siblings (409). "
+        "Deleted with the event. Requires deejaytools.fx.write on the event: "
+        "its event managers and admins."
+    ),
+    responses={
+        **AUTH,
+        400: {"model": ErrorResponse, "description": "Invalid name or parent."},
+        404: {"model": ErrorResponse, "description": "No such event or parent."},
+        409: {"model": ErrorResponse, "description": "Name taken."},
+    },
+)
+async def create_event_category(
+    id: EventId,
+    caller: Caller = Depends(require_event_scope("deejaytools.fx.write", THIS_EVENT)),
+    body: CreateCategoryBody = Depends(zod_body(CreateCategoryBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Create one of the event's categories."""
+    await _require_event(session, id)
+    return await _create_category(session, caller, body, event_id=id)
+
+
+@router.patch(
+    "/v1/events/{id}/fx/categories/{category_id}",
+    response_model=FxCategoryResponse,
+    summary="Rename one of an event's FX categories",
+    description=(
+        "Songs already copied into the event's folder stay where they are. "
+        "Requires deejaytools.fx.write on the event."
+    ),
+    responses={
+        **AUTH,
+        400: {"model": ErrorResponse, "description": "Invalid name."},
+        404: {"model": ErrorResponse, "description": "Not one of the event's."},
+        409: {"model": ErrorResponse, "description": "Name taken."},
+    },
+)
+async def rename_event_category(
+    id: EventId,
+    category_id: EventCategoryId,
+    _caller: Caller = Depends(require_event_scope("deejaytools.fx.write", THIS_EVENT)),
+    body: CategoryBody = Depends(zod_body(CategoryBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Rename one of the event's categories."""
+    row = await _scoped_category(session, category_id, event_id=id)
+    return await _rename_category(session, row, body)
+
+
+@router.delete(
+    "/v1/events/{id}/fx/categories/{category_id}",
+    response_model=DeletedResponse,
+    summary="Delete one of an event's FX categories",
+    description=(
+        "Only one with no sub-categories and no songs in it (409). Requires "
+        "deejaytools.fx.write on the event."
+    ),
+    responses={
+        **AUTH,
+        404: {"model": ErrorResponse, "description": "Not one of the event's."},
+        409: {"model": ErrorResponse, "description": "Not empty."},
+    },
+)
+async def delete_event_category(
+    id: EventId,
+    category_id: EventCategoryId,
+    _caller: Caller = Depends(require_event_scope("deejaytools.fx.write", THIS_EVENT)),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Delete one of the event's empty categories."""
+    row = await _scoped_category(session, category_id, event_id=id)
+    return await _delete_category(session, row)
 
 
 # ---------------------------------------------------------------------------
@@ -643,8 +925,7 @@ async def patch_song(
         song.title = body.title
         changed = True
     if body.category_id is not None and body.category_id != song.category_id:
-        if await session.get(FxCategory, body.category_id) is None:
-            raise not_found("Category")
+        await check_song_category(session, body.category_id, event_id=None)
         song.category_id = body.category_id
         changed = True
     if changed:

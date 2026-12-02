@@ -4,6 +4,10 @@
 staged in ``fx_uploads``: the song's original, in ``<root>/FX/_originals/``.
 It then queues ``retag_fx_song``.
 
+A song's category is a top-level one or a sub-category of one (``Walk-on``,
+``Walk-on`` → ``Judge``): its tags carry ``Walk-on - Judge`` as the artist,
+and its event copies go in ``FX/Walk-on/Judge/``.
+
 ``retag_fx_song`` writes the song's tagged file, ``<root>/FX/<title>.<ext>``
 (``<root>/FX/_event_only/`` for a song uploaded for one event), from the
 original (docs/AUDIO-TAGGING.md, "FX"): title, the category as
@@ -36,8 +40,9 @@ from mini_app_polis.logger import (
     get_logger,
     with_log_prefix,
 )
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ...domain import season_year_from_date_string
 from ...models import Event, EventFxSong, FxCategory, FxSong, FxUpload
@@ -81,6 +86,34 @@ def _digest(text: str) -> str:
 
 def _category_of(name: str | None) -> str:
     return js_trim(name or "") or UNCATEGORIZED
+
+
+def category_label(category: str | None, subcategory: str | None) -> str:
+    """The category as a song's tags carry it (its artist): ``Walk-on``, or
+    ``Walk-on - Judge`` for a sub-category; ``Uncategorized`` for none."""
+    top = _category_of(category)
+    sub = js_trim(subcategory or "")
+    return f"{top} - {sub}" if sub else top
+
+
+def category_names() -> tuple[Any, Any, Any]:
+    """Columns and join for a song's category as top-level name and
+    sub-category name (NULL when it is in the top-level category):
+    ``(category_name, subcategory_name, joins)`` where ``joins`` applies the
+    two outer joins to a select over ``FxSong``."""
+    leaf = aliased(FxCategory)
+    parent = aliased(FxCategory)
+    category_name = func.coalesce(parent.name, leaf.name).label("category_name")
+    subcategory_name = case((parent.id.is_not(None), leaf.name), else_=None).label(
+        "subcategory_name"
+    )
+
+    def joins(query: Any) -> Any:
+        return query.outerjoin(leaf, leaf.id == FxSong.category_id).outerjoin(
+            parent, parent.id == leaf.parent_id
+        )
+
+    return category_name, subcategory_name, joins
 
 
 async def _discard(
@@ -187,20 +220,22 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
     if not job.fx_song_id:
         raise _missing_field(job, "fx_song_id")
     song_id = job.fx_song_id
+    category_name, subcategory_name, joins = category_names()
     row = (
         await db.execute(
-            select(
-                FxSong.drive_file_id,
-                FxSong.tagged_file_id,
-                FxSong.tagged_with,
-                FxSong.title,
-                FxSong.mime_type,
-                FxSong.deleted_at,
-                FxSong.event_id,
-                FxCategory.name.label("category_name"),
-            )
-            .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
-            .where(FxSong.id == song_id)
+            joins(
+                select(
+                    FxSong.drive_file_id,
+                    FxSong.tagged_file_id,
+                    FxSong.tagged_with,
+                    FxSong.title,
+                    FxSong.mime_type,
+                    FxSong.deleted_at,
+                    FxSong.event_id,
+                    category_name,
+                    subcategory_name,
+                )
+            ).where(FxSong.id == song_id)
         )
     ).first()
     await db.commit()
@@ -208,7 +243,7 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
         return
     if not row.drive_file_id:
         return  # not stored yet: the build queues this once it is
-    category = _category_of(row.category_name)
+    category = category_label(row.category_name, row.subcategory_name)
     key = tags_key(row.title, category)
     if row.tagged_file_id and row.tagged_with == key:
         return
@@ -274,21 +309,23 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
 
 async def _fetch_context(db: AsyncSession, event_fx_id: str) -> Any:
     """The row, its song, category and event, as the job needs them, or None."""
+    category_name, subcategory_name, joins = category_names()
     row = (
         await db.execute(
-            select(
-                EventFxSong.id,
-                EventFxSong.drive_copy_file_id,
-                FxSong.tagged_file_id,
-                FxSong.title,
-                FxSong.mime_type,
-                FxCategory.name.label("category_name"),
-                Event.name.label("event_name"),
-                Event.season_year.label("event_season_year"),
-                Event.start_date.label("event_start_date"),
+            joins(
+                select(
+                    EventFxSong.id,
+                    EventFxSong.drive_copy_file_id,
+                    FxSong.tagged_file_id,
+                    FxSong.title,
+                    FxSong.mime_type,
+                    category_name,
+                    subcategory_name,
+                    Event.name.label("event_name"),
+                    Event.season_year.label("event_season_year"),
+                    Event.start_date.label("event_start_date"),
+                ).join(FxSong, FxSong.id == EventFxSong.fx_song_id)
             )
-            .join(FxSong, FxSong.id == EventFxSong.fx_song_id)
-            .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
             .join(Event, Event.id == EventFxSong.event_id)
             .where(EventFxSong.id == event_fx_id)
             .limit(1)
@@ -328,6 +365,7 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
         season_year=season,
         event_name=row.event_name,
         category=_category_of(row.category_name),
+        subcategory=js_trim(row.subcategory_name or "") or None,
     )
 
     updated = (

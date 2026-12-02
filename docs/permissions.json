@@ -24,6 +24,10 @@
       "event-manager",
       "admin"
     ],
+    "DELETE /v1/events/{id}/fx/categories/{category_id}": [
+      "event-manager",
+      "admin"
+    ],
     "DELETE /v1/events/{id}/fx/{event_fx_id}": [
       "event-manager",
       "admin"
@@ -146,6 +150,12 @@
       "admin"
     ],
     "GET /v1/events/{id}/fx": [
+      "coordinator",
+      "dj",
+      "event-manager",
+      "admin"
+    ],
+    "GET /v1/events/{id}/fx/categories": [
       "coordinator",
       "dj",
       "event-manager",
@@ -315,6 +325,10 @@
       "event-manager",
       "admin"
     ],
+    "PATCH /v1/events/{id}/fx/categories/{category_id}": [
+      "event-manager",
+      "admin"
+    ],
     "PATCH /v1/events/{id}/registrations/{entry_id}": [
       "coordinator",
       "event-manager",
@@ -397,6 +411,10 @@
       "admin"
     ],
     "POST /v1/events/{id}/fx": [
+      "event-manager",
+      "admin"
+    ],
+    "POST /v1/events/{id}/fx/categories": [
       "event-manager",
       "admin"
     ],

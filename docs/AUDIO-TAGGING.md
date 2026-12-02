@@ -58,7 +58,7 @@ copies of them, made when each song is added to the event:
 | Field | Value | Example |
 |-------|-------|---------|
 | **Title** | The FX title | `Air Horn` |
-| **Artist** | The FX song's category | `Stingers` |
+| **Artist** | The FX song's category, with its sub-category after ` - ` when it has one | `Stingers`, `Walk-on - Judge` |
 | **Genre** | Always `_FX_` (`FX_GENRE`), so DJ software can select an event's FX as one set | `_FX_` |
 | **Year** | Not written (the existing year, if any, is kept) | |
 | **Comment** | Provenance, as for a routine: the title and artist (and album) the uploaded file arrived with | `title=Horn 3,artist=SFX Pack` |

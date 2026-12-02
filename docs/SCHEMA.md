@@ -832,19 +832,21 @@ Migration 018. A dancer saying a registration entry is not theirs ("Not me" on M
 
 ### `fx_categories`
 
-Migration 020 ([ADR-0015](decisions/ADR-0015-fx-music.md)). The FX pool's categories, kept by admins.
+Migrations 020, 023 and 024 ([ADR-0015](decisions/ADR-0015-fx-music.md)). FX categories: shared (kept by admins) or one event's own (kept by its event managers), top-level or a sub-category of one, one level deep.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
 | `id` | `text` | NO | — | PK (UUID) |
-| `name` | `text` | NO | — | Unique ignoring case |
-| `created_by` | `text` | NO | — | `users.id` of the admin |
+| `name` | `text` | NO | — | Unique ignoring case among its siblings |
+| `created_by` | `text` | NO | — | `users.id` of who made it |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
+| `parent_id` | `text` | YES | — | Migration 024. The top-level category this is a sub-category of |
+| `event_id` | `text` | YES | — | Migration 024. The event this category belongs to; NULL when shared. A sub-category has its parent's |
 
-**Foreign keys:** `created_by` → `users.id` (NO ACTION; migration 023)
+**Foreign keys:** `created_by` → `users.id` (NO ACTION; migration 023); `parent_id` → `fx_categories.id` (CASCADE); `event_id` → `events.id` (CASCADE; deleting an event drops its categories first)
 
-**Indexes:** `uq_fx_categories_name` unique on `(lower(name))`
+**Indexes:** `uq_fx_categories_sibling_name` unique on `(coalesce(event_id, ''), coalesce(parent_id, ''), lower(name))`; `idx_fx_categories_parent` on `(parent_id)` and `idx_fx_categories_event` on `(event_id)`, each where not null
 
 ---
 
@@ -855,7 +857,7 @@ Migrations 020-022. The shared FX pool, and songs uploaded for one event only (`
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
 | `id` | `text` | NO | — | PK (UUID) |
-| `category_id` | `text` | YES | — | NULL only for a deleted song whose category was then deleted |
+| `category_id` | `text` | YES | — | A top-level category or a sub-category. NULL only for a deleted song whose category was then deleted |
 | `title` | `text` | NO | — | Names the event copies |
 | `original_filename` | `text` | NO | — | As uploaded; the pool file's name |
 | `mime_type` | `text` | NO | — | Detected from the bytes |

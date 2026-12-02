@@ -1886,7 +1886,9 @@ export const createManagedPartnershipBodySchema = z.object({
 
 [ADR-0015](./decisions/ADR-0015-fx-music.md). A pool of FX songs for event staff, in categories, each kept tagged in Drive, and the FX an event's managers add to the event, copied into the event's Drive folder.
 
-**Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Categories: `deejaytools.fx-categories.write`, admins only.
+**Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Shared categories: `deejaytools.fx-categories.write`, admins only.
+
+**Categories** are shared, or one event's own (`event_id`), and top-level or a sub-category of one (`parent_id`, one level deep). A song's `category_id` names either a top-level category or a sub-category; on the wire it also carries `category_name` (the top-level one) and `subcategory_name` (null when directly in the category). Its tags carry `Walk-on - Judge` as the artist and its event copies go in `FX/Walk-on/Judge/` ([DRIVE.md](./DRIVE.md#fx-music)). Pool songs take shared categories only; a song uploaded for one event takes a shared one or that event's.
 
 **Auth, an event's FX** (`/v1/events/:id/fx`): event-scoped, as the staff routes: `deejaytools.fx.read` on the event to list, `deejaytools.fx.write` on the event (its event managers, admins) to add, upload for the event only, and remove.
 
@@ -1896,7 +1898,7 @@ A pool song on the wire:
 
 ```json
 {
-  "id": "…", "title": "Air Horn", "category_id": "…", "category_name": "Stingers",
+  "id": "…", "title": "Air Horn", "category_id": "…", "category_name": "Stingers", "subcategory_name": null,
   "original_filename": "horn.mp3", "mime_type": "audio/mpeg", "size_bytes": 81234, "ready": true,
   "uploaded_by_user_id": "user_2abc…", "uploaded_by_name": "Ada Lovelace",
   "editable": true, "event_count": 2,
@@ -1909,7 +1911,7 @@ An event's FX song on the wire:
 ```json
 {
   "id": "…", "event_id": "…", "fx_song_id": "…", "title": "Air Horn",
-  "category_name": "Stingers", "in_pool": true, "event_only": false,
+  "category_name": "Stingers", "subcategory_name": null, "in_pool": true, "event_only": false,
   "added_by_user_id": "user_2abc…", "added_by_name": "Ada Lovelace",
   "copied": true, "folder_url": "https://drive.google.com/drive/folders/…",
   "created_at": 1710000000000
@@ -1918,23 +1920,33 @@ An event's FX song on the wire:
 
 ### GET /v1/fx/categories
 
-**Auth:** `deejaytools.fx.read`, any event. **Response:** every category by name: `id`, `name`, `song_count` (live pool songs), `created_at`, `updated_at`.
+**Auth:** `deejaytools.fx.read`, any event. **Response:** every shared category by name, each top-level one followed by its sub-categories: `id`, `name`, `parent_id`, `event_id` (null), `song_count` (live pool songs directly in it), `created_at`, `updated_at`.
 
 ### POST /v1/fx/categories
 
-**Auth:** `deejaytools.fx-categories.write`. **Body:** `{ "name": string }`, trimmed, 1-60 characters. **Response:** the category.
+**Auth:** `deejaytools.fx-categories.write`. **Body:** `{ "name": string, "parent_id"?: string }`, name trimmed, 1-60 characters; with `parent_id`, a sub-category of that shared top-level category. **Response:** the category.
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
-| 409 | `conflict` | A category with that name already exists | Same name, ignoring case |
+| 400 | `BAD_REQUEST` | A sub-category cannot have sub-categories | `parent_id` names a sub-category |
+| 404 | `NOT_FOUND` | Category not found | `parent_id` unknown, or an event's |
+| 409 | `conflict` | A category with that name already exists there | Same name among its siblings, ignoring case |
 
 ### PATCH /v1/fx/categories/:id
 
-**Auth:** as `POST`. **Body:** `{ "name": string }`. Renaming queues a `retag_fx_song` job for each of its songs, which re-tags its pool file with the new name. Events' copies stay as they are. Errors as `POST`, plus `404 NOT_FOUND` "Category not found".
+**Auth:** as `POST`. **Body:** `{ "name": string }`. Renaming queues a `retag_fx_song` job for each of its pool songs and its sub-categories' pool songs, which re-tags their pool files with the new name. Events' copies stay as they are. Errors as `POST`, plus `404 NOT_FOUND` "Category not found".
 
 ### DELETE /v1/fx/categories/:id
 
-**Auth:** as `POST`. Only an empty category: `409 conflict` "Move or remove the category's songs first" while live songs are in it. Deleted songs in it keep their event copies, with no category.
+**Auth:** as `POST`. Only an empty category: `409 conflict` "Delete its sub-categories first" while it has any, "Move or remove the category's songs first" while live pool songs are in it. Deleted songs in it keep their event copies, with no category.
+
+### GET /v1/events/:id/fx/categories
+
+**Auth:** `deejaytools.fx.read` on the event. **Response:** the event's own categories, as `GET /v1/fx/categories` lists the shared ones; `song_count` counts the event's own songs. **Errors:** `404` "Event not found".
+
+### POST /v1/events/:id/fx/categories, PATCH/DELETE /v1/events/:id/fx/categories/:category_id
+
+**Auth:** `deejaytools.fx.write` on the event (its event managers, admins). As the shared routes, for categories kept for this event only (the pool never sees them; deleted with the event); `parent_id` must be one of the event's top-level categories. Renaming re-tags nothing: songs already copied into the event's folder stay where they are. **Errors:** `404` "Category not found" for a category that is not the event's.
 
 ### GET /v1/fx/songs
 

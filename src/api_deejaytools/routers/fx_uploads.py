@@ -111,8 +111,9 @@ CHUNK_FIELDS = (
     "multipart/form-data, as POST /v1/songs/upload/chunk: upload_id (a UUID), "
     "chunk_index, total_chunks (at most 30), chunk (at most 10 MB), optional "
     "total_bytes and original_filename; the final chunk also needs title "
-    "(1-120 characters) and category_id. The final chunk is assembled (at "
-    "most 100 MB) and checked by its magic bytes (MP3, WAV, FLAC, M4A). "
+    "(1-120 characters) and category_id (a category or sub-category). The "
+    "final chunk is assembled (at most 100 MB) and checked by its magic "
+    "bytes (MP3, WAV, FLAC, M4A). "
 )
 CHUNK_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorResponse, "description": "A field or the file is refused."},
@@ -319,7 +320,10 @@ async def _upload_chunk(
     if not category_id:
         _remove(upload_dir)
         raise bad_request("category_id is required")
-    if await db.get(FxCategory, category_id) is None:
+    # A pool song takes a shared category; an event's own song, also one of
+    # that event's categories.
+    category = await db.get(FxCategory, category_id)
+    if category is None or category.event_id not in (None, event_id):
         _remove(upload_dir)
         raise not_found("Category")
     if event_id is not None and await db.get(Event, event_id) is None:
