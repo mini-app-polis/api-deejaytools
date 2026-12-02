@@ -222,3 +222,52 @@ async def test_a_drive_failure_answers_502(
     res = await client.get(f"{_url(event)}/divisions", headers=admin.headers)
     assert res.status_code == 502
     assert res.json()["error"]["code"] == "INTERNAL"
+
+
+async def test_its_djs_get_the_events_fx_folder(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    monkeypatch: Any,
+) -> None:
+    from api_deejaytools.services import drive
+
+    admin = await person("root", admin=True)
+    dj = await person("dj")
+    coordinator = await person("coord")
+    event = await _event(client, admin, "Fling")
+    await _grant(client, admin, event, dj.id, "dj")
+    await _grant(client, admin, event, coordinator.id, "coordinator")
+    url = f"{_url(event)}/fx"
+
+    # Before a share has recorded the event's folder there is none.
+    res = await client.get(url, headers=dj.headers)
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == {"folder_id": None, "url": None}
+
+    await _share_job(db, "j_done", event, file_id="folder_event")
+    folders = [drive.Subfolder("f_classic", "Classic")]
+
+    async def fake_list(folder_id: str) -> list[drive.Subfolder]:
+        assert folder_id == "folder_event"
+        return folders
+
+    monkeypatch.setattr(drive, "list_subfolders", fake_list)
+    # Nor before an FX song has been copied into it.
+    res = await client.get(url, headers=dj.headers)
+    assert res.json()["data"] == {"folder_id": None, "url": None}
+    folders.append(drive.Subfolder("f_fx", "FX"))
+    res = await client.get(url, headers=dj.headers)
+    assert res.json()["data"] == {
+        "folder_id": "f_fx",
+        "url": "https://drive.google.com/drive/folders/f_fx",
+    }
+    # The folder's readers only: not its coordinator, who is not shared on it.
+    assert (await client.get(url, headers=coordinator.headers)).status_code == 403
+
+    async def broken(folder_id: str) -> list[drive.Subfolder]:
+        raise RuntimeError("drive down")
+
+    monkeypatch.setattr(drive, "list_subfolders", broken)
+    res = await client.get(url, headers=admin.headers)
+    assert res.status_code == 502

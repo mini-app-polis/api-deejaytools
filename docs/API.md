@@ -619,6 +619,10 @@ The division folders inside the event's shared Drive folder, so each division's 
 
 ---
 
+
+### GET /v1/events/:id/drive-folder/fx
+
+**Auth:** `deejaytools.queue.read` on the event (its DJs, event managers, admins: the people the folder is shared with). **Response:** `{ folder_id, url }` of the event's `FX/` folder ([ADR-0015](./decisions/ADR-0015-fx-music.md)) inside its shared Drive folder, read from Drive on each call; both null until the folder is shared and an FX song has been copied into it. **Errors:** `404` "Event not found", `502` "Google Drive did not answer".
 ### PUT /v1/events/:id/staff/:user_id/:role
 
 **Auth:** `deejaytools.staff.write` on the event. Granting `event-manager` needs the scope through a role (admin).
