@@ -1,3 +1,10 @@
+# [1.55.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.54.0...v1.55.0) (2026-12-02)
+
+
+### Features
+
+* **fx:** give an event's DJs a link to its whole FX folder in Drive ([e8fd296](https://github.com/mini-app-polis/api-deejaytools/commit/e8fd296899da97887883be6fb5f2f05adbdc2c75))
+
 # [1.54.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.53.0...v1.54.0) (2026-12-02)
 
 
