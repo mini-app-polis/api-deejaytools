@@ -17,7 +17,7 @@ from mutagen.id3 import COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1
 from mutagen.mp4 import Atoms, MP4Tags
 
 from api_deejaytools.services import tagging
-from api_deejaytools.services.tagging import tag_song_bytes
+from api_deejaytools.services.tagging import FX_GENRE, tag_song_bytes
 
 SOURCE_ONLY_COMMENT = "final mix, ignore the intro before 0:08"
 
@@ -1237,3 +1237,21 @@ def test_wav_failure_logs_a_warning(warnings: list[str]) -> None:
     data = bytes(100)
     assert tag_song_bytes(data, title="T", artist="A", mime_type="audio/wav") is data
     assert any("tagger_wav_failed" in w for w in warnings)
+
+
+def test_an_fx_file_gets_the_fx_genre_and_no_year() -> None:
+    """ADR-0015: genre _FX_, no year, the original tags in the comment."""
+    original = ID3()
+    original.add(TIT2(encoding=3, text=["Their Title"]))
+    original.add(TPE1(encoding=3, text=["Their Artist"]))
+    buf = io.BytesIO()
+    original.save(buf, v2_version=3)
+    data = buf.getvalue() + b"\xff\xfb" + bytes(400)
+
+    tagged = tag_song_bytes(data, title="Air Horn", artist="Stingers", genre=FX_GENRE)
+    tags = ID3(io.BytesIO(tagged))
+    assert str(tags["TIT2"]) == "Air Horn"
+    assert str(tags["TPE1"]) == "Stingers"
+    assert str(tags["TCON"]) == "_FX_"
+    assert "TYER" not in tags
+    assert str(tags.getall("COMM")[0]) == "title=Their Title,artist=Their Artist"

@@ -48,6 +48,30 @@ mis-attributed upload can be traced back.
 
 ---
 
+## FX
+
+FX pool files ([ADR-0015](decisions/ADR-0015-fx-music.md)) are tagged by
+the same `tag_song_bytes`, with different inputs, when the `retag_fx_song`
+Drive job writes them ([DRIVE.md](./DRIVE.md#fx-music)); an event's FX are
+copies of them, made when each song is added to the event:
+
+| Field | Value | Example |
+|-------|-------|---------|
+| **Title** | The FX title | `Air Horn` |
+| **Artist** | The FX song's category | `Stingers` |
+| **Genre** | Always `_FX_` (`FX_GENRE`), so DJ software can select an event's FX as one set | `_FX_` |
+| **Year** | Not written (the existing year, if any, is kept) | |
+| **Comment** | Provenance, as for a routine: the title and artist (and album) the uploaded file arrived with | `title=Horn 3,artist=SFX Pack` |
+
+The pool keeps each upload untouched beside its tagged file, and every
+tagged file is written from that original. So when a song's title or
+category changes and it is tagged again, the comment still records the
+uploaded file's own tags, never deejaytools' earlier ones. Everything else
+below (format selection, per-format output, never failing) applies
+unchanged.
+
+---
+
 ## Format selection
 
 The format is taken from the file's leading bytes; the MIME type is only a

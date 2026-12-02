@@ -52,6 +52,7 @@ from ..errors import (
 from ..models import (
     Checkin,
     Event,
+    EventFxSong,
     EventSongSubmission,
     ManagedPartnership,
     Partner,
@@ -517,10 +518,10 @@ async def patch_event(
     summary="Delete an event",
     description=(
         "Requires deejaytools.events.write on the event. Deletes its sessions "
-        "with their check-ins, queues and runs, its song submissions, run limits and "
-        "staff roles (queueing the unshare of its Drive folder with its DJs "
-        "and event managers), then queues the submissions' Drive copies for "
-        "trashing."
+        "with their check-ins, queues and runs, its song submissions, FX songs, "
+        "run limits and staff roles (queueing the unshare of its Drive folder "
+        "with its DJs and event managers), then queues the submissions' and "
+        "FX songs' Drive copies for trashing."
     ),
     responses={**ON_EVENT, **NOT_FOUND},
 )
@@ -557,6 +558,18 @@ async def delete_event(
         ).scalars()
         if file_id is not None
     ]
+    # Its FX songs' copies too (ADR-0015); the pool songs themselves stay.
+    orphaned_copies += [
+        file_id
+        for file_id in (
+            await session.execute(
+                delete(EventFxSong)
+                .where(EventFxSong.event_id == id)
+                .returning(EventFxSong.drive_copy_file_id)
+            )
+        ).scalars()
+        if file_id is not None
+    ]
     await session.execute(
         delete(event_division_run_limits).where(
             event_division_run_limits.c.event_id == id
@@ -579,6 +592,7 @@ async def delete_event(
             "queue_events",
             "runs",
             "event_song_submissions",
+            "event_fx_songs",
             "event_division_run_limits",
             "event_staff_grants",
         ],

@@ -1882,6 +1882,99 @@ export const createManagedPartnershipBodySchema = z.object({
 
 ---
 
+## `routers/fx.py` — FX music
+
+[ADR-0015](./decisions/ADR-0015-fx-music.md). A pool of FX songs for event staff, in categories, each kept tagged in Drive, and the FX an event's managers add to the event, copied into the event's Drive folder.
+
+**Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Categories: `deejaytools.fx-categories.write`, admins only.
+
+**Auth, an event's FX** (`/v1/events/:id/fx`): event-scoped, as the staff routes: `deejaytools.fx.read` on the event to list, `deejaytools.fx.write` on the event (its event managers, admins) to add and remove.
+
+A pool song on the wire:
+
+```json
+{
+  "id": "…", "title": "Air Horn", "category_id": "…", "category_name": "Stingers",
+  "original_filename": "horn.mp3", "mime_type": "audio/mpeg", "size_bytes": 81234, "ready": true,
+  "uploaded_by_user_id": "user_2abc…", "uploaded_by_name": "Ada Lovelace",
+  "editable": true, "event_count": 2,
+  "created_at": 1710000000000, "updated_at": 1710000000000
+}
+```
+
+An event's FX song on the wire:
+
+```json
+{
+  "id": "…", "event_id": "…", "fx_song_id": "…", "title": "Air Horn",
+  "category_name": "Stingers", "in_pool": true,
+  "added_by_user_id": "user_2abc…", "added_by_name": "Ada Lovelace",
+  "copied": true, "folder_url": "https://drive.google.com/drive/folders/…",
+  "created_at": 1710000000000
+}
+```
+
+### GET /v1/fx/categories
+
+**Auth:** `deejaytools.fx.read`, any event. **Response:** every category by name: `id`, `name`, `song_count` (live pool songs), `created_at`, `updated_at`.
+
+### POST /v1/fx/categories
+
+**Auth:** `deejaytools.fx-categories.write`. **Body:** `{ "name": string }`, trimmed, 1-60 characters. **Response:** the category.
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 409 | `conflict` | A category with that name already exists | Same name, ignoring case |
+
+### PATCH /v1/fx/categories/:id
+
+**Auth:** as `POST`. **Body:** `{ "name": string }`. Renaming queues a `retag_fx_song` job for each of its songs, which re-tags its pool file with the new name. Events' copies stay as they are. Errors as `POST`, plus `404 NOT_FOUND` "Category not found".
+
+### DELETE /v1/fx/categories/:id
+
+**Auth:** as `POST`. Only an empty category: `409 conflict` "Move or remove the category's songs first" while live songs are in it. Deleted songs in it keep their event copies, with no category.
+
+### GET /v1/fx/songs
+
+**Auth:** `deejaytools.fx.read`, any event. **Query:** `category_id` (optional). **Response:** live pool songs, by category name then title. `editable` is whether the caller may change it; `ready` whether its tagged file is written yet.
+
+### POST /v1/fx/songs/upload/chunk
+
+**Auth:** `deejaytools.fx.write`, any event. **Body:** `multipart/form-data`, chunked as `POST /v1/songs/upload/chunk`: `upload_id` (UUID), `chunk_index`, `total_chunks` (1-30), `chunk` (at most 10 MB), optional `total_bytes` and `original_filename` on every chunk; the final chunk also needs `title` (trimmed, 1-120) and `category_id`. Non-final chunks answer `{ received: true, complete: false }`. The final chunk answers `{ received: true, complete: true, song }` with `song.ready` false; the file is stored by a `build_fx_song` Drive job and tagged by a `retag_fx_song` one ([DRIVE.md](./DRIVE.md#fx-music)). A resent chunk of a finished upload answers as before.
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | Invalid upload_id / Invalid chunk_index / Invalid total_chunks (max 30) / chunk_index out of range / Missing chunk field / Invalid total_bytes | A chunk field |
+| 400 | `BAD_REQUEST` | Chunk exceeds 10 MB limit / File exceeds 100 MB limit | Size |
+| 400 | `BAD_REQUEST` | title must be 1-120 characters / category_id is required | Final chunk |
+| 400 | `BAD_REQUEST` | The uploaded file didn't arrive complete. Please retry the upload. | Assembled size ≠ `total_bytes` |
+| 400 | `UNSUPPORTED_FORMAT` | That file doesn't look like a supported audio format. … | Magic bytes not recognised |
+| 404 | `NOT_FOUND` | Category not found | Unknown `category_id` (final chunk) |
+| 409 | `CHUNK_MISSING` / `UPLOAD_IN_PROGRESS` | … | As for routine uploads |
+| 429 | `TOO_MANY_UPLOADS` | … | Three FX uploads already staged |
+
+### PATCH /v1/fx/songs/:id
+
+**Auth:** `deejaytools.fx.write`, any event; its uploader or an admin. **Body:** `{ "title"?: string, "category_id"?: string }`. A change queues a `retag_fx_song` job, which writes its tagged pool file again from the original. Events' copies stay as they are. **Errors:** `403` (not the uploader), `404` "FX song not found" (unknown or removed), `404` "Category not found".
+
+### DELETE /v1/fx/songs/:id
+
+**Auth:** as `PATCH`. Removes it from the pool (`deleted_at`) and queues `trash` jobs for its original and tagged file (those stored). Events it was added to keep their copies, shown with `in_pool: false`, until it is removed from each.
+
+### GET /v1/events/:id/fx
+
+**Auth:** `deejaytools.fx.read` on the event. **Response:** the event's FX songs, by category then title. `copied` is false and `folder_url` null until the Drive job has made the copy. **Errors:** `404 NOT_FOUND` "Event not found".
+
+### POST /v1/events/:id/fx
+
+**Auth:** `deejaytools.fx.write` on the event. **Body:** `{ "fx_song_id": string }`. Adds the song and queues its `place_event_fx` job, which copies its tagged file into `<event>/FX/<category>/`. Idempotent: a song already on the event is returned as it is. **Errors:** `404` "Event not found", `404` "FX song not found" (unknown or removed from the pool).
+
+### DELETE /v1/events/:id/fx/:event_fx_id
+
+**Auth:** as `POST`. Takes it off the event and queues a `trash` job for its copy. **Errors:** `404 NOT_FOUND` "Event FX song not found".
+
+---
+
 ## `routers/event_song_submissions.py` — `/v1/event-song-submissions`
 
 Schema:

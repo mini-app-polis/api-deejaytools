@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 import shutil
 import time
@@ -132,6 +133,18 @@ def _sweep_stale_dirs() -> None:
                         entry.unlink(missing_ok=True)
             except OSError:
                 continue
+
+
+def _staging_dir(base: Path, user_id: str, upload_id: str) -> Path:
+    """``base/<user_id>_<upload_id>``: one caller's staging for one upload.
+
+    Refused unless the name lands directly in ``base``, so no value in it can
+    reach a path outside the staging area."""
+    root = os.path.normpath(base)
+    path = os.path.normpath(os.path.join(root, f"{user_id}_{upload_id}"))
+    if not path.startswith(root + os.sep) or os.path.dirname(path) != root:
+        raise bad_request("Invalid upload_id")
+    return Path(path)
 
 
 def _remove(directory: Path) -> None:
@@ -365,7 +378,7 @@ async def _upload_chunk(
         raise bad_request("Chunk exceeds 10 MB limit")
 
     # Keyed by the caller, even when uploading for someone else.
-    upload_dir = CHUNK_TMP_BASE / f"{caller.user_id}_{upload_id}"
+    upload_dir = _staging_dir(CHUNK_TMP_BASE, caller.user_id, upload_id)
     index, total = int(chunk_index), int(total_chunks)
     # Every chunk but the last is the same size, so a non-final chunk says
     # how big the file will at least be: one that is already over the limit

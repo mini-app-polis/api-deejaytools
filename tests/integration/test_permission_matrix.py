@@ -8,6 +8,9 @@ write), never from a list kept here. The test checks the two agree over HTTP:
 
 - an allowed caller gets past authorization (any answer but 401 or 403;
   a 404 for a made-up id is still "allowed");
+- a route open to every event's staff (``require_scope(...,
+  any_event=True)``, the FX pool) allows a grant of its scope on any event,
+  so other-event-staff is decided like the event's own staff;
 - a refused caller gets exactly 403, before any validation or lookup.
 
 The callers: someone with no roles, a dancer, the event's coordinator, DJ and
@@ -80,6 +83,7 @@ class Guarded:
     path: str
     scope: str
     refs: tuple[EventRef, ...]  # empty: decided on roles alone
+    any_event: bool = False  # a grant of the scope on any event allows
 
     def __str__(self) -> str:
         return f"{self.method} {self.path}"
@@ -120,7 +124,11 @@ def _guarded() -> list[Guarded]:
         for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
             out.append(
                 Guarded(
-                    method, route.path, guard["scope"], tuple(guard.get("refs", ()))
+                    method,
+                    route.path,
+                    guard["scope"],
+                    tuple(guard.get("refs", ())),
+                    bool(guard.get("any_event", False)),
                 )
             )
     return sorted(out, key=str)
@@ -189,9 +197,10 @@ def _request(route: Guarded, event: Event) -> dict[str, Any]:
 
 async def _scopes(
     db: asyncpg.Connection, user_id: str, event_id: str
-) -> tuple[set[str], set[str]]:
-    """What the store gives the person: through their roles (anywhere), and
-    through explicit grants on ``event_id``."""
+) -> tuple[set[str], set[str], set[str]]:
+    """What the store gives the person: through their roles (anywhere),
+    through explicit grants on ``event_id``, and through explicit grants on
+    any event."""
     principal = await db.fetchval(
         "SELECT id FROM identity_principals WHERE subject = $1", user_id
     )
@@ -206,7 +215,16 @@ async def _scopes(
         principal,
         event_resource(event_id),
     )
-    return {r["scope"] for r in by_role}, {r["scope"] for r in granted}
+    anywhere = await db.fetch(
+        "SELECT scope FROM identity_explicit_grants WHERE principal_id = $1"
+        " AND resource LIKE 'event:%'",
+        principal,
+    )
+    return (
+        {r["scope"] for r in by_role},
+        {r["scope"] for r in granted},
+        {r["scope"] for r in anywhere},
+    )
 
 
 @pytest.mark.parametrize("route", GUARDED, ids=str)
@@ -243,9 +261,11 @@ async def test_every_caller_gets_what_the_store_gives_them(
 
     expected: dict[str, bool] = {}
     for label, caller in callers.items():
-        by_role, on_a = await _scopes(db, caller.id, event_a.id)
-        expected[label] = route.scope in by_role or (
-            bool(route.refs) and route.scope in on_a
+        by_role, on_a, on_any = await _scopes(db, caller.id, event_a.id)
+        expected[label] = (
+            route.scope in by_role
+            or (bool(route.refs) and route.scope in on_a)
+            or (route.any_event and route.scope in on_any)
         )
 
     # Refused callers first, then the allowed ones from least to most: an

@@ -32,7 +32,20 @@ from .copy_jobs import (
     _run_rename_job,
     _run_trash_job,
 )
-from .enqueue import MOVE, SHARE_EVENT_FOLDER, SHARE_SONG, UNSHARE_EVENT_FOLDER
+from .enqueue import (
+    BUILD_FX_SONG,
+    MOVE,
+    PLACE_EVENT_FX,
+    RETAG_FX_SONG,
+    SHARE_EVENT_FOLDER,
+    SHARE_SONG,
+    UNSHARE_EVENT_FOLDER,
+)
+from .fx_jobs import (
+    _run_build_fx_song_job,
+    _run_place_event_fx_job,
+    _run_retag_fx_song_job,
+)
 from .job import DriveJobRefused, _Job
 from .share_jobs import (
     _run_share_folder_job,
@@ -116,6 +129,8 @@ async def _claim_jobs(db: AsyncSession, limit: int, now: int) -> list[_Job]:
             next_attempt_at=int(m["next_attempt_at"]),
             event_id=m.get("event_id"),
             user_id=m.get("user_id"),
+            event_fx_id=m.get("event_fx_id"),
+            fx_song_id=m.get("fx_song_id"),
         )
         for m in result.mappings()
     ]
@@ -140,6 +155,12 @@ async def _run_job(db: AsyncSession, job: _Job) -> None:
         await _run_unshare_folder_job(db, job)
     elif job.kind == SHARE_SONG:
         await _run_share_song_job(db, job)
+    elif job.kind == PLACE_EVENT_FX:
+        await _run_place_event_fx_job(db, job)
+    elif job.kind == BUILD_FX_SONG:
+        await _run_build_fx_song_job(db, job)
+    elif job.kind == RETAG_FX_SONG:
+        await _run_retag_fx_song_job(db, job)
     else:
         raise RuntimeError(f"unknown drive job kind: {job.kind}")
 

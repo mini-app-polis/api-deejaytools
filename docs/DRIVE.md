@@ -58,10 +58,14 @@ on list), so the root may be in a shared drive.
 │   │   └── <processed_filename>
 │   └── Events/
 │       └── <event name>/
-│           └── <division>/             event copies (both rounds)
-│               ├── <filename>
-│               ├── Finals/<filename>   round = finals_only
-│               └── Prelims/<filename>  round = prelims_only
+│           ├── <division>/             event copies (both rounds)
+│           │   ├── <filename>
+│           │   ├── Finals/<filename>   round = finals_only
+│           │   └── Prelims/<filename>  round = prelims_only
+│           └── FX/<category>/<title>.<ext>   the event's FX: copies (ADR-0015)
+├── FX/                                 the FX pool
+│   ├── <title>.<ext>                   each song, tagged
+│   └── _originals/<original filename>  each upload, untouched
 └── _deprecated/                        soft-deleted files, flat
 ```
 
@@ -332,6 +336,9 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `share_event_folder` | `event_id`, `user_id` | Shares the event's folder, `<root>/<season>/Events/<event name>/` (created if missing), with the person's `users.email` as a reader, and records the folder's id in `file_id` |
 | `unshare_event_folder` | `event_id`, `user_id` | Removes the person's reader permission from every folder a share for them on the event recorded |
 | `share_song` | `file_id` | Gives the partner of the live song whose Drive file it is reader access to the file, by the partner's email. Reads the song's partner when it runs; nothing to do when there is none or it has no email |
+| `build_fx_song` | `fx_song_id` | Stores an uploaded FX file, untouched, in `<root>/FX/_originals/` from its `fx_uploads` bytes, then queues `retag_fx_song` ([FX music](#fx-music)) |
+| `retag_fx_song` | `fx_song_id` | Writes the song's tagged pool file, `<root>/FX/<title>.<ext>`, from its original when its title or category changed since the last; trashes the one it replaces and queues `place_event_fx` for its events without a copy yet |
+| `place_event_fx` | `event_fx_id` | Copies the song's tagged pool file to `<event folder>/FX/<category>/<title>.<ext>`, once: an event holding a copy keeps it |
 
 ### Where jobs are enqueued
 
@@ -350,6 +357,14 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `PATCH /v1/events/:id` | `share_event_folder` for each of the event's DJs and event managers, when the change moves the event's folder (its name or season) | In the update's transaction |
 | `DELETE /v1/events/:id` | `unshare_event_folder` for each of the event's DJs and event managers | In the delete's transaction |
 | `PATCH /v1/songs/:id` | `share_song`, when it sets a new partner on a song that already has its Drive file | In the update's transaction |
+| Final chunk of `POST /v1/fx/songs/upload/chunk` | `build_fx_song` for the new pool song | In the insert's transaction |
+| `build_fx_song` finishes | `retag_fx_song` for the song | In the job's own transaction |
+| `retag_fx_song` writes a new tagged file | `trash` for the one it replaces; `place_event_fx` for each event the song was added to that has no copy yet | In the job's own transaction |
+| `POST /v1/events/:id/fx` | `place_event_fx` for the new row | In the insert's transaction |
+| `PATCH /v1/fx/songs/:id` (title or category changed), `PATCH /v1/fx/categories/:id` (renamed) | `retag_fx_song` for the song (each live song in the category) | In the update's transaction |
+| `DELETE /v1/events/:id/fx/:event_fx_id` | `trash` for its copy, if made | In the delete's transaction |
+| `DELETE /v1/fx/songs/:id` | `trash` for its original and its tagged file, those stored; event copies stay | In the delete's transaction |
+| `DELETE /v1/events/:id` | `trash` per copy of each of the event's FX songs, with its submissions' copies | After the transaction commits |
 
 In every case the file ids are captured **before** the rows that hold them are
 deleted, and the job is enqueued **after** the delete commits, so a failed delete
@@ -559,6 +574,76 @@ changed between the share and the unshare leaves the old one's access in place.
 - `POST /v1/admin/drive-jobs/:id/retry` returns a `failed` job to `pending` with
   `attempts = 0`, due now. It is the only way out of `failed` short of SQL.
 - `POST /v1/admin/drive-jobs/backfill-renames` after any naming-rule change.
+
+---
+
+## FX music
+
+[ADR-0015](decisions/ADR-0015-fx-music.md). A pool of FX songs for event
+staff, and the FX an event's managers add to the event. Each song has two
+files in the pool: its upload, untouched, and a tagged file written from
+it. An event gets a Drive copy of the tagged file when the song is added,
+and keeps it: a later re-tag changes the pool's file only.
+
+**Pool upload.** `POST /v1/fx/songs/upload/chunk` stages chunks as a routine
+upload does ([Chunk staging](#chunk-staging), under `/tmp/fx-upload-chunks/`
+and `/tmp/fx-upload-done/`, with the same limits). The final chunk checks
+the title and category, assembles and checks the file, and writes the
+`fx_songs` row (no files yet), its bytes in `fx_uploads` and a
+`build_fx_song` job, in one transaction, then answers at once.
+
+**`build_fx_song`**
+
+1. Song gone → success. Already stored, or removed from the pool → delete
+   the staging, success.
+2. Upload the staged bytes, untouched, to `<root>/FX/_originals/` under the
+   original filename, tagged with the appProperty `deejaytools_fx_song_id`;
+   a file already there with it (an earlier run's) is reused
+   (`drive.upload_fx_original`).
+3. Record `drive_file_id` while still null, delete the staging, and queue
+   `retag_fx_song`. A song removed from the pool during the upload gets its
+   file trashed instead.
+
+**`retag_fx_song`**
+
+1. Song gone or removed, or not stored yet → success (the build queues
+   this).
+2. The tags are the song's title and category (`Uncategorized` when it has
+   none). A tagged file written with the same (`tagged_with`) → success,
+   nothing done.
+3. Download the original and tag it (docs/AUDIO-TAGGING.md, "FX"): title,
+   the category as artist, genre `_FX_`, no year, and the comment with the
+   tags the upload arrived with. Always from the original, so the comment
+   never records deejaytools' own earlier tags.
+4. Upload it to `<root>/FX/` named `<title>.<ext>` (title cleaned as a folder
+   name), tagged with the appProperty `deejaytools_fx_tagged` = the song id
+   and a digest of the tags; a file already there with it is reused
+   (`drive.upload_fx_tagged`).
+5. Record it and the tags, only over the tagged file this run started from;
+   then queue a `trash` job for that one and `place_event_fx` for every
+   event the song was added to that has no copy yet (added before it was
+   tagged). When the song moved on meanwhile, the new file is soft-deleted
+   instead.
+
+**`place_event_fx`**
+
+1. Row gone → success (its copy, if any, was queued for trashing with the
+   delete). Song not tagged yet → success; its retag queues this.
+2. The event holds a copy already → success, nothing done. Copies are made
+   once; a re-tag does not replace them.
+3. Copy the tagged file to
+   `<root>/<event season>/Events/<event name>/FX/<category>/<title>.<ext>`,
+   tagged with the appProperty `deejaytools_event_fx_copy` = the row id and
+   the source file's id; a copy already there with it is reused
+   (`drive.copy_fx_to_event_folder`).
+4. Record the copy, its folder and its source while the row still has no
+   copy. When the row moved on meanwhile (removed, or another run recorded
+   one), the new copy is soft-deleted instead.
+
+The pool is not shared with anyone; the service account alone reads it.
+The event folder is shared with the event's DJs and event managers already,
+so its `FX/` folder reaches them with nothing new shared.
+`GET /v1/events/:id/drive-folder/divisions` leaves `FX` out.
 
 ---
 

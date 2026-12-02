@@ -392,12 +392,87 @@ class DriveJob(Base):
     # Migration 008: the event and person an event-folder share is about.
     event_id: Mapped[str | None] = mapped_column(Text)
     user_id: Mapped[str | None] = mapped_column(Text)
+    # Migration 020: the event_fx_songs row a place_event_fx job is about,
+    # and the fx_songs row a build_fx_song job is about.
+    event_fx_id: Mapped[str | None] = mapped_column(Text)
+    fx_song_id: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="pending")
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     next_attempt_at: Mapped[int] = mapped_column(BigInteger)
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class FxCategory(Base):
+    """A category of the shared FX pool (migration 020, ADR-0015)."""
+
+    __tablename__ = "fx_categories"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class FxSong(Base):
+    """A song in the shared FX pool (migrations 020 and 021, ADR-0015): its
+    upload, untouched, in ``<root>/FX/_originals/``, and a tagged file
+    written from it in ``<root>/FX/``. Soft-deleted: a deleted song leaves
+    the pool, but events it was added to keep their copies."""
+
+    __tablename__ = "fx_songs"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    category_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("fx_categories.id", ondelete="SET NULL")
+    )
+    title: Mapped[str] = mapped_column(Text)
+    original_filename: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    drive_file_id: Mapped[str | None] = mapped_column(Text)
+    uploaded_by_user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+    deleted_at: Mapped[int | None] = mapped_column(BigInteger)
+    # Migration 021: the tagged file in <root>/FX/, written from the original
+    # (drive_file_id), and the title and category it was tagged with.
+    tagged_file_id: Mapped[str | None] = mapped_column(Text)
+    tagged_with: Mapped[str | None] = mapped_column(Text)
+
+
+class FxUpload(Base):
+    """An uploaded FX file's bytes, until its build stores them in Drive
+    (migration 020)."""
+
+    __tablename__ = "fx_uploads"
+
+    fx_song_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("fx_songs.id", ondelete="CASCADE"), primary_key=True
+    )
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class EventFxSong(Base):
+    """An FX song added to an event, with a copy of its tagged pool file in
+    the event's Drive folder, ``<event>/FX/<category>/`` (ADR-0015)."""
+
+    __tablename__ = "event_fx_songs"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="CASCADE")
+    )
+    fx_song_id: Mapped[str] = mapped_column(Text, ForeignKey("fx_songs.id"))
+    added_by_user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    drive_copy_file_id: Mapped[str | None] = mapped_column(Text)
+    drive_folder_id: Mapped[str | None] = mapped_column(Text)
+    # Migration 021: the tagged pool file the copy was made from.
+    drive_copy_source_id: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(BigInteger)
 
 
 class SongUpload(Base):

@@ -24,6 +24,10 @@
       "event-manager",
       "admin"
     ],
+    "DELETE /v1/events/{id}/fx/{event_fx_id}": [
+      "event-manager",
+      "admin"
+    ],
     "DELETE /v1/events/{id}/registrations/{entry_id}": [
       "coordinator",
       "event-manager",
@@ -31,6 +35,14 @@
     ],
     "DELETE /v1/events/{id}/staff/{user_id}/{role}": [
       "event-manager",
+      "admin"
+    ],
+    "DELETE /v1/fx/categories/{id}": [
+      "admin"
+    ],
+    "DELETE /v1/fx/songs/{id}": [
+      "event-manager",
+      "other-event-staff",
       "admin"
     ],
     "DELETE /v1/managed-partnerships/{id}": [
@@ -133,6 +145,12 @@
       "other-event-staff",
       "admin"
     ],
+    "GET /v1/events/{id}/fx": [
+      "coordinator",
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "GET /v1/events/{id}/people": [
       "coordinator",
       "dj",
@@ -168,6 +186,20 @@
       "coordinator",
       "dj",
       "event-manager",
+      "admin"
+    ],
+    "GET /v1/fx/categories": [
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
+    "GET /v1/fx/songs": [
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
       "admin"
     ],
     "GET /v1/managed-partnerships": [
@@ -288,6 +320,14 @@
       "event-manager",
       "admin"
     ],
+    "PATCH /v1/fx/categories/{id}": [
+      "admin"
+    ],
+    "PATCH /v1/fx/songs/{id}": [
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
     "PATCH /v1/managed-partnerships/{id}": [
       "dancer",
       "coordinator",
@@ -356,6 +396,10 @@
     "POST /v1/events": [
       "admin"
     ],
+    "POST /v1/events/{id}/fx": [
+      "event-manager",
+      "admin"
+    ],
     "POST /v1/events/{id}/registrations": [
       "coordinator",
       "event-manager",
@@ -364,6 +408,14 @@
     "POST /v1/events/{id}/registrations/append": [
       "coordinator",
       "event-manager",
+      "admin"
+    ],
+    "POST /v1/fx/categories": [
+      "admin"
+    ],
+    "POST /v1/fx/songs/upload/chunk": [
+      "event-manager",
+      "other-event-staff",
       "admin"
     ],
     "POST /v1/managed-partnerships": [

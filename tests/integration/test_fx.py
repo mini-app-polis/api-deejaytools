@@ -1,0 +1,680 @@
+"""FX music (ADR-0015): the pool, its categories, and an event's FX.
+
+Drive is replaced at its edges: uploads, downloads and copies are recorded
+and answered with made-up file ids, and tagging is recorded rather than
+done (tests/unit/test_tagging.py tags real bytes).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import asyncpg
+import httpx
+import pytest
+
+from api_deejaytools.database import _get_sessionmaker
+from api_deejaytools.services import drive
+from api_deejaytools.services.drive import EventCopyResult
+from api_deejaytools.services.drive_jobs import fx_jobs
+from api_deejaytools.services.drive_jobs.job import _Job
+from api_deejaytools.services.tagging import FX_GENRE
+
+from .conftest import TEST_DATABASE_URL
+
+EVENT = {"name": "Swing Fling", "start_date": "2026-05-01", "end_date": "2026-05-03"}
+
+MP3 = b"ID3" + b"\x00" * 64
+"""Enough bytes for the magic-byte check to call it an MP3."""
+
+
+@pytest.fixture(autouse=True)
+def fake_upload(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The originals stored: pool_file_1, pool_file_2, ..."""
+    uploads: list[dict[str, Any]] = []
+
+    async def upload(data: bytes, **kw: Any) -> str:
+        uploads.append({"bytes": len(data), **kw})
+        return f"pool_file_{len(uploads)}"
+
+    monkeypatch.setattr(drive, "upload_fx_original", upload)
+    return uploads
+
+
+@pytest.fixture(autouse=True)
+def fake_drive(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """Downloads, tagging, tagged files (tagged_1, ...) and event copies
+    (copy_1, ...), as the FX jobs make them."""
+    made: dict[str, list[Any]] = {
+        "downloads": [],
+        "tags": [],
+        "tagged": [],
+        "copies": [],
+    }
+
+    async def download(file_id: str) -> bytes:
+        made["downloads"].append(file_id)
+        return b"original"
+
+    def tag(data: bytes, **kw: Any) -> bytes:
+        made["tags"].append({"data": data, **kw})
+        return b"tagged:" + kw["title"].encode()
+
+    async def upload_tagged(data: bytes, **kw: Any) -> str:
+        made["tagged"].append({"data": data, **kw})
+        return f"tagged_{len(made['tagged'])}"
+
+    async def copy(source: str, **kw: Any) -> EventCopyResult:
+        made["copies"].append({"source": source, **kw})
+        n = len(made["copies"])
+        return EventCopyResult(f"copy_{n}", f"folder_{kw['category']}", reused=False)
+
+    monkeypatch.setattr(drive, "download_file", download)
+    monkeypatch.setattr(fx_jobs, "tag_song_bytes", tag)
+    monkeypatch.setattr(drive, "upload_fx_tagged", upload_tagged)
+    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
+    return made
+
+
+def _job(kind: str, **ids: str) -> _Job:
+    return _Job(
+        id="j1",
+        kind=kind,
+        submission_id=None,
+        file_id=None,
+        attempts=0,
+        row_keys=(),
+        next_attempt_at=0,
+        **ids,
+    )
+
+
+async def _build(song_id: str) -> None:
+    """Run the song's build_fx_song job: its original is stored in the pool."""
+    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
+        await fx_jobs._run_build_fx_song_job(
+            session, _job("build_fx_song", fx_song_id=song_id)
+        )
+
+
+async def _retag(song_id: str) -> None:
+    """Run a retag_fx_song job for the song: its tagged file is written."""
+    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
+        await fx_jobs._run_retag_fx_song_job(
+            session, _job("retag_fx_song", fx_song_id=song_id)
+        )
+
+
+async def _place(event_fx_id: str) -> None:
+    """Run a place_event_fx job: the tagged file is copied to the event."""
+    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
+        await fx_jobs._run_place_event_fx_job(
+            session, _job("place_event_fx", event_fx_id=event_fx_id)
+        )
+
+
+async def _ready(song_id: str) -> None:
+    """Store and tag the song, as its build and then its retag do."""
+    await _build(song_id)
+    await _retag(song_id)
+
+
+async def _event(client: httpx.AsyncClient, admin: Any, name: str = "Fling") -> str:
+    res = await client.post(
+        "/v1/events", json={**EVENT, "name": name}, headers=admin.headers
+    )
+    assert res.status_code == 201, res.text
+    event_id: str = res.json()["data"]["id"]
+    return event_id
+
+
+async def _grant(
+    client: httpx.AsyncClient, admin: Any, event_id: str, user_id: str, role: str
+) -> None:
+    res = await client.put(
+        f"/v1/events/{event_id}/staff/{user_id}/{role}", headers=admin.headers
+    )
+    assert res.status_code == 200, res.text
+
+
+async def _category(client: httpx.AsyncClient, admin: Any, name: str) -> str:
+    res = await client.post(
+        "/v1/fx/categories", json={"name": name}, headers=admin.headers
+    )
+    assert res.status_code == 200, res.text
+    category_id: str = res.json()["data"]["id"]
+    return category_id
+
+
+async def _upload(
+    client: httpx.AsyncClient,
+    who: Any,
+    category_id: str,
+    title: str = "Air Horn",
+    data: bytes = MP3,
+    chunks: int = 1,
+) -> httpx.Response:
+    """Upload in ``chunks`` pieces, as the web app does; the final answer."""
+    upload_id = str(uuid.uuid4())
+    size = -(-len(data) // chunks)
+    res: httpx.Response | None = None
+    for i in range(chunks):
+        res = await client.post(
+            "/v1/fx/songs/upload/chunk",
+            data={
+                "upload_id": upload_id,
+                "chunk_index": str(i),
+                "total_chunks": str(chunks),
+                "total_bytes": str(len(data)),
+                "original_filename": "horn.mp3",
+                "title": title,
+                "category_id": category_id,
+            },
+            files={
+                "chunk": ("horn.mp3", data[i * size : (i + 1) * size], "audio/mpeg")
+            },
+            headers=who.headers,
+        )
+        if res.status_code != 200 or i < chunks - 1 and res.json()["data"]["complete"]:
+            return res
+    assert res is not None
+    return res
+
+
+async def _jobs(db: asyncpg.Connection, kind: str) -> list[asyncpg.Record]:
+    return list(
+        await db.fetch(
+            "SELECT * FROM drive_jobs WHERE kind = $1 ORDER BY created_at, id", kind
+        )
+    )
+
+
+# --- categories ------------------------------------------------------------
+
+
+async def test_only_an_admin_keeps_categories(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    manager = await person("em")
+    event = await _event(client, admin)
+    await _grant(client, admin, event, manager.id, "event-manager")
+
+    res = await client.post(
+        "/v1/fx/categories", json={"name": "Stingers"}, headers=manager.headers
+    )
+    assert res.status_code == 403
+    category = await _category(client, admin, "Stingers")
+
+    dup = await client.post(
+        "/v1/fx/categories", json={"name": " stingers "}, headers=admin.headers
+    )
+    assert dup.status_code == 409
+
+    res = await client.get("/v1/fx/categories", headers=manager.headers)
+    assert res.status_code == 200
+    assert [(c["id"], c["name"], c["song_count"]) for c in res.json()["data"]] == [
+        (category, "Stingers", 0)
+    ]
+
+
+async def test_a_category_with_songs_cannot_be_deleted(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin = await person("root", admin=True)
+    category = await _category(client, admin, "Bumpers")
+    assert (await _upload(client, admin, category)).status_code == 200
+
+    res = await client.delete(f"/v1/fx/categories/{category}", headers=admin.headers)
+    assert res.status_code == 409
+
+
+async def test_renaming_a_category_retags_its_songs(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    category = await _category(client, admin, "Bumpers")
+    other = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    await _upload(client, admin, other, title="Elsewhere")
+
+    res = await client.patch(
+        f"/v1/fx/categories/{category}",
+        json={"name": "Walk-ons"},
+        headers=admin.headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["name"] == "Walk-ons"
+    assert [j["fx_song_id"] for j in await _jobs(db, "retag_fx_song")] == [song]
+
+
+# --- the pool --------------------------------------------------------------
+
+
+async def test_every_events_staff_reads_the_pool_and_dancers_do_not(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin = await person("root", admin=True)
+    coordinator = await person("coord")
+    dancer = await person("dana")
+    event = await _event(client, admin)
+    await _grant(client, admin, event, coordinator.id, "coordinator")
+    category = await _category(client, admin, "Stingers")
+    assert (await _upload(client, admin, category)).status_code == 200
+
+    res = await client.get("/v1/fx/songs", headers=coordinator.headers)
+    assert res.status_code == 200
+    [song] = res.json()["data"]
+    assert song["title"] == "Air Horn"
+    assert song["category_name"] == "Stingers"
+    assert song["mime_type"] == "audio/mpeg"
+    assert song["editable"] is False
+
+    assert (await client.get("/v1/fx/songs", headers=dancer.headers)).status_code == 403
+
+
+async def test_an_event_manager_of_any_event_adds_to_the_pool(
+    client: httpx.AsyncClient,
+    person: Callable,
+    fake_upload: list[dict[str, Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    manager = await person("em")
+    dj = await person("dj")
+    event = await _event(client, admin)
+    await _grant(client, admin, event, manager.id, "event-manager")
+    await _grant(client, admin, event, dj.id, "dj")
+    category = await _category(client, admin, "Stingers")
+
+    assert (await _upload(client, dj, category)).status_code == 403
+    res = await _upload(client, manager, category, title="  Rewind  ")
+    assert res.status_code == 200, res.text
+    song = res.json()["data"]["song"]
+    assert song["title"] == "Rewind"
+    assert song["uploaded_by_user_id"] == manager.id
+    assert song["editable"] is True
+    assert song["size_bytes"] == len(MP3)
+    # Staged: stored in Drive by its build, not in the request.
+    assert song["ready"] is False
+    assert fake_upload == []
+
+    await _build(song["id"])
+    assert fake_upload == [
+        {
+            "bytes": len(MP3),
+            "filename": "horn.mp3",
+            "mime_type": "audio/mpeg",
+            "fx_song_id": song["id"],
+        }
+    ]
+
+    async def ready() -> bool:
+        [listed] = (await client.get("/v1/fx/songs", headers=manager.headers)).json()[
+            "data"
+        ]
+        return bool(listed["ready"])
+
+    # Stored, not tagged yet: the build queued its tagging.
+    assert await ready() is False
+    await _retag(song["id"])
+    assert await ready() is True
+
+
+async def test_a_song_arrives_in_chunks(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    category = await _category(client, admin, "Walk-ons")
+    data = MP3 + bytes(range(256)) * 40
+
+    res = await _upload(client, admin, category, data=data, chunks=3)
+    assert res.status_code == 200, res.text
+    song = res.json()["data"]["song"]
+    assert song["size_bytes"] == len(data)
+    staged = await db.fetchval(
+        "SELECT data FROM fx_uploads WHERE fx_song_id = $1", song["id"]
+    )
+    assert bytes(staged) == data
+    [job] = await _jobs(db, "build_fx_song")
+    assert job["fx_song_id"] == song["id"]
+
+    await _build(song["id"])
+    assert (
+        await db.fetchval(
+            "SELECT count(*) FROM fx_uploads WHERE fx_song_id = $1", song["id"]
+        )
+        == 0
+    )
+
+
+async def test_an_upload_is_checked_before_drive(
+    client: httpx.AsyncClient,
+    person: Callable,
+    fake_upload: list[dict[str, Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    category = await _category(client, admin, "Stingers")
+
+    not_audio = await _upload(client, admin, category, data=b"hello world, not audio")
+    assert not_audio.status_code == 400
+    assert not_audio.json()["error"]["code"] == "UNSUPPORTED_FORMAT"
+    no_title = await _upload(client, admin, category, title="   ")
+    assert no_title.status_code == 400
+    no_category = await _upload(client, admin, "missing")
+    assert no_category.status_code == 404
+    assert fake_upload == []
+
+
+async def test_only_the_uploader_or_an_admin_changes_a_pool_song(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    uploader = await person("em1")
+    other = await person("em2")
+    event = await _event(client, admin)
+    await _grant(client, admin, event, uploader.id, "event-manager")
+    await _grant(client, admin, event, other.id, "event-manager")
+    stingers = await _category(client, admin, "Stingers")
+    bumpers = await _category(client, admin, "Bumpers")
+    song = (await _upload(client, uploader, stingers)).json()["data"]["song"]["id"]
+
+    res = await client.patch(
+        f"/v1/fx/songs/{song}", json={"title": "Mine now"}, headers=other.headers
+    )
+    assert res.status_code == 403
+    assert (
+        await client.delete(f"/v1/fx/songs/{song}", headers=other.headers)
+    ).status_code == 403
+
+    res = await client.patch(
+        f"/v1/fx/songs/{song}",
+        json={"title": "Big Horn", "category_id": bumpers},
+        headers=uploader.headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["title"] == "Big Horn"
+    assert res.json()["data"]["category_name"] == "Bumpers"
+
+    res = await client.patch(
+        f"/v1/fx/songs/{song}", json={"title": "Admin's"}, headers=admin.headers
+    )
+    assert res.status_code == 200
+
+
+async def test_removing_a_pool_song_keeps_its_event_copies(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    await _ready(song)
+    await client.post(
+        f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+    )
+
+    res = await client.delete(f"/v1/fx/songs/{song}", headers=admin.headers)
+    assert res.status_code == 200
+    assert (await client.get("/v1/fx/songs", headers=admin.headers)).json()[
+        "data"
+    ] == []
+    # Its original and its tagged file; the event keeps its copy.
+    assert sorted(j["file_id"] for j in await _jobs(db, "trash")) == [
+        "pool_file_1",
+        "tagged_1",
+    ]
+
+    [on_event] = (
+        await client.get(f"/v1/events/{event}/fx", headers=admin.headers)
+    ).json()["data"]
+    assert on_event["in_pool"] is False
+
+    again = await client.post(
+        f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+    )
+    assert again.status_code == 404
+
+
+# --- an event's FX ---------------------------------------------------------
+
+
+async def test_an_events_manager_adds_fx_and_its_staff_list_them(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    manager = await person("em")
+    dj = await person("dj")
+    elsewhere = await person("otto")
+    event = await _event(client, admin, "Fling")
+    other_event = await _event(client, admin, "Other")
+    await _grant(client, admin, event, manager.id, "event-manager")
+    await _grant(client, admin, event, dj.id, "dj")
+    await _grant(client, admin, other_event, elsewhere.id, "event-manager")
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+
+    body = {"fx_song_id": song}
+    url = f"/v1/events/{event}/fx"
+    assert (await client.post(url, json=body, headers=dj.headers)).status_code == 403
+    assert (
+        await client.post(url, json=body, headers=elsewhere.headers)
+    ).status_code == 403
+
+    first = await client.post(url, json=body, headers=manager.headers)
+    assert first.status_code == 200, first.text
+    second = await client.post(url, json=body, headers=manager.headers)
+    assert second.json()["data"]["id"] == first.json()["data"]["id"]
+    [job] = await _jobs(db, "place_event_fx")
+    assert job["event_fx_id"] == first.json()["data"]["id"]
+
+    res = await client.get(url, headers=dj.headers)
+    assert res.status_code == 200
+    [row] = res.json()["data"]
+    assert row["title"] == "Air Horn"
+    assert row["in_pool"] is True
+    assert row["copied"] is False
+    assert row["added_by_user_id"] == manager.id
+    assert (await client.get(url, headers=elsewhere.headers)).status_code == 403
+
+
+async def test_removing_event_fx_trashes_its_copy(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    added = (
+        await client.post(
+            f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+        )
+    ).json()["data"]["id"]
+    await db.execute(
+        "UPDATE event_fx_songs SET drive_copy_file_id = 'copy_1' WHERE id = $1", added
+    )
+
+    res = await client.delete(f"/v1/events/{event}/fx/{added}", headers=admin.headers)
+    assert res.status_code == 200
+    assert [j["file_id"] for j in await _jobs(db, "trash")] == ["copy_1"]
+    assert (
+        await client.delete(f"/v1/events/{event}/fx/{added}", headers=admin.headers)
+    ).status_code == 404
+
+
+async def test_deleting_an_event_trashes_its_fx_copies(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    added = (
+        await client.post(
+            f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+        )
+    ).json()["data"]["id"]
+    await db.execute(
+        "UPDATE event_fx_songs SET drive_copy_file_id = 'copy_9' WHERE id = $1", added
+    )
+
+    assert (
+        await client.delete(f"/v1/events/{event}", headers=admin.headers)
+    ).status_code == 200
+    assert "copy_9" in [j["file_id"] for j in await _jobs(db, "trash")]
+    assert (await client.get("/v1/fx/songs", headers=admin.headers)).json()["data"]
+
+
+# --- the place job ---------------------------------------------------------
+
+
+async def test_the_pool_file_is_tagged_and_retagged_and_events_keep_their_copy(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: dict[str, list[Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin, "Fling")
+    stingers = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, stingers, title="Air/Horn")).json()["data"][
+        "song"
+    ]["id"]
+    added = (
+        await client.post(
+            f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+        )
+    ).json()["data"]["id"]
+
+    # Not tagged yet: nothing to copy to the event; the retag queues it.
+    await _place(added)
+    assert fake_drive["copies"] == []
+
+    await _build(song)
+    assert [j["fx_song_id"] for j in await _jobs(db, "retag_fx_song")] == [song]
+    await _retag(song)
+    assert fake_drive["downloads"] == ["pool_file_1"]
+    assert fake_drive["tags"] == [
+        {
+            "data": b"original",
+            "title": "Air/Horn",
+            "artist": "Stingers",
+            "mime_type": "audio/mpeg",
+            "genre": FX_GENRE,
+        }
+    ]
+    [tagged] = fake_drive["tagged"]
+    assert tagged["data"] == b"tagged:Air/Horn"
+    assert tagged["filename"] == "Air-Horn.mp3"
+    assert tagged["tag"].startswith(f"{song}:")
+    # The retag queued the event's copy.
+    assert added in [j["event_fx_id"] for j in await _jobs(db, "place_event_fx")]
+
+    # The same title and category: nothing written again.
+    await _retag(song)
+    assert len(fake_drive["tagged"]) == 1
+
+    await _place(added)
+    [copy] = fake_drive["copies"]
+    assert copy["source"] == "tagged_1"
+    assert copy["filename"] == "Air-Horn.mp3"
+    assert copy["category"] == "Stingers"
+    assert (copy["season_year"], copy["event_name"]) == ("2026", "Fling")
+    [row] = (await client.get(f"/v1/events/{event}/fx", headers=admin.headers)).json()[
+        "data"
+    ]
+    assert row["copied"] is True
+    assert row["folder_url"].endswith("/folder_Stingers")
+    # A copy of the current tagged file: nothing copied again.
+    await _place(added)
+    assert len(fake_drive["copies"]) == 1
+
+    # An edit re-tags the pool file from the original; the event keeps the
+    # copy it got.
+    places_before = len(await _jobs(db, "place_event_fx"))
+    bumpers = await _category(client, admin, "Bumpers")
+    await client.patch(
+        f"/v1/fx/songs/{song}",
+        json={"category_id": bumpers, "title": "Big Horn"},
+        headers=admin.headers,
+    )
+    await _retag(song)
+    assert fake_drive["downloads"] == ["pool_file_1", "pool_file_1"]
+    assert fake_drive["tags"][-1]["data"] == b"original"
+    assert (fake_drive["tags"][-1]["title"], fake_drive["tags"][-1]["artist"]) == (
+        "Big Horn",
+        "Bumpers",
+    )
+    assert fake_drive["tagged"][-1]["filename"] == "Big Horn.mp3"
+    assert [j["file_id"] for j in await _jobs(db, "trash")] == ["tagged_1"]
+    # No copy queued for an event that has one, and a stray job copies nothing.
+    assert len(await _jobs(db, "place_event_fx")) == places_before
+    await _place(added)
+    assert len(fake_drive["copies"]) == 1
+    assert (
+        await db.fetchval(
+            "SELECT drive_copy_file_id FROM event_fx_songs WHERE id = $1", added
+        )
+        == "copy_1"
+    )
+
+
+async def test_a_copy_made_for_a_removed_row_is_discarded(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin = await person("root", admin=True)
+    event = await _event(client, admin)
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    await _ready(song)
+    added = (
+        await client.post(
+            f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
+        )
+    ).json()["data"]["id"]
+    discarded: list[str] = []
+
+    async def copy(_source: str, **_kw: Any) -> EventCopyResult:
+        # Removed from the event while the copy is being made.
+        await db.execute("DELETE FROM event_fx_songs WHERE id = $1", added)
+        return EventCopyResult("late_copy", "folder", reused=False)
+
+    async def soft_delete(file_id: str) -> None:
+        discarded.append(file_id)
+
+    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
+    monkeypatch.setattr(drive, "soft_delete", soft_delete)
+    await _place(added)
+    assert discarded == ["late_copy"]
+
+
+async def test_a_song_removed_before_its_build_is_never_stored(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_upload: list[dict[str, Any]],
+    fake_drive: dict[str, list[Any]],
+) -> None:
+    admin = await person("root", admin=True)
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+
+    assert (
+        await client.delete(f"/v1/fx/songs/{song}", headers=admin.headers)
+    ).status_code == 200
+    await _build(song)
+    await _retag(song)
+    assert fake_upload == []
+    assert fake_drive["tagged"] == []
+    assert await _jobs(db, "trash") == []
+
+
+async def test_a_place_job_for_a_removed_row_does_nothing(
+    fake_drive: dict[str, list[Any]],
+) -> None:
+    await _place("gone")
+    assert fake_drive["copies"] == []
