@@ -1,5 +1,6 @@
-# The API's image. The canonical pipeline's build stage builds it from here,
-# and Railway runs that image (.railway/railway.ts), so the base image,
+# The API's image. The canonical pipeline's build stage builds and tests it
+# from here, and Railway builds the same commit from here when the pipeline
+# deploys it (.railway/railway.ts), so the base image,
 # interpreter patch and system packages are recorded in the repo instead of
 # inferred by a builder at build time (CD-021).
 #
@@ -29,9 +30,10 @@
 # arenas, and a worker holds its busiest moment's memory until it restarts
 # (docs/OPERATIONS.md, "Memory").
 #
-# SOURCE_COMMIT is the commit the image is built from, which the build stage
-# passes as a build argument and GET /version reports. Empty outside a
-# pipeline build.
+# SOURCE_COMMIT is the commit the image is built from, which GET /version
+# reports: the build stage passes it as a build argument, and the deploy
+# stage sets it on the Railway service, which passes a service variable to
+# the ARG of its name. Empty outside a pipeline build.
 
 FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 
