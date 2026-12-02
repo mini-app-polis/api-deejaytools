@@ -26,6 +26,13 @@ event.
 
 Removing a song from the pool leaves the events it was added to as they
 are: their copies stay until it is removed from each.
+
+- **Event-only FX** are uploaded straight to one event by its event managers
+  (``POST /v1/events/{id}/fx/upload/chunk``, ``routers/fx_uploads.py``): an
+  ``fx_songs`` row with ``event_id`` set, stored, tagged and copied by the
+  same jobs, its tagged file in ``<root>/FX/_event_only/``. It is never in
+  the pool, so it is listed only on its event, cannot be added to another,
+  and removing it from its event removes it.
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Path, Query
 from mini_app_polis.logger import get_logger
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -150,7 +157,14 @@ class EventFxData(BaseModel):
     title: str = Field(..., description="Title.")
     category_name: str | None = Field(..., description="Category name.")
     in_pool: bool = Field(
-        ..., description="False once the song has been removed from the pool."
+        ...,
+        description=(
+            "False once the song has been removed from the pool, and for a "
+            "song uploaded for this event only."
+        ),
+    )
+    event_only: bool = Field(
+        ..., description="Uploaded for this event only, not from the pool."
     )
     added_by_user_id: str = Field(..., description="users.id of who added it.")
     added_by_name: str = Field(..., description="Name of who added it.")
@@ -231,7 +245,11 @@ async def _map_category(session: AsyncSession, row: FxCategory) -> dict[str, Any
         await session.execute(
             select(func.count())
             .select_from(FxSong)
-            .where(FxSong.category_id == row.id, FxSong.deleted_at.is_(None))
+            .where(
+                FxSong.category_id == row.id,
+                FxSong.deleted_at.is_(None),
+                FxSong.event_id.is_(None),
+            )
         )
     ).scalar_one()
     return {
@@ -263,7 +281,7 @@ async def _song_rows(
         .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
         .outerjoin(User, User.id == FxSong.uploaded_by_user_id)
         .outerjoin(events, events.c.fx_song_id == FxSong.id)
-        .where(FxSong.deleted_at.is_(None))
+        .where(FxSong.deleted_at.is_(None), FxSong.event_id.is_(None))
     )
     if song_id is not None:
         query = query.where(FxSong.id == song_id)
@@ -312,10 +330,40 @@ async def one_song(session: AsyncSession, song_id: str, caller: Caller) -> Any:
 
 
 async def _live_song(session: AsyncSession, song_id: str) -> FxSong:
+    """A song in the pool: a removed one, or one uploaded for one event, is
+    not found."""
     song = await session.get(FxSong, song_id)
-    if song is None or song.deleted_at is not None:
+    if song is None or song.deleted_at is not None or song.event_id is not None:
         raise not_found("FX song")
     return song
+
+
+async def retire_event_only_songs(
+    session: AsyncSession, *, event_id: str, song_id: str | None = None
+) -> list[str]:
+    """Remove the event's event-only songs (or the one ``song_id``): mark
+    them deleted and drop their staged bytes. Returns their Drive files
+    (original and tagged) for the caller to trash; a build or retag still
+    queued finds the song removed and keeps nothing."""
+    query = (
+        update(FxSong)
+        .where(FxSong.event_id == event_id, FxSong.deleted_at.is_(None))
+        .values(deleted_at=now_ms(), updated_at=now_ms())
+        .returning(FxSong.id, FxSong.drive_file_id, FxSong.tagged_file_id)
+    )
+    if song_id is not None:
+        query = query.where(FxSong.id == song_id)
+    retired = (await session.execute(query)).all()
+    if retired:
+        await session.execute(
+            delete(FxUpload).where(FxUpload.fx_song_id.in_([r.id for r in retired]))
+        )
+    return [
+        file_id
+        for r in retired
+        for file_id in (r.drive_file_id, r.tagged_file_id)
+        if file_id
+    ]
 
 
 async def _retag(
@@ -324,10 +372,13 @@ async def _retag(
     song_id: str | None = None,
     category_id: str | None = None,
 ) -> None:
-    """Queue re-tagging a song, or every live song in a category: each
-    writes its tagged pool file again, with its title and category now, and
-    then has the events it was added to copy the new file."""
-    query = select(FxSong.id).where(FxSong.deleted_at.is_(None))
+    """Queue re-tagging a pool song, or every live pool song in a category:
+    each writes its tagged pool file again, with its title and category now.
+    Events' copies stay as they are; an event-only song is not re-tagged,
+    its one copy being made already or about to be."""
+    query = select(FxSong.id).where(
+        FxSong.deleted_at.is_(None), FxSong.event_id.is_(None)
+    )
     if song_id is not None:
         query = query.where(FxSong.id == song_id)
     if category_id is not None:
@@ -350,6 +401,7 @@ async def _event_fx_rows(
             EventFxSong,
             FxSong.title,
             FxSong.deleted_at,
+            FxSong.event_id.label("song_event_id"),
             FxCategory.name.label("category_name"),
             adder.first_name,
             adder.last_name,
@@ -372,7 +424,8 @@ async def _event_fx_rows(
                 "fx_song_id": placed.fx_song_id,
                 "title": row.title,
                 "category_name": row.category_name,
-                "in_pool": row.deleted_at is None,
+                "in_pool": row.deleted_at is None and row.song_event_id is None,
+                "event_only": row.song_event_id is not None,
                 "added_by_user_id": placed.added_by_user_id,
                 "added_by_name": _name(row.first_name, row.last_name),
                 "copied": placed.drive_copy_file_id is not None,
@@ -647,8 +700,8 @@ async def delete_song(
     response_model=EventFxListResponse,
     summary="An event's FX songs",
     description=(
-        "The pool songs added to the event, by category then title, each "
-        "with whether its copy is in the event's Drive folder yet and the "
+        "The pool songs added to the event and the songs uploaded for it "
+        "only, by category then title, each with whether its copy is in the event's Drive folder yet and the "
         "folder it is in. Requires deejaytools.fx.read on the event: its "
         "coordinators, DJs, event managers and admins."
     ),
@@ -675,7 +728,8 @@ async def list_event_fx(
         "Adds a pool song to the event and queues copying its tagged file "
         "into the event's Drive folder, <event>/FX/<category>/. Idempotent: a "
         "song already "
-        "added is returned as it is. A song removed from the pool is 404. "
+        "added is returned as it is. A song removed from the pool, or one "
+        "uploaded for an event only, is 404. "
         "Requires deejaytools.fx.write on the event: its event managers and "
         "admins."
     ),
@@ -730,13 +784,22 @@ async def add_event_fx(
     return success(rows[0])
 
 
+async def event_fx_row(
+    session: AsyncSession, event_id: str, event_fx_id: str
+) -> dict[str, Any] | None:
+    """One song's place on the event, as listed, or None."""
+    rows = await _event_fx_rows(session, event_id, event_fx_id=event_fx_id)
+    return rows[0] if rows else None
+
+
 @router.delete(
     "/v1/events/{id}/fx/{event_fx_id}",
     response_model=DeletedResponse,
     summary="Remove an FX song from an event",
     description=(
         "Takes the song off the event and trashes its copy in the event's "
-        "Drive folder (a queued Drive job). Requires deejaytools.fx.write on "
+        "Drive folder (a queued Drive job). A song uploaded for this event "
+        "only is removed altogether, its files trashed too. Requires deejaytools.fx.write on "
         "the event: its event managers and admins."
     ),
     responses={
@@ -769,7 +832,12 @@ async def remove_event_fx(
         {"id": event_fx_id, "event_id": id, "fx_song_id": deleted.fx_song_id},
         covers=["event_fx_songs"],
     )
-    if deleted.drive_copy_file_id:
-        add_drive_job(session, "trash", file_id=deleted.drive_copy_file_id)
+    trash = [deleted.drive_copy_file_id] if deleted.drive_copy_file_id else []
+    # A song uploaded for this event only goes with it.
+    trash += await retire_event_only_songs(
+        session, event_id=id, song_id=deleted.fx_song_id
+    )
+    for file_id in trash:
+        add_drive_job(session, "trash", file_id=file_id)
     await session.commit()
     return success({"deleted": True})

@@ -357,12 +357,12 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `PATCH /v1/events/:id` | `share_event_folder` for each of the event's DJs and event managers, when the change moves the event's folder (its name or season) | In the update's transaction |
 | `DELETE /v1/events/:id` | `unshare_event_folder` for each of the event's DJs and event managers | In the delete's transaction |
 | `PATCH /v1/songs/:id` | `share_song`, when it sets a new partner on a song that already has its Drive file | In the update's transaction |
-| Final chunk of `POST /v1/fx/songs/upload/chunk` | `build_fx_song` for the new pool song | In the insert's transaction |
+| Final chunk of `POST /v1/fx/songs/upload/chunk` or `POST /v1/events/:id/fx/upload/chunk` | `build_fx_song` for the new song (an event-only song's event row is inserted with it; its retag queues the copy) | In the insert's transaction |
 | `build_fx_song` finishes | `retag_fx_song` for the song | In the job's own transaction |
 | `retag_fx_song` writes a new tagged file | `trash` for the one it replaces; `place_event_fx` for each event the song was added to that has no copy yet | In the job's own transaction |
 | `POST /v1/events/:id/fx` | `place_event_fx` for the new row | In the insert's transaction |
 | `PATCH /v1/fx/songs/:id` (title or category changed), `PATCH /v1/fx/categories/:id` (renamed) | `retag_fx_song` for the song (each live song in the category) | In the update's transaction |
-| `DELETE /v1/events/:id/fx/:event_fx_id` | `trash` for its copy, if made | In the delete's transaction |
+| `DELETE /v1/events/:id/fx/:event_fx_id` | `trash` for its copy, if made; for an event-only song, `trash` for its original and tagged file too | In the delete's transaction |
 | `DELETE /v1/fx/songs/:id` | `trash` for its original and its tagged file, those stored; event copies stay | In the delete's transaction |
 | `DELETE /v1/events/:id` | `trash` per copy of each of the event's FX songs, with its submissions' copies | After the transaction commits |
 
@@ -592,6 +592,13 @@ the title and category, assembles and checks the file, and writes the
 `fx_songs` row (no files yet), its bytes in `fx_uploads` and a
 `build_fx_song` job, in one transaction, then answers at once.
 
+**Event-only upload.** `POST /v1/events/:id/fx/upload/chunk` is the same
+upload for one event: the row carries `event_id`, and its `event_fx_songs`
+row is written in the same transaction. The jobs below treat it as any song,
+except that its tagged file goes to `<root>/FX/_event_only/`. Removing it
+from its event, or deleting the event, marks it deleted and queues `trash`
+for its original and tagged file; a job still queued for it finds it removed.
+
 **`build_fx_song`**
 
 1. Song gone → success. Already stored, or removed from the pool → delete
@@ -615,7 +622,8 @@ the title and category, assembles and checks the file, and writes the
    the category as artist, genre `_FX_`, no year, and the comment with the
    tags the upload arrived with. Always from the original, so the comment
    never records deejaytools' own earlier tags.
-4. Upload it to `<root>/FX/` named `<title>.<ext>` (title cleaned as a folder
+4. Upload it to `<root>/FX/` (`<root>/FX/_event_only/` for an event-only
+   song) named `<title>.<ext>` (title cleaned as a folder
    name), tagged with the appProperty `deejaytools_fx_tagged` = the song id
    and a digest of the tags; a file already there with it is reused
    (`drive.upload_fx_tagged`).

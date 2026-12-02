@@ -4,8 +4,9 @@
 staged in ``fx_uploads``: the song's original, in ``<root>/FX/_originals/``.
 It then queues ``retag_fx_song``.
 
-``retag_fx_song`` writes the song's tagged pool file, ``<root>/FX/<title>.<ext>``,
-from the original (docs/AUDIO-TAGGING.md, "FX"): title, the category as
+``retag_fx_song`` writes the song's tagged file, ``<root>/FX/<title>.<ext>``
+(``<root>/FX/_event_only/`` for a song uploaded for one event), from the
+original (docs/AUDIO-TAGGING.md, "FX"): title, the category as
 artist, genre ``_FX_``, and a comment with the tags the upload arrived with.
 Tagging the untouched original every time is what keeps that comment true
 after any number of edits. It runs after the build and after every change
@@ -195,6 +196,7 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
                 FxSong.title,
                 FxSong.mime_type,
                 FxSong.deleted_at,
+                FxSong.event_id,
                 FxCategory.name.label("category_name"),
             )
             .outerjoin(FxCategory, FxCategory.id == FxSong.category_id)
@@ -225,6 +227,7 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
         tag=f"{song_id}:{_digest(key)}",
         filename=fx_copy_filename(row.title, row.mime_type),
         mime_type=row.mime_type,
+        event_only=row.event_id is not None,
     )
 
     previous = row.tagged_file_id

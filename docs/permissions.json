@@ -400,6 +400,10 @@
       "event-manager",
       "admin"
     ],
+    "POST /v1/events/{id}/fx/upload/chunk": [
+      "event-manager",
+      "admin"
+    ],
     "POST /v1/events/{id}/registrations": [
       "coordinator",
       "event-manager",

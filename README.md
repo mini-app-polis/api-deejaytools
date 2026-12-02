@@ -50,7 +50,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
 | `GET /v1/events/{id}/people/{user_id}/partners` | `deejaytools.delegation.act` on the event |
 | `GET /v1/events/{id}/fx` | `deejaytools.fx.read` on the event |
-| `POST /v1/events/{id}/fx`, `DELETE /v1/events/{id}/fx/{event_fx_id}` | `deejaytools.fx.write` on the event |
+| `POST /v1/events/{id}/fx`, `POST /v1/events/{id}/fx/upload/chunk`, `DELETE /v1/events/{id}/fx/{event_fx_id}` | `deejaytools.fx.write` on the event |
 | `GET /v1/fx/categories`, `GET /v1/fx/songs` | `deejaytools.fx.read` on any event (ADR-0015): every event's staff, and admins |
 | `POST /v1/fx/songs/upload/chunk`, `PATCH`/`DELETE /v1/fx/songs/{id}` | `deejaytools.fx.write` on any event: every event's managers, and admins; changing or removing a song also needs its uploader or an admin |
 | `POST /v1/fx/categories`, `PATCH`/`DELETE /v1/fx/categories/{id}` | `deejaytools.fx-categories.write` |
