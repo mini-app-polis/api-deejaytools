@@ -901,7 +901,7 @@ Migration 020. A pool song added to an event, with a copy of its tagged pool fil
 | `added_by_user_id` | `text` | NO | — | |
 | `drive_copy_file_id` | `text` | YES | — | The copy; null until the job makes it |
 | `drive_folder_id` | `text` | YES | — | The category folder the copy is in |
-| `drive_copy_source_id` | `text` | YES | — | Migration 021 (was `drive_copy_tags`). The tagged pool file the copy was made from; when the song's differs, the job copies again |
+| `drive_copy_source_id` | `text` | YES | — | Migration 021 (was `drive_copy_tags`). The tagged pool file the copy was made from. Copies are made once; a re-tag does not replace them |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 
 **Unique:** `(event_id, fx_song_id)`

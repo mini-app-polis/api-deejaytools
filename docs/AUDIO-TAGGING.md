@@ -52,8 +52,8 @@ mis-attributed upload can be traced back.
 
 FX pool files ([ADR-0015](decisions/ADR-0015-fx-music.md)) are tagged by
 the same `tag_song_bytes`, with different inputs, when the `retag_fx_song`
-Drive job writes them ([DRIVE.md](./DRIVE.md#fx-music)); each event's FX
-are copies of them:
+Drive job writes them ([DRIVE.md](./DRIVE.md#fx-music)); an event's FX are
+copies of them, made when each song is added to the event:
 
 | Field | Value | Example |
 |-------|-------|---------|

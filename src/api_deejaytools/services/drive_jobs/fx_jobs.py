@@ -11,12 +11,11 @@ Tagging the untouched original every time is what keeps that comment true
 after any number of edits. It runs after the build and after every change
 to the song's title or category; with the tags it already carries, it does
 nothing. A new tagged file replaces the old (trashed), and the events the
-song was added to are queued ``place_event_fx``.
+song was added to that have no copy yet are queued ``place_event_fx``.
 
-``place_event_fx`` keeps a Drive copy of the tagged file in each event's
-folder, ``<event>/FX/<category>/<title>.<ext>``. A copy made from the
-current tagged file is left alone; otherwise a new copy is made and the old
-one trashed.
+``place_event_fx`` makes an event's Drive copy of the tagged file,
+``<event>/FX/<category>/<title>.<ext>``, once. A copy an event already holds
+is left as it is: a later re-tag changes the pool's file, not the events'.
 
 Each new file is recorded only over the one its run started from (compare
 and swap); a file that lost (its row removed or moved on meanwhile) is
@@ -108,12 +107,16 @@ def _queue_events(db: AsyncSession, event_fx_ids: list[str]) -> None:
         add_drive_job(db, PLACE_EVENT_FX, event_fx_id=event_fx_id)
 
 
-async def _event_fx_ids(db: AsyncSession, song_id: str) -> list[str]:
+async def _uncopied_event_fx_ids(db: AsyncSession, song_id: str) -> list[str]:
+    """The song's events that have no copy of it yet."""
     return list(
         (
             await db.execute(
                 select(EventFxSong.id)
-                .where(EventFxSong.fx_song_id == song_id)
+                .where(
+                    EventFxSong.fx_song_id == song_id,
+                    EventFxSong.drive_copy_file_id.is_(None),
+                )
                 .order_by(EventFxSong.id)
             )
         ).scalars()
@@ -241,7 +244,7 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
     if updated:
         if previous and previous != file_id:
             add_drive_job(db, "trash", file_id=previous)
-        _queue_events(db, await _event_fx_ids(db, song_id))
+        _queue_events(db, await _uncopied_event_fx_ids(db, song_id))
     await db.commit()
     if updated:
         logger.info(
@@ -273,7 +276,6 @@ async def _fetch_context(db: AsyncSession, event_fx_id: str) -> Any:
             select(
                 EventFxSong.id,
                 EventFxSong.drive_copy_file_id,
-                EventFxSong.drive_copy_source_id,
                 FxSong.tagged_file_id,
                 FxSong.title,
                 FxSong.mime_type,
@@ -294,8 +296,8 @@ async def _fetch_context(db: AsyncSession, event_fx_id: str) -> Any:
 
 
 async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
-    """Copy the song's current tagged file into the event's folder, unless
-    the event already holds a copy of it."""
+    """Copy the song's tagged file into the event's folder, unless the event
+    already holds a copy."""
     if not job.event_fx_id:
         raise _missing_field(job, "event_fx_id")
     event_fx_id = job.event_fx_id
@@ -310,8 +312,8 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
             )
         )
         return
-    if row.drive_copy_file_id and row.drive_copy_source_id == row.tagged_file_id:
-        return
+    if row.drive_copy_file_id:
+        return  # copied already: a later re-tag leaves events' copies alone
 
     season = js_trim(row.event_season_year or "") or season_year_from_date_string(
         row.event_start_date
@@ -325,16 +327,13 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
         category=_category_of(row.category_name),
     )
 
-    previous = row.drive_copy_file_id
-    still = (
-        EventFxSong.drive_copy_file_id.is_(None)
-        if previous is None
-        else EventFxSong.drive_copy_file_id == previous
-    )
     updated = (
         await db.execute(
             update(EventFxSong)
-            .where(EventFxSong.id == event_fx_id, still)
+            .where(
+                EventFxSong.id == event_fx_id,
+                EventFxSong.drive_copy_file_id.is_(None),
+            )
             .values(
                 drive_copy_file_id=copy.file_id,
                 drive_folder_id=copy.folder_id,
@@ -343,15 +342,13 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
             .returning(EventFxSong.id)
         )
     ).first() is not None
-    if updated and previous and previous != copy.file_id:
-        add_drive_job(db, "trash", file_id=previous)
     await db.commit()
     if updated:
         logger.info(
             with_log_prefix(
                 LOG_SUCCESS,
                 f"drive_event_fx_copied event_fx={event_fx_id} "
-                f"drive_file_id={copy.file_id} replaced={previous}",
+                f"drive_file_id={copy.file_id}",
             )
         )
         return

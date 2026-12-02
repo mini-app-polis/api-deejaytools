@@ -4,24 +4,24 @@
 -- the tags into each event's copy. The pool now keeps two files per song:
 -- the upload as it arrived (fx_songs.drive_file_id, now under
 -- <root>/FX/_originals/) and a tagged file written from it
--- (fx_songs.tagged_file_id, in <root>/FX/), which every event's copy is a
--- Drive copy of. A change to a song's title or category writes a new tagged
--- file from the original, so the tags' comment always records what the
--- upload arrived with.
+-- (fx_songs.tagged_file_id, in <root>/FX/), which an event gets a Drive
+-- copy of, once, when the song is added to it. A change to a song's title or
+-- category writes a new tagged pool file from the original, so the tags'
+-- comment always records what the upload arrived with; events' copies stay
+-- as they are.
 --
 -- fx_songs.tagged_file_id: the tagged file; NULL until a retag_fx_song Drive
 --   job has written it.
 -- fx_songs.tagged_with: the title and category it was tagged with; a retag
 --   with the same does nothing.
 -- event_fx_songs.drive_copy_tags becomes drive_copy_source_id: the tagged
---   pool file the event's copy was made from. A copy made from any other
---   (a copy made under migration 020, or from a file since re-tagged) is
---   replaced by the next place_event_fx job.
+--   pool file the event's copy was made from.
 -- drive_jobs gains no column: retag_fx_song is about an fx_songs row, like
 --   build_fx_song, through fx_song_id.
 --
 -- Every stored song with no tagged file yet gets a retag_fx_song job, which
--- then queues place_event_fx for the events it was added to.
+-- then queues place_event_fx for the events it was added to that have no
+-- copy yet.
 --
 -- Idempotent: safe on a database where any of it is there.
 

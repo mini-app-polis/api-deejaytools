@@ -21,8 +21,8 @@ event.
   songs, and its staff (``deejaytools.fx.read`` on the event) list them.
   Each added song's tagged file is copied into the event's Drive folder,
   ``<event>/FX/<category>/``, which is shared with the event's DJs and event
-  managers already (ADR-0012), by a ``place_event_fx`` Drive job; a re-tag
-  replaces the copy.
+  managers already (ADR-0012), by a ``place_event_fx`` Drive job, once: a
+  later re-tag changes the pool's file, not the events' copies.
 
 Removing a song from the pool leaves the events it was added to as they
 are: their copies stay until it is removed from each.
@@ -460,9 +460,8 @@ async def create_category(
     response_model=FxCategoryResponse,
     summary="Rename an FX category",
     description=(
-        "Renaming re-tags each of its songs with the new name, and replaces "
-        "every event's copy of them, in a folder of the new name (queued "
-        "Drive jobs). Requires "
+        "Renaming re-tags each of its songs' pool files with the new name "
+        "(queued Drive jobs); events' copies stay as they are. Requires "
         "deejaytools.fx-categories.write (admins)."
     ),
     responses={
@@ -560,9 +559,9 @@ async def list_songs(
     response_model=FxSongResponse,
     summary="Change a song in the FX pool",
     description=(
-        "Its title or category. Its tagged file is written again from the "
-        "original, and every event it was added to gets a new copy (queued "
-        "Drive jobs). Only its uploader "
+        "Its title or category. Its tagged pool file is written again from "
+        "the original (a queued Drive job); events' copies stay as they are. "
+        "Only its uploader "
         "or an admin: anyone else is 403. Requires deejaytools.fx.write "
         "through a role (an admin's) or on any event."
     ),

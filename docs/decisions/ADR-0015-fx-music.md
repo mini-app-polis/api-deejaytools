@@ -84,9 +84,9 @@ event's staff.
   tagged file to `<root>/<season>/Events/<event name>/FX/<category>/<title>.<ext>`.
   The event folder is already shared with its DJs and event managers, so
   they get the FX the way they get the routines, with nothing new shared.
-- Each re-tag queues the job again for every event the song is on: it
-  copies the new tagged file, in the folder of its category now, and trashes
-  the old copy. A copy of the current tagged file is left alone.
+- The copy is made once. A later re-tag changes the pool's file only:
+  events keep the copy they got, with the tags and folder it had then.
+  Pushing changes into events' copies was judged not worth its complexity.
 - Removing a song from an event, or deleting the event, trashes its copy.
 - The FX folder is not a division: the event's division-folder listing
   leaves it out.
@@ -99,7 +99,10 @@ event's staff.
   is the access asked for; narrowing it later (to current events, or to a
   separate role) is a change to the guard, not the data.
 - Each song is stored twice (original and tagged). An edit costs one
-  download and one upload, plus one Drive copy per event the song is on.
+  download and one upload.
+- An event the song was added to before an edit keeps the old tags;
+  removing the song from the event and adding it again gets the current
+  file.
 - Renaming an event leaves earlier FX copies in the old folder, as it leaves
   routine copies (docs/DRIVE.md).
 - Songs uploaded before migration 021 kept their original in `<root>/FX/`;

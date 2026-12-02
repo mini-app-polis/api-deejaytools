@@ -4893,7 +4893,7 @@
           "fx"
         ],
         "summary": "Rename an FX category",
-        "description": "Renaming re-tags each of its songs with the new name, and replaces every event's copy of them, in a folder of the new name (queued Drive jobs). Requires deejaytools.fx-categories.write (admins).",
+        "description": "Renaming re-tags each of its songs' pool files with the new name (queued Drive jobs); events' copies stay as they are. Requires deejaytools.fx-categories.write (admins).",
         "operationId": "rename_category_v1_fx_categories__id__patch",
         "parameters": [
           {
@@ -5191,7 +5191,7 @@
           "fx"
         ],
         "summary": "Change a song in the FX pool",
-        "description": "Its title or category. Its tagged file is written again from the original, and every event it was added to gets a new copy (queued Drive jobs). Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
+        "description": "Its title or category. Its tagged pool file is written again from the original (a queued Drive job); events' copies stay as they are. Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
         "operationId": "patch_song_v1_fx_songs__id__patch",
         "parameters": [
           {

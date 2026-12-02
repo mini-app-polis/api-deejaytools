@@ -529,7 +529,7 @@ async def test_deleting_an_event_trashes_its_fx_copies(
 # --- the place job ---------------------------------------------------------
 
 
-async def test_the_pool_file_is_tagged_and_retagged_from_the_original(
+async def test_the_pool_file_is_tagged_and_retagged_and_events_keep_their_copy(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
@@ -590,7 +590,9 @@ async def test_the_pool_file_is_tagged_and_retagged_from_the_original(
     await _place(added)
     assert len(fake_drive["copies"]) == 1
 
-    # An edit re-tags from the original, then replaces the event's copy.
+    # An edit re-tags the pool file from the original; the event keeps the
+    # copy it got.
+    places_before = len(await _jobs(db, "place_event_fx"))
     bumpers = await _category(client, admin, "Bumpers")
     await client.patch(
         f"/v1/fx/songs/{song}",
@@ -605,17 +607,16 @@ async def test_the_pool_file_is_tagged_and_retagged_from_the_original(
         "Bumpers",
     )
     assert fake_drive["tagged"][-1]["filename"] == "Big Horn.mp3"
+    assert [j["file_id"] for j in await _jobs(db, "trash")] == ["tagged_1"]
+    # No copy queued for an event that has one, and a stray job copies nothing.
+    assert len(await _jobs(db, "place_event_fx")) == places_before
     await _place(added)
-    assert fake_drive["copies"][-1]["source"] == "tagged_2"
-    assert fake_drive["copies"][-1]["category"] == "Bumpers"
-    trashed = [j["file_id"] for j in await _jobs(db, "trash")]
-    assert "tagged_1" in trashed
-    assert "copy_1" in trashed
+    assert len(fake_drive["copies"]) == 1
     assert (
         await db.fetchval(
             "SELECT drive_copy_file_id FROM event_fx_songs WHERE id = $1", added
         )
-        == "copy_2"
+        == "copy_1"
     )
 
 

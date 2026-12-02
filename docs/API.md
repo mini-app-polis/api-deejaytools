@@ -1928,7 +1928,7 @@ An event's FX song on the wire:
 
 ### PATCH /v1/fx/categories/:id
 
-**Auth:** as `POST`. **Body:** `{ "name": string }`. Renaming queues a `retag_fx_song` job for each of its songs, which re-tags it with the new name and then replaces each event's copy, in a folder of the new name. Errors as `POST`, plus `404 NOT_FOUND` "Category not found".
+**Auth:** as `POST`. **Body:** `{ "name": string }`. Renaming queues a `retag_fx_song` job for each of its songs, which re-tags its pool file with the new name. Events' copies stay as they are. Errors as `POST`, plus `404 NOT_FOUND` "Category not found".
 
 ### DELETE /v1/fx/categories/:id
 
@@ -1955,7 +1955,7 @@ An event's FX song on the wire:
 
 ### PATCH /v1/fx/songs/:id
 
-**Auth:** `deejaytools.fx.write`, any event; its uploader or an admin. **Body:** `{ "title"?: string, "category_id"?: string }`. A change queues a `retag_fx_song` job, which writes its tagged file again from the original and then replaces each event's copy. **Errors:** `403` (not the uploader), `404` "FX song not found" (unknown or removed), `404` "Category not found".
+**Auth:** `deejaytools.fx.write`, any event; its uploader or an admin. **Body:** `{ "title"?: string, "category_id"?: string }`. A change queues a `retag_fx_song` job, which writes its tagged pool file again from the original. Events' copies stay as they are. **Errors:** `403` (not the uploader), `404` "FX song not found" (unknown or removed), `404` "Category not found".
 
 ### DELETE /v1/fx/songs/:id
 
