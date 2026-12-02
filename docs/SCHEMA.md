@@ -838,9 +838,11 @@ Migration 020 ([ADR-0015](decisions/ADR-0015-fx-music.md)). The FX pool's catego
 |--------|------|----------|---------|-------|
 | `id` | `text` | NO | — | PK (UUID) |
 | `name` | `text` | NO | — | Unique ignoring case |
-| `created_by` | `text` | NO | — | `users.id` of the admin. Not a FK |
+| `created_by` | `text` | NO | — | `users.id` of the admin |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
+
+**Foreign keys:** `created_by` → `users.id` (NO ACTION; migration 023)
 
 **Indexes:** `uq_fx_categories_name` unique on `(lower(name))`
 

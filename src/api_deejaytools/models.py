@@ -405,13 +405,14 @@ class DriveJob(Base):
 
 
 class FxCategory(Base):
-    """A category of the shared FX pool (migration 020, ADR-0015)."""
+    """A category of the shared FX pool (migration 020, ADR-0015); the admin
+    who made it, a user (foreign key since migration 023)."""
 
     __tablename__ = "fx_categories"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)
-    created_by: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
 

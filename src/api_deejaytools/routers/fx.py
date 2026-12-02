@@ -323,6 +323,8 @@ def _map_song(row: Any, caller: Caller) -> dict[str, Any]:
 
 
 async def one_song(session: AsyncSession, song_id: str, caller: Caller) -> Any:
+    """One pool song as the pool lists it, for ``caller`` (whether they may
+    change it). Raises 404 for an unknown, removed or event-only song."""
     rows = await _song_rows(session, song_id=song_id)
     if not rows:
         raise not_found("FX song")
