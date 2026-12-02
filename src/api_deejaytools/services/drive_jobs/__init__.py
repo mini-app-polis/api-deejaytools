@@ -20,6 +20,13 @@ the staff change or event change that calls for them (``add_drive_job``),
 so they are as durable as that change. Each checks the staff list when it
 runs, so jobs that run out of order still leave access matching it.
 
+``build_fx_song`` and ``place_event_fx`` (``fx_jobs``) are the FX music's
+(ADR-0015): the first stores an uploaded FX file in the pool, as uploaded;
+the second writes an FX song an event's manager added to the event, tagged,
+into the event's folder, ``<event>/FX/<category>/``, and writes it again
+when the song's title or category changes. Both are added in the
+transaction of the change that calls for them.
+
 ``sweep_event_folders`` (``sweep``) trashes the folders of deleted events
 once nothing live is left in them. It is not a job: the scheduler runs it
 now and then (``services.scheduler``), since a deleted event leaves no row
@@ -40,8 +47,10 @@ Processing guards against three failure modes (ADR-0007 point 4):
 from __future__ import annotations
 
 from .enqueue import (
+    BUILD_FX_SONG,
     DRIVE_FOLDER_ROLES,
     MOVE,
+    PLACE_EVENT_FX,
     SHARE_EVENT_FOLDER,
     SHARE_SONG,
     UNSHARE_EVENT_FOLDER,
@@ -63,11 +72,13 @@ from .processor import (
 from .sweep import TrashedEventFolder, sweep_event_folders
 
 __all__ = [
+    "BUILD_FX_SONG",
     "DEFAULT_BATCH_SIZE",
     "DRIVE_FOLDER_ROLES",
     "LEASE_TIMEOUT_MS",
     "MAX_ATTEMPTS",
     "MOVE",
+    "PLACE_EVENT_FX",
     "SHARE_EVENT_FOLDER",
     "SHARE_SONG",
     "UNSHARE_EVENT_FOLDER",

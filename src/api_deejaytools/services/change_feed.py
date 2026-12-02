@@ -104,6 +104,9 @@ SNAPSHOT_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "linked_label",
     ),
     "event_staff_grants": ("event_id", "user_id", "role"),
+    "fx_categories": ("id", "name"),
+    "fx_songs": ("id", "title", "category_id"),
+    "event_fx_songs": ("id", "event_id", "fx_song_id"),
 }
 
 #: Columns whose change is not worth naming: every edit sets them.

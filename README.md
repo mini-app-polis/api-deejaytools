@@ -49,6 +49,11 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/events/{id}/song-submissions`, `GET /v1/events/{id}/registrations`, `GET /v1/events/{id}/people` | `deejaytools.entries.read` on the event |
 | `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
 | `GET /v1/events/{id}/people/{user_id}/partners` | `deejaytools.delegation.act` on the event |
+| `GET /v1/events/{id}/fx` | `deejaytools.fx.read` on the event |
+| `POST /v1/events/{id}/fx`, `DELETE /v1/events/{id}/fx/{event_fx_id}` | `deejaytools.fx.write` on the event |
+| `GET /v1/fx/categories`, `GET /v1/fx/songs` | `deejaytools.fx.read` on any event (ADR-0015): every event's staff, and admins |
+| `POST /v1/fx/songs/upload/chunk`, `PATCH`/`DELETE /v1/fx/songs/{id}` | `deejaytools.fx.write` on any event: every event's managers, and admins; changing or removing a song also needs its uploader or an admin |
+| `POST /v1/fx/categories`, `PATCH`/`DELETE /v1/fx/categories/{id}` | `deejaytools.fx-categories.write` |
 | `GET /v1/sessions`, `GET /v1/sessions/{id}` | public; a valid synced caller also gets their check-in fields |
 | `POST /v1/sessions`, `PATCH`/`DELETE /v1/sessions/{id}`, `PUT /v1/sessions/{id}/divisions`, `PATCH /v1/sessions/{id}/status` | `deejaytools.sessions.write` on the session's event |
 | `GET /v1/partners`, `GET /v1/partners/leading-pairs`, `GET /v1/partners/{id}`, `GET /v1/partners/{id}/associations` | `deejaytools.partners.read` |

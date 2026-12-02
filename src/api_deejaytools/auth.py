@@ -13,6 +13,10 @@ app's contract (ADR-0010):
 authorize, emit audit, once per request. Every decision is audited, allow and
 deny alike. The route-to-scope table is ADR-0008.
 
+``require_scope(scope, any_event=True)`` is for a route open to every
+event's staff without being about one event (the FX pool, ADR-0015): a
+scope held through a role allows, and so does a grant of it on any event.
+
 ``require_event_scope(scope, EventRef(...))`` is the same guard for a route
 about one event (ADR-0012). The route says where the request names its event
 (a path parameter, a query parameter or a body field) and whether that names
@@ -465,13 +469,19 @@ class Caller:
         return self.subject.subject
 
 
-def require_scope(scope: str):
+def require_scope(scope: str, *, any_event: bool = False):
     """Build a FastAPI dependency enforcing one scope.
 
     Runs the whole contract once per request: verify, resolve, authorize,
     emit audit. The audit event is written for allow and deny alike, with
     the real scope, even though a deny answers the generic
     "Admin access required".
+
+    ``any_event=True`` is for a route that is about no one event but is open
+    to every event's staff (the FX pool, ADR-0015): the caller is allowed
+    when a role they hold carries the scope, or when they hold an explicit
+    grant of it on any event. The decision is made on the first such event,
+    and the audit record names it.
     """
 
     async def _dependency(
@@ -479,7 +489,9 @@ def require_scope(scope: str):
         authorization: str | None = Header(default=None, alias="Authorization"),
         session: AsyncSession = Depends(get_db_session),
     ) -> Caller:
-        return await _authorize_request(request, authorization, session, scope, ())
+        return await _authorize_request(
+            request, authorization, session, scope, (), any_event=any_event
+        )
 
     return _dependency
 
@@ -552,17 +564,40 @@ async def _decide_and_audit(
     return decision.allowed
 
 
+async def _any_granted_event(
+    session: AsyncSession, principal: Principal | None, scope: str
+) -> str | None:
+    """The first event (by id) the principal holds ``scope`` on through an
+    explicit grant, or None."""
+    if principal is None:
+        return None
+    grants = await _store(session).load_explicit_grants(principal.id)
+    events = sorted(
+        resource[len(EVENT_RESOURCE_PREFIX) :]
+        for granted, resource in grants
+        if granted == scope and resource.startswith(EVENT_RESOURCE_PREFIX)
+    )
+    return events[0] if events else None
+
+
 async def _authorize_request(
     request: Request,
     authorization: str | None,
     session: AsyncSession,
     scope: str,
     refs: tuple[EventRef, ...],
+    *,
+    any_event: bool = False,
 ) -> Caller:
     """Verify, resolve, authorize and emit audit, for one scoped request."""
     subject = await verify_bearer(authorization)
     principal = await _store(session).resolve(subject)
-    event_id = await resolve_first_event_id(refs, request, session) if refs else None
+    if any_event:
+        event_id = await _any_granted_event(session, principal, scope)
+    else:
+        event_id = (
+            await resolve_first_event_id(refs, request, session) if refs else None
+        )
     allowed = await _decide_and_audit(
         session,
         request,
@@ -581,7 +616,12 @@ async def _authorize_request(
     request.state.caller = caller_name(principal)
     if not allowed:
         raise forbidden()
-    return Caller(principal=principal, subject=subject, event_id=event_id)
+    # A decision made on any event names no event the request is about.
+    return Caller(
+        principal=principal,
+        subject=subject,
+        event_id=None if any_event else event_id,
+    )
 
 
 async def authorize_on_event(

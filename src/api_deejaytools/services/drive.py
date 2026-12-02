@@ -11,6 +11,8 @@ Folder layout, as docs/DRIVE.md "Folder layout"::
     <root>/
     ├── <seasonYear>/<division>/<processed_filename>          uploads
     ├── <seasonYear>/Events/<event>/<division>[/Finals|/Prelims]/<filename>
+    ├── <seasonYear>/Events/<event>/FX/<category>/<filename>  event FX (tagged)
+    ├── FX/<filename>                                         the FX pool (as uploaded)
     └── _deprecated/                                          soft deletes
 
 Season year, division, event name and round subfolder go through
@@ -98,6 +100,8 @@ __all__ = [
     "soft_delete",
     "trash_folders",
     "trash_test_files",
+    "upload_event_fx_file",
+    "upload_fx_file",
     "upload_song_file",
 ]
 
@@ -106,6 +110,9 @@ DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 _TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 EVENTS_FOLDER = "Events"
+FX_FOLDER = "FX"
+"""The FX pool's folder under the root, and the folder of an event's FX inside
+the event's folder (ADR-0015)."""
 DEPRECATED_FOLDER = "_deprecated"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
@@ -115,6 +122,15 @@ SUBMISSION_APP_PROPERTY = "deejaytools_submission_id"
 It is how a copy job finds a copy an earlier run already made, so overlapping
 runs and a copy followed by a failed DB write do not duplicate it.
 """
+
+FX_SONG_APP_PROPERTY = "deejaytools_fx_song_id"
+"""Drive appProperty every FX pool file carries, valued with its fx_songs id:
+how a build interrupted after its upload finds the file again."""
+
+EVENT_FX_APP_PROPERTY = "deejaytools_event_fx_copy"
+"""Drive appProperty every event FX file carries, valued with its
+event_fx_songs id and the tags it was written with: how a place job finds a
+file an earlier run of it uploaded."""
 
 TEST_ADDRESS_MARKER = "+clerk_test@"
 """What marks a Clerk test address (``name+clerk_test@domain``): the e2e and
@@ -325,6 +341,93 @@ async def upload_song_file(
     if not file_id:
         raise RuntimeError("Drive upload did not return a file id")
     return file_id, division_id
+
+
+async def upload_fx_file(
+    data: bytes, *, filename: str, mime_type: str, fx_song_id: str
+) -> str:
+    """The FX pool file of ``fx_song_id``: ``<root>/FX/<filename>``, as
+    uploaded (untagged), found by its tag or else uploaded; its id.
+
+    The pool is flat: its categories are only in the database. Its files
+    keep the tags they arrived with, so every event file is tagged from the
+    original (docs/AUDIO-TAGGING.md, "FX").
+    """
+    facade, root = _drive()
+    fx_id = await _ensure_folder(facade, root, FX_FOLDER)
+    found = await asyncio.to_thread(
+        facade.find_files_by_app_property,
+        fx_id,
+        key=FX_SONG_APP_PROPERTY,
+        value=fx_song_id,
+    )
+    if found:
+        return str(found[0])
+    file_id = await asyncio.to_thread(
+        facade.upload_bytes,
+        parent_id=fx_id,
+        filename=filename,
+        content=data,
+        mime_type=mime_type,
+        app_properties=_with_test_tag({FX_SONG_APP_PROPERTY: fx_song_id}),
+        resumable=True,
+    )
+    if not file_id:
+        raise RuntimeError("Drive upload did not return a file id")
+    return str(file_id)
+
+
+async def upload_event_fx_file(
+    data: bytes,
+    *,
+    tag: str,
+    filename: str,
+    mime_type: str,
+    season_year: str,
+    event_name: str,
+    category: str,
+) -> EventCopyResult:
+    """An event's tagged FX file at
+    ``<root>/<season_year>/Events/<event_name>/FX/<category>/<filename>``.
+
+    Tagged ``deejaytools_event_fx_copy=<tag>``; a file already there with the
+    tag (an earlier run's) is reused instead of uploading a second one. On
+    any error the folder cache is dropped before re-raising, as for a copy.
+    """
+    facade, root = _drive()
+    try:
+        year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
+        events_id = await _ensure_folder(facade, year_id, EVENTS_FOLDER)
+        event_id = await _ensure_folder(
+            facade, events_id, sanitize_folder_name(event_name)
+        )
+        fx_id = await _ensure_folder(facade, event_id, FX_FOLDER)
+        destination_id = await _ensure_folder(
+            facade, fx_id, sanitize_folder_name(category)
+        )
+        existing = await asyncio.to_thread(
+            facade.find_files_by_app_property,
+            destination_id,
+            key=EVENT_FX_APP_PROPERTY,
+            value=tag,
+        )
+        if existing:
+            return EventCopyResult(existing[0], destination_id, reused=True)
+        file_id = await asyncio.to_thread(
+            facade.upload_bytes,
+            parent_id=destination_id,
+            filename=filename,
+            content=data,
+            mime_type=mime_type,
+            app_properties=_with_test_tag({EVENT_FX_APP_PROPERTY: tag}),
+            resumable=True,
+        )
+    except Exception:
+        clear_drive_folder_cache()
+        raise
+    if not file_id:
+        raise RuntimeError("Drive upload did not return a file id")
+    return EventCopyResult(str(file_id), destination_id, reused=False)
 
 
 async def find_song_file(

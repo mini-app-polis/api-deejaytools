@@ -235,7 +235,8 @@ class DriveDivisionListResponse(Envelope[list[DriveDivisionData]]):
     description=(
         "The folders directly inside the event's shared Drive folder, one per "
         "division, by name, each with its Drive URL; empty until a share has "
-        "recorded the folder. Read from Drive on each call. Requires "
+        "recorded the folder. The event's FX folder is left out (GET "
+        "/v1/events/{id}/fx lists it). Read from Drive on each call. Requires "
         "deejaytools.queue.read on the event: its DJs, event managers and "
         "admins."
     ),
@@ -278,6 +279,8 @@ async def list_drive_divisions(
                 "url": DRIVE_FOLDER_URL.format(folder_id=f.folder_id),
             }
             for f in folders
+            # The event's FX (ADR-0015) is not a division.
+            if f.name != drive.FX_FOLDER
         ]
     )
 

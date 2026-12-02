@@ -3,7 +3,8 @@
 DJ software reads these tags straight from the event folders, so the fields
 are part of the contract: title, artist, the constant genre ``_Routine_``, the
 season year, and a provenance comment recording the tags the file arrived
-with.
+with. An event's FX files (ADR-0015) are tagged the same way, with the genre
+``_FX_`` and no year.
 
 mutagen (ADR-0010) reads and writes the tags themselves: ID3v2.3 for MP3 and
 for WAV's ``id3 `` chunk, and the Vorbis comment block for FLAC. The
@@ -34,9 +35,12 @@ logger = get_logger()
 
 _AudioFormat = Literal["mp3", "wav", "flac", "m4a"]
 
-#: Every file this service tags is a competition routine; DJ software selects
-#: an event's tracks as one set on this value. Deliberately not a parameter.
+#: A competition routine's genre: DJ software selects an event's routines as
+#: one set on this value.
 SONG_GENRE = "_Routine_"
+
+#: An FX file's genre (ADR-0015), so an event's FX select as one set too.
+FX_GENRE = "_FX_"
 
 _MIME_FORMATS: Mapping[str, _AudioFormat] = {
     "audio/mpeg": "mp3",
@@ -98,7 +102,12 @@ def _id3_provenance(tags: ID3) -> str:
 
 
 def _apply_id3_fields(
-    tags: ID3, title: str, artist: str, year: str | None, comment: str
+    tags: ID3,
+    title: str,
+    artist: str,
+    year: str | None,
+    comment: str,
+    genre: str = SONG_GENRE,
 ) -> None:
     """Set the contract frames on ``tags`` and convert it to ID3v2.3.
 
@@ -109,7 +118,7 @@ def _apply_id3_fields(
     """
     tags.setall("TIT2", [TIT2(encoding=_UTF16, text=[title])])
     tags.setall("TPE1", [TPE1(encoding=_UTF16, text=[artist])])
-    tags.setall("TCON", [TCON(encoding=_UTF16, text=[SONG_GENRE])])
+    tags.setall("TCON", [TCON(encoding=_UTF16, text=[genre])])
     tags.delall("COMM")
     if comment:
         tags.add(COMM(encoding=_UTF16, lang="eng", desc="", text=[comment]))
@@ -138,7 +147,9 @@ def _id3v2_length(data: bytes) -> int:
     return 10 + size + (10 if data[5] & 0x10 else 0)
 
 
-def _tag_mp3(data: bytes, title: str, artist: str, year: str | None) -> bytes:
+def _tag_mp3(
+    data: bytes, title: str, artist: str, year: str | None, genre: str = SONG_GENRE
+) -> bytes:
     """Merge into the existing ID3v2 tag and rewrite it as v2.3 at byte 0.
 
     Frames other than the contract ones are kept (mutagen converts v2.4-only
@@ -147,7 +158,7 @@ def _tag_mp3(data: bytes, title: str, artist: str, year: str | None) -> bytes:
     """
     old_length = _id3v2_length(data)
     tags = ID3(io.BytesIO(data), load_v1=False) if old_length else ID3()
-    _apply_id3_fields(tags, title, artist, year, _id3_provenance(tags))
+    _apply_id3_fields(tags, title, artist, year, _id3_provenance(tags), genre)
     return _render_id3(tags) + data[old_length:]
 
 
@@ -171,7 +182,9 @@ def _read_riff_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
     return chunks
 
 
-def _tag_wav(data: bytes, title: str, artist: str, year: str | None) -> bytes:
+def _tag_wav(
+    data: bytes, title: str, artist: str, year: str | None, genre: str = SONG_GENRE
+) -> bytes:
     """Write a fresh ID3v2.3 tag as the RIFF ``id3 `` chunk.
 
     Every existing ``id3 `` chunk is dropped and the new one goes just before
@@ -193,7 +206,7 @@ def _tag_wav(data: bytes, title: str, artist: str, year: str | None) -> bytes:
                 comment = ""
 
     tags = ID3()
-    _apply_id3_fields(tags, title, artist, year, comment)
+    _apply_id3_fields(tags, title, artist, year, comment, genre)
     new_tag = _render_id3(tags)
 
     payloads = [
@@ -219,7 +232,9 @@ _FLAC_VORBIS_COMMENT = 4
 _FLAC_PADDING = 1
 
 
-def _tag_flac(data: bytes, title: str, artist: str, year: str | None) -> bytes:
+def _tag_flac(
+    data: bytes, title: str, artist: str, year: str | None, genre: str = SONG_GENRE
+) -> bytes:
     """Rewrite the Vorbis comments, keeping every comment the spec does not set.
 
     Keys are upper-cased; ``TITLE``, ``ARTIST``, ``GENRE``, ``DATE`` and
@@ -257,7 +272,7 @@ def _tag_flac(data: bytes, title: str, artist: str, year: str | None) -> bytes:
         return str(values[0])
 
     comment = _provenance(title=first("TITLE"), artist=first("ARTIST"))
-    wanted = {"TITLE": title, "ARTIST": artist, "GENRE": SONG_GENRE}
+    wanted = {"TITLE": title, "ARTIST": artist, "GENRE": genre}
     if year:
         wanted["DATE"] = year
     if comment:
@@ -401,7 +416,9 @@ def _shift_chunk_offsets(atom: _Atom, delta: int) -> None:
         child.payload = p[:8] + struct.pack(fmt, *shifted)
 
 
-def _tag_m4a(data: bytes, title: str, artist: str, year: str | None) -> bytes:
+def _tag_m4a(
+    data: bytes, title: str, artist: str, year: str | None, genre: str = SONG_GENRE
+) -> bytes:
     """Set the iTunes text atoms in ``moov/udta/meta/ilst``.
 
     Hand-written rather than mutagen's ``MP4Tags``: mutagen re-renders every
@@ -436,7 +453,7 @@ def _tag_m4a(data: bytes, title: str, artist: str, year: str | None) -> bytes:
         artist=_ilst_text(ilst.child(b"\xa9ART")),
         album=_ilst_text(ilst.child(b"\xa9alb")),
     )
-    values = {b"\xa9nam": title, b"\xa9ART": artist, b"\xa9gen": SONG_GENRE}
+    values = {b"\xa9nam": title, b"\xa9ART": artist, b"\xa9gen": genre}
     if year:
         values[b"\xa9day"] = year
     if comment:
@@ -474,12 +491,14 @@ def tag_song_bytes(
     artist: str,
     year: str | None = None,
     mime_type: str | None = None,
+    genre: str = SONG_GENRE,
 ) -> bytes:
     """Return ``data`` with the song's tags written in, per docs/AUDIO-TAGGING.md.
 
     The format comes from the leading bytes; ``mime_type`` is only a fallback
     when they are not recognised (a disagreement is logged and the bytes win).
-    Writes title, artist, genre ``_Routine_``, ``year`` when given, and the
+    Writes title, artist, ``genre`` (``_Routine_`` unless an FX file is
+    tagged, ``FX_GENRE``), ``year`` when given, and the
     provenance comment (``title=…,artist=…,album=…`` from the file's existing
     tags; the comment field is removed when there is nothing to record).
 
@@ -499,7 +518,7 @@ def tag_song_bytes(
         _warn("tagger_unsupported_format", f"mime={mime_type} bytes={len(data)}")
         return data
     try:
-        return _TAGGERS[audio_format](data, title, artist, year)
+        return _TAGGERS[audio_format](data, title, artist, year, genre)
     except Exception as exc:
         _warn(
             _FAILURE_EVENTS[audio_format],

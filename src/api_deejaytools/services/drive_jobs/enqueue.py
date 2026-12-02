@@ -31,11 +31,15 @@ DriveJobKind = Literal[
     "share_event_folder",
     "unshare_event_folder",
     "share_song",
+    "place_event_fx",
+    "build_fx_song",
 ]
 SHARE_EVENT_FOLDER: DriveJobKind = "share_event_folder"
 UNSHARE_EVENT_FOLDER: DriveJobKind = "unshare_event_folder"
 SHARE_SONG: DriveJobKind = "share_song"
 MOVE: DriveJobKind = "move"
+PLACE_EVENT_FX: DriveJobKind = "place_event_fx"
+BUILD_FX_SONG: DriveJobKind = "build_fx_song"
 
 DRIVE_FOLDER_ROLES = ("dj", "event-manager")
 """The staff roles that carry read access to the event's Drive folder."""
@@ -49,6 +53,8 @@ def add_drive_job(
     file_id: str | None = None,
     event_id: str | None = None,
     user_id: str | None = None,
+    event_fx_id: str | None = None,
+    fx_song_id: str | None = None,
 ) -> None:
     """Add one pending job, due now, to the session's transaction. Does not
     commit: the caller's commit makes it durable with the change it is for."""
@@ -61,6 +67,8 @@ def add_drive_job(
             file_id=file_id,
             event_id=event_id,
             user_id=user_id,
+            event_fx_id=event_fx_id,
+            fx_song_id=fx_song_id,
             status="pending",
             attempts=0,
             next_attempt_at=now,

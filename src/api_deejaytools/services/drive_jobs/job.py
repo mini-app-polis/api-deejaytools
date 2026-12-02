@@ -18,6 +18,8 @@ class _Job:
     next_attempt_at: int
     event_id: str | None = None
     user_id: str | None = None
+    event_fx_id: str | None = None
+    fx_song_id: str | None = None
 
 
 class DriveJobRefused(Exception):
