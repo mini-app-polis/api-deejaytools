@@ -1,3 +1,18 @@
+# [1.52.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.51.0...v1.52.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **fx:** copy each FX song into an event once, leaving copies as they are on re-tag ([9573998](https://github.com/mini-app-polis/api-deejaytools/commit/9573998534c472af1d9a2844f3eca61e0c5029eb))
+* **fx:** tag the FX pool's files at upload and on edits, from the untouched original ([73c9f52](https://github.com/mini-app-polis/api-deejaytools/commit/73c9f520847ca50243ad8ab399bdbfc8b3967c6a))
+* **security:** keep upload staging paths inside their folder and make the decimal pattern linear ([cc25cf5](https://github.com/mini-app-polis/api-deejaytools/commit/cc25cf51fdc7fa6e25410f9863671fadb0b77186))
+* **security:** read decimal literals with a linear scan instead of a regular expression ([314b9f6](https://github.com/mini-app-polis/api-deejaytools/commit/314b9f69ea03de70ffc4b045faa8609f31d11c92))
+
+
+### Features
+
+* **fx:** add the FX music pool, its categories and event FX, tagged into each event's Drive folder ([a87ecdd](https://github.com/mini-app-polis/api-deejaytools/commit/a87ecddb87a90bb80d7c6e5509f1f720dc023f24))
+
 # [1.51.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.50.0...v1.51.0) (2026-12-02)
 
 
