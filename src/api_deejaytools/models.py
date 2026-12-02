@@ -417,10 +417,11 @@ class FxCategory(Base):
 
 
 class FxSong(Base):
-    """A song in the shared FX pool (migrations 020 and 021, ADR-0015): its
-    upload, untouched, in ``<root>/FX/_originals/``, and a tagged file
-    written from it in ``<root>/FX/``. Soft-deleted: a deleted song leaves
-    the pool, but events it was added to keep their copies."""
+    """An FX song (migrations 020-022, ADR-0015): its upload, untouched, in
+    ``<root>/FX/_originals/``, and a tagged file written from it in
+    ``<root>/FX/`` (``<root>/FX/_event_only/`` for a song uploaded for one
+    event, ``event_id``). Soft-deleted: a deleted song leaves the pool, but
+    events it was added to keep their copies."""
 
     __tablename__ = "fx_songs"
 
@@ -441,6 +442,11 @@ class FxSong(Base):
     # (drive_file_id), and the title and category it was tagged with.
     tagged_file_id: Mapped[str | None] = mapped_column(Text)
     tagged_with: Mapped[str | None] = mapped_column(Text)
+    # Migration 022: the one event a song was uploaded for; NULL for a song
+    # in the pool. Such a song is never listed in the pool.
+    event_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="SET NULL")
+    )
 
 
 class FxUpload(Base):

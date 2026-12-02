@@ -1,12 +1,15 @@
-"""``POST /v1/fx/songs/upload/chunk``: adding a song to the FX pool (ADR-0015).
+"""Uploading FX songs (ADR-0015): ``POST /v1/fx/songs/upload/chunk`` adds a
+song to the FX pool, ``POST /v1/events/{id}/fx/upload/chunk`` uploads one for
+that event only (``fx_songs.event_id``), added to the event at once.
 
 Chunked as a routine upload is (``routers/song_uploads.py``, whose staging
 helpers and limits this reuses): chunks are staged on local disk under a
 directory of their own; the final one is assembled, checked by its magic
-bytes, and becomes a pool song, returned at once with ``ready`` false. Its
+bytes, and becomes a song, returned at once (not ready, not copied). Its
 bytes are staged in ``fx_uploads``; a ``build_fx_song`` Drive job stores
 them untouched, and a ``retag_fx_song`` job writes the tagged pool file from
-them (``services/drive_jobs/fx_jobs.py``).
+them (``services/drive_jobs/fx_jobs.py``), which then has an event-only
+song's event copy it.
 
 ``multipart/form-data``, read by hand: ``upload_id``, ``chunk_index``,
 ``total_chunks``, ``chunk``, optional ``total_bytes`` and
@@ -21,23 +24,24 @@ import shutil
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi import Path as PathParam
 from mini_app_polis.logger import LOG_FAILURE, LOG_WARNING, get_logger, with_log_prefix
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
-from ..auth import Caller, require_scope
+from ..auth import Caller, EventRef, require_event_scope, require_scope
 from ..clock import now_ms
 from ..database import get_db_session
 from ..errors import Envelope, ErrorResponse, api_error, bad_request, not_found, success
-from ..models import FxCategory, FxSong, FxUpload
+from ..models import Event, EventFxSong, FxCategory, FxSong, FxUpload
 from ..services.audio_format import detect_audio_format
 from ..services.drive_jobs import BUILD_FX_SONG, add_drive_job
 from ..zod_coerce import js_trim
-from .fx import FxSongData, one_song
+from .fx import EventFxData, FxSongData, event_fx_row, one_song
 from .song_uploads import (
     _DIGITS,
     _UUID,
@@ -58,7 +62,9 @@ from .song_uploads import (
 
 logger = get_logger()
 
-router = APIRouter(prefix="/v1/fx/songs", tags=["fx"])
+router = APIRouter(tags=["fx"])
+
+THIS_EVENT = EventRef(source="path", name="id")
 
 FX_CHUNK_BASE = Path("/tmp/fx-upload-chunks")
 FX_DONE_BASE = Path("/tmp/fx-upload-done")
@@ -81,6 +87,45 @@ class FxChunkResponse(Envelope[FxChunkReceived]):
     """Chunk acknowledgement envelope."""
 
     data: FxChunkReceived = Field(..., description="Acknowledgement.")
+
+
+class EventFxChunkReceived(BaseModel):
+    """Answer to a chunk of an event-only upload: ``complete`` is true on the
+    final one, with the song's place on the event."""
+
+    received: bool = Field(True, description="Always true.")
+    complete: bool = Field(..., description="Whether this was the final chunk.")
+    fx: EventFxData | None = Field(
+        None,
+        description="The song on the event (final chunk only); copied false.",
+    )
+
+
+class EventFxChunkResponse(Envelope[EventFxChunkReceived]):
+    """Chunk acknowledgement envelope."""
+
+    data: EventFxChunkReceived = Field(..., description="Acknowledgement.")
+
+
+CHUNK_FIELDS = (
+    "multipart/form-data, as POST /v1/songs/upload/chunk: upload_id (a UUID), "
+    "chunk_index, total_chunks (at most 30), chunk (at most 10 MB), optional "
+    "total_bytes and original_filename; the final chunk also needs title "
+    "(1-120 characters) and category_id. The final chunk is assembled (at "
+    "most 100 MB) and checked by its magic bytes (MP3, WAV, FLAC, M4A). "
+)
+CHUNK_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ErrorResponse, "description": "A field or the file is refused."},
+    401: {"model": ErrorResponse, "description": "Missing token, or not synced."},
+    403: {"model": ErrorResponse, "description": "Lacks the scope."},
+    404: {"model": ErrorResponse, "description": "No such category (or event)."},
+    409: {
+        "model": ErrorResponse,
+        "description": "Chunks missing (CHUNK_MISSING), or still assembling.",
+    },
+    429: {"model": ErrorResponse, "description": "Too many uploads at once."},
+    500: {"model": ErrorResponse, "description": "Chunks unreadable."},
+}
 
 
 def _sweep_stale() -> None:
@@ -111,33 +156,18 @@ def _in_progress() -> Exception:
 
 
 @router.post(
-    "/upload/chunk",
+    "/v1/fx/songs/upload/chunk",
     response_model=FxChunkResponse,
     response_model_exclude_unset=True,
     summary="Upload one chunk of an FX pool song",
     description=(
-        "Chunked upload, multipart/form-data, as POST /v1/songs/upload/chunk: "
-        "upload_id (a UUID), chunk_index, total_chunks (at most 30), chunk "
-        "(at most 10 MB), optional total_bytes and original_filename; the "
-        "final chunk also needs title (1-120 characters) and category_id. The "
-        "final chunk is assembled (at most 100 MB), checked by its magic bytes "
-        "(MP3, WAV, FLAC, M4A) and becomes a pool song, returned at once with "
-        "ready false; it is stored and tagged in Drive in the background. "
-        "Requires "
+        "Chunked upload, "
+        + CHUNK_FIELDS
+        + "It becomes a pool song, returned at once with ready false; it is "
+        "stored and tagged in Drive in the background. Requires "
         "deejaytools.fx.write through a role (an admin's) or on any event."
     ),
-    responses={
-        400: {"model": ErrorResponse, "description": "A field or the file is refused."},
-        401: {"model": ErrorResponse, "description": "Missing token, or not synced."},
-        403: {"model": ErrorResponse, "description": "Lacks the scope."},
-        404: {"model": ErrorResponse, "description": "No such category."},
-        409: {
-            "model": ErrorResponse,
-            "description": "Chunks missing (CHUNK_MISSING), or still assembling.",
-        },
-        429: {"model": ErrorResponse, "description": "Too many uploads at once."},
-        500: {"model": ErrorResponse, "description": "Chunks unreadable."},
-    },
+    responses=CHUNK_RESPONSES,
 )
 async def upload_fx_chunk(
     request: Request,
@@ -147,14 +177,51 @@ async def upload_fx_chunk(
     """Stage one chunk; on the final one, create the pool song."""
     claimed: list[Path] = []
     try:
-        return await _upload_chunk(request, caller, db, claimed)
+        return await _upload_chunk(request, caller, db, claimed, event_id=None)
+    finally:
+        for directory in claimed:
+            await asyncio.to_thread(_remove, directory)
+
+
+@router.post(
+    "/v1/events/{id}/fx/upload/chunk",
+    response_model=EventFxChunkResponse,
+    response_model_exclude_unset=True,
+    summary="Upload one chunk of an FX song for this event only",
+    description=(
+        "Chunked upload, "
+        + CHUNK_FIELDS
+        + "It becomes an FX song for this event only, never in the pool, "
+        "added to the event at once and returned with copied false; it is "
+        "stored, tagged and copied into the event's Drive folder, "
+        "<event>/FX/<category>/, in the background. Removing it from the event "
+        "removes it. Requires deejaytools.fx.write on the event: its event "
+        "managers and admins."
+    ),
+    responses=CHUNK_RESPONSES,
+)
+async def upload_event_fx_chunk(
+    id: Annotated[str, PathParam(description="Event id.")],
+    request: Request,
+    caller: Caller = Depends(require_event_scope("deejaytools.fx.write", THIS_EVENT)),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Stage one chunk; on the final one, create the event-only song."""
+    claimed: list[Path] = []
+    try:
+        return await _upload_chunk(request, caller, db, claimed, event_id=id)
     finally:
         for directory in claimed:
             await asyncio.to_thread(_remove, directory)
 
 
 async def _upload_chunk(
-    request: Request, caller: Caller, db: AsyncSession, claimed: list[Path]
+    request: Request,
+    caller: Caller,
+    db: AsyncSession,
+    claimed: list[Path],
+    *,
+    event_id: str | None,
 ) -> dict[str, Any]:
     asyncio.get_running_loop().run_in_executor(None, _sweep_stale)
 
@@ -204,7 +271,7 @@ async def _upload_chunk(
     if done is not None:
         if not last:
             return success({"received": True, "complete": False})
-        replay = await _finished_answer(db, done, caller)
+        replay = await _finished_answer(db, done, caller, event_id)
         if replay is not None:
             return success(replay)
 
@@ -255,6 +322,9 @@ async def _upload_chunk(
     if await db.get(FxCategory, category_id) is None:
         _remove(upload_dir)
         raise not_found("Category")
+    if event_id is not None and await db.get(Event, event_id) is None:
+        _remove(upload_dir)
+        raise not_found("Event")
 
     try:
         await asyncio.to_thread(upload_dir.rename, assembling)
@@ -262,7 +332,11 @@ async def _upload_chunk(
         if await _wait_for_assembly(assembling):
             raise _in_progress() from None
         done = await asyncio.to_thread(_read_done, done_marker)
-        replay = await _finished_answer(db, done, caller) if done is not None else None
+        replay = (
+            await _finished_answer(db, done, caller, event_id)
+            if done is not None
+            else None
+        )
         if replay is not None:
             return success(replay)
         raise api_error(
@@ -333,29 +407,50 @@ async def _upload_chunk(
             uploaded_by_user_id=caller.user_id,
             created_at=now,
             updated_at=now,
+            event_id=event_id,
         )
     )
     await db.flush()
     db.add(FxUpload(fx_song_id=song_id, data=assembled, created_at=now))
+    # The event's place is copied once the song is tagged: its retag queues
+    # place_event_fx for it.
     add_drive_job(db, BUILD_FX_SONG, fx_song_id=song_id)
+    record: dict[str, Any] = {"fx_song_id": song_id}
+    if event_id is not None:
+        event_fx_id = str(uuid.uuid4())
+        db.add(
+            EventFxSong(
+                id=event_fx_id,
+                event_id=event_id,
+                fx_song_id=song_id,
+                added_by_user_id=caller.user_id,
+                created_at=now,
+            )
+        )
+        record["event_fx_id"] = event_fx_id
     await db.commit()
-    await asyncio.to_thread(_write_done, done_marker, {"fx_song_id": song_id})
-    return success(
-        {
-            "received": True,
-            "complete": True,
-            "song": await one_song(db, song_id, caller),
-        }
-    )
+    await asyncio.to_thread(_write_done, done_marker, record)
+    answer = await _finished_answer(db, record, caller, event_id)
+    if answer is None:  # pragma: no cover - just committed
+        raise not_found("FX song")
+    return success(answer)
 
 
 async def _finished_answer(
-    db: AsyncSession, done: dict[str, Any], caller: Caller
+    db: AsyncSession, done: dict[str, Any], caller: Caller, event_id: str | None
 ) -> dict[str, Any] | None:
-    """The final chunk's answer again, for a finished upload; None when its
-    song is gone."""
+    """The final chunk's answer, again for a resent one; None when its song
+    (or its place on the event) is gone."""
+    if event_id is not None:
+        event_fx_id = done.get("event_fx_id")
+        if not isinstance(event_fx_id, str):
+            return None
+        fx = await event_fx_row(db, event_id, event_fx_id)
+        if fx is None:
+            return None
+        return {"received": True, "complete": True, "fx": fx}
     song_id = done.get("fx_song_id")
-    if not isinstance(song_id, str):
+    if not isinstance(song_id, str) or "event_fx_id" in done:
         return None
     try:
         song = await one_song(db, song_id, caller)

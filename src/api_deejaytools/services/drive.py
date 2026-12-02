@@ -118,6 +118,9 @@ the event's folder (ADR-0015)."""
 FX_ORIGINALS_FOLDER = "_originals"
 """Inside the pool's folder: each upload as it arrived, what every tagged file
 is written from."""
+FX_EVENT_ONLY_FOLDER = "_event_only"
+"""Inside the pool's folder: the tagged files of songs uploaded for one event,
+kept apart from the pool's own."""
 DEPRECATED_FOLDER = "_deprecated"
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
@@ -379,13 +382,15 @@ async def upload_fx_original(
 
 
 async def upload_fx_tagged(
-    data: bytes, *, tag: str, filename: str, mime_type: str
+    data: bytes, *, tag: str, filename: str, mime_type: str, event_only: bool = False
 ) -> str:
-    """A tagged FX pool file, ``<root>/FX/<filename>``, carrying the
-    appProperty ``deejaytools_fx_tagged=<tag>``: found by it, or else
-    uploaded; its id."""
+    """A tagged FX file, ``<root>/FX/<filename>`` (in ``_event_only/`` for a
+    song uploaded for one event), carrying the appProperty
+    ``deejaytools_fx_tagged=<tag>``: found by it, or else uploaded; its id."""
     facade, root = _drive()
     fx_id = await _ensure_folder(facade, root, FX_FOLDER)
+    if event_only:
+        fx_id = await _ensure_folder(facade, fx_id, FX_EVENT_ONLY_FOLDER)
     return await _find_or_upload(
         facade,
         fx_id,

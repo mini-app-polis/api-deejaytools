@@ -1888,7 +1888,9 @@ export const createManagedPartnershipBodySchema = z.object({
 
 **Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Categories: `deejaytools.fx-categories.write`, admins only.
 
-**Auth, an event's FX** (`/v1/events/:id/fx`): event-scoped, as the staff routes: `deejaytools.fx.read` on the event to list, `deejaytools.fx.write` on the event (its event managers, admins) to add and remove.
+**Auth, an event's FX** (`/v1/events/:id/fx`): event-scoped, as the staff routes: `deejaytools.fx.read` on the event to list, `deejaytools.fx.write` on the event (its event managers, admins) to add, upload for the event only, and remove.
+
+**Event-only FX** are uploaded to one event (`POST /v1/events/:id/fx/upload/chunk`) and never join the pool: `GET /v1/fx/songs` and the category counts leave them out, and the pool's song routes and `POST /v1/events/:id/fx` answer `404` for them.
 
 A pool song on the wire:
 
@@ -1907,7 +1909,7 @@ An event's FX song on the wire:
 ```json
 {
   "id": "…", "event_id": "…", "fx_song_id": "…", "title": "Air Horn",
-  "category_name": "Stingers", "in_pool": true,
+  "category_name": "Stingers", "in_pool": true, "event_only": false,
   "added_by_user_id": "user_2abc…", "added_by_name": "Ada Lovelace",
   "copied": true, "folder_url": "https://drive.google.com/drive/folders/…",
   "created_at": 1710000000000
@@ -1953,6 +1955,10 @@ An event's FX song on the wire:
 | 409 | `CHUNK_MISSING` / `UPLOAD_IN_PROGRESS` | … | As for routine uploads |
 | 429 | `TOO_MANY_UPLOADS` | … | Three FX uploads already staged |
 
+### POST /v1/events/:id/fx/upload/chunk
+
+**Auth:** `deejaytools.fx.write` on the event. **Body:** as `POST /v1/fx/songs/upload/chunk`. The final chunk makes an FX song for this event only (`fx_songs.event_id`) and adds it to the event at once, answering `{ received: true, complete: true, fx }` with `fx.event_only` true and `fx.copied` false; it is stored, tagged into `<root>/FX/_event_only/` and copied into `<event>/FX/<category>/` by the same Drive jobs. **Errors:** as the pool upload, plus `404` "Event not found" (final chunk).
+
 ### PATCH /v1/fx/songs/:id
 
 **Auth:** `deejaytools.fx.write`, any event; its uploader or an admin. **Body:** `{ "title"?: string, "category_id"?: string }`. A change queues a `retag_fx_song` job, which writes its tagged pool file again from the original. Events' copies stay as they are. **Errors:** `403` (not the uploader), `404` "FX song not found" (unknown or removed), `404` "Category not found".
@@ -1963,7 +1969,7 @@ An event's FX song on the wire:
 
 ### GET /v1/events/:id/fx
 
-**Auth:** `deejaytools.fx.read` on the event. **Response:** the event's FX songs, by category then title. `copied` is false and `folder_url` null until the Drive job has made the copy. **Errors:** `404 NOT_FOUND` "Event not found".
+**Auth:** `deejaytools.fx.read` on the event. **Response:** the event's FX songs (pool songs added to it and songs uploaded for it only, `event_only`), by category then title. `copied` is false and `folder_url` null until the Drive job has made the copy. **Errors:** `404 NOT_FOUND` "Event not found".
 
 ### POST /v1/events/:id/fx
 
@@ -1971,7 +1977,7 @@ An event's FX song on the wire:
 
 ### DELETE /v1/events/:id/fx/:event_fx_id
 
-**Auth:** as `POST`. Takes it off the event and queues a `trash` job for its copy. **Errors:** `404 NOT_FOUND` "Event FX song not found".
+**Auth:** as `POST`. Takes it off the event and queues a `trash` job for its copy. A song uploaded for this event only is removed too (`deleted_at`), with `trash` jobs for its original and tagged file. **Errors:** `404 NOT_FOUND` "Event FX song not found".
 
 ---
 

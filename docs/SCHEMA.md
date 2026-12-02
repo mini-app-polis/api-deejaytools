@@ -848,7 +848,7 @@ Migration 020 ([ADR-0015](decisions/ADR-0015-fx-music.md)). The FX pool's catego
 
 ### `fx_songs`
 
-Migrations 020 and 021. The shared FX pool: each song's upload, untouched, in `<root>/FX/_originals/` (older ones in `<root>/FX/`), and a tagged file written from it in `<root>/FX/`. Soft-deleted.
+Migrations 020-022. The shared FX pool, and songs uploaded for one event only (`event_id`): each song's upload, untouched, in `<root>/FX/_originals/` (older ones in `<root>/FX/`), and a tagged file written from it in `<root>/FX/`. Soft-deleted.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -865,6 +865,7 @@ Migrations 020 and 021. The shared FX pool: each song's upload, untouched, in `<
 | `deleted_at` | `bigint` | YES | — | Removed from the pool; events keep their copies |
 | `tagged_file_id` | `text` | YES | — | Migration 021. The tagged file events copy; null until `retag_fx_song` writes it (`ready` on the wire) |
 | `tagged_with` | `text` | YES | — | Migration 021. The title and category it was tagged with |
+| `event_id` | `text` | YES | — | Migration 022. The one event it was uploaded for; NULL for a pool song. Never listed in the pool; its tagged file is in `<root>/FX/_event_only/` |
 
 **Foreign keys:**
 
@@ -872,8 +873,9 @@ Migrations 020 and 021. The shared FX pool: each song's upload, untouched, in `<
 |--------|---------|----------|
 | `category_id` | `fx_categories.id` | SET NULL |
 | `uploaded_by_user_id` | `users.id` | NO ACTION |
+| `event_id` | `events.id` | SET NULL (deleting an event retires its event-only songs first) |
 
-**Indexes:** `idx_fx_songs_category` on `(category_id)` where `deleted_at IS NULL`
+**Indexes:** `idx_fx_songs_category` on `(category_id)` where `deleted_at IS NULL`; `idx_fx_songs_event` on `(event_id)` where `event_id IS NOT NULL`
 
 ---
 

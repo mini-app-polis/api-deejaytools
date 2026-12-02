@@ -91,6 +91,25 @@ event's staff.
 - The FX folder is not a division: the event's division-folder listing
   leaves it out.
 
+### FX for one event only
+
+Not every FX belongs in the pool: a team's walk-on, an event's own sponsor
+bumper. An event's managers (and admins) can upload a song straight to the
+event (`POST /v1/events/{id}/fx/upload/chunk`, `deejaytools.fx.write` on the
+event).
+
+- It is an `fx_songs` row with `event_id` set (migration 022), stored,
+  tagged and copied by the same Drive jobs, and added to its event at once.
+  Its tagged file is kept in `<root>/FX/_event_only/`, apart from the
+  pool's.
+- It is never in the pool: not listed there, not counted in a category, not
+  addable to another event, not changed through the pool's routes (all
+  404). To fix one, remove it and upload it again.
+- Removing it from its event removes it, its files trashed; deleting the
+  event does the same for all of its event-only songs.
+- Promoting one into the pool later is not built; it would be clearing
+  `event_id` and moving its tagged file.
+
 ## Consequences
 
 - No new Drive sharing: an event's FX ride on the folder share ADR-0012
