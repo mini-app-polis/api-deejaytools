@@ -1,7 +1,8 @@
 """FX music (ADR-0015): the pool, its categories, and an event's FX.
 
-Drive is replaced at its edges: the pool upload returns a made-up file id,
-and the place job's download and upload are recorded rather than made.
+Drive is replaced at its edges: uploads, downloads and copies are recorded
+and answered with made-up file ids, and tagging is recorded rather than
+done (tests/unit/test_tagging.py tags real bytes).
 """
 
 from __future__ import annotations
@@ -31,14 +32,50 @@ MP3 = b"ID3" + b"\x00" * 64
 
 @pytest.fixture(autouse=True)
 def fake_upload(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The originals stored: pool_file_1, pool_file_2, ..."""
     uploads: list[dict[str, Any]] = []
 
     async def upload(data: bytes, **kw: Any) -> str:
         uploads.append({"bytes": len(data), **kw})
         return f"pool_file_{len(uploads)}"
 
-    monkeypatch.setattr(drive, "upload_fx_file", upload)
+    monkeypatch.setattr(drive, "upload_fx_original", upload)
     return uploads
+
+
+@pytest.fixture(autouse=True)
+def fake_drive(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """Downloads, tagging, tagged files (tagged_1, ...) and event copies
+    (copy_1, ...), as the FX jobs make them."""
+    made: dict[str, list[Any]] = {
+        "downloads": [],
+        "tags": [],
+        "tagged": [],
+        "copies": [],
+    }
+
+    async def download(file_id: str) -> bytes:
+        made["downloads"].append(file_id)
+        return b"original"
+
+    def tag(data: bytes, **kw: Any) -> bytes:
+        made["tags"].append({"data": data, **kw})
+        return b"tagged:" + kw["title"].encode()
+
+    async def upload_tagged(data: bytes, **kw: Any) -> str:
+        made["tagged"].append({"data": data, **kw})
+        return f"tagged_{len(made['tagged'])}"
+
+    async def copy(source: str, **kw: Any) -> EventCopyResult:
+        made["copies"].append({"source": source, **kw})
+        n = len(made["copies"])
+        return EventCopyResult(f"copy_{n}", f"folder_{kw['category']}", reused=False)
+
+    monkeypatch.setattr(drive, "download_file", download)
+    monkeypatch.setattr(fx_jobs, "tag_song_bytes", tag)
+    monkeypatch.setattr(drive, "upload_fx_tagged", upload_tagged)
+    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
+    return made
 
 
 def _job(kind: str, **ids: str) -> _Job:
@@ -55,11 +92,33 @@ def _job(kind: str, **ids: str) -> _Job:
 
 
 async def _build(song_id: str) -> None:
-    """Run the song's build_fx_song job: its file is stored in the pool."""
+    """Run the song's build_fx_song job: its original is stored in the pool."""
     async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
         await fx_jobs._run_build_fx_song_job(
             session, _job("build_fx_song", fx_song_id=song_id)
         )
+
+
+async def _retag(song_id: str) -> None:
+    """Run a retag_fx_song job for the song: its tagged file is written."""
+    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
+        await fx_jobs._run_retag_fx_song_job(
+            session, _job("retag_fx_song", fx_song_id=song_id)
+        )
+
+
+async def _place(event_fx_id: str) -> None:
+    """Run a place_event_fx job: the tagged file is copied to the event."""
+    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
+        await fx_jobs._run_place_event_fx_job(
+            session, _job("place_event_fx", event_fx_id=event_fx_id)
+        )
+
+
+async def _ready(song_id: str) -> None:
+    """Store and tag the song, as its build and then its retag do."""
+    await _build(song_id)
+    await _retag(song_id)
 
 
 async def _event(client: httpx.AsyncClient, admin: Any, name: str = "Fling") -> str:
@@ -172,18 +231,14 @@ async def test_a_category_with_songs_cannot_be_deleted(
     assert res.status_code == 409
 
 
-async def test_renaming_a_category_moves_its_event_copies(
+async def test_renaming_a_category_retags_its_songs(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:
     admin = await person("root", admin=True)
-    event = await _event(client, admin)
     category = await _category(client, admin, "Bumpers")
+    other = await _category(client, admin, "Stingers")
     song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
-    res = await client.post(
-        f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
-    )
-    assert res.status_code == 200
-    before = len(await _jobs(db, "place_event_fx"))
+    await _upload(client, admin, other, title="Elsewhere")
 
     res = await client.patch(
         f"/v1/fx/categories/{category}",
@@ -192,7 +247,7 @@ async def test_renaming_a_category_moves_its_event_copies(
     )
     assert res.status_code == 200
     assert res.json()["data"]["name"] == "Walk-ons"
-    assert len(await _jobs(db, "place_event_fx")) == before + 1
+    assert [j["fx_song_id"] for j in await _jobs(db, "retag_fx_song")] == [song]
 
 
 # --- the pool --------------------------------------------------------------
@@ -254,10 +309,17 @@ async def test_an_event_manager_of_any_event_adds_to_the_pool(
             "fx_song_id": song["id"],
         }
     ]
-    [listed] = (await client.get("/v1/fx/songs", headers=manager.headers)).json()[
-        "data"
-    ]
-    assert listed["ready"] is True
+
+    async def ready() -> bool:
+        [listed] = (await client.get("/v1/fx/songs", headers=manager.headers)).json()[
+            "data"
+        ]
+        return bool(listed["ready"])
+
+    # Stored, not tagged yet: the build queued its tagging.
+    assert await ready() is False
+    await _retag(song["id"])
+    assert await ready() is True
 
 
 async def test_a_song_arrives_in_chunks(
@@ -348,7 +410,7 @@ async def test_removing_a_pool_song_keeps_its_event_copies(
     event = await _event(client, admin)
     category = await _category(client, admin, "Stingers")
     song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
-    await _build(song)
+    await _ready(song)
     await client.post(
         f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
     )
@@ -358,7 +420,11 @@ async def test_removing_a_pool_song_keeps_its_event_copies(
     assert (await client.get("/v1/fx/songs", headers=admin.headers)).json()[
         "data"
     ] == []
-    assert [j["file_id"] for j in await _jobs(db, "trash")] == ["pool_file_1"]
+    # Its original and its tagged file; the event keeps its copy.
+    assert sorted(j["file_id"] for j in await _jobs(db, "trash")) == [
+        "pool_file_1",
+        "tagged_1",
+    ]
 
     [on_event] = (
         await client.get(f"/v1/events/{event}/fx", headers=admin.headers)
@@ -463,16 +529,16 @@ async def test_deleting_an_event_trashes_its_fx_copies(
 # --- the place job ---------------------------------------------------------
 
 
-async def test_the_place_job_writes_a_tagged_file_and_rewrites_it_on_edits(
+async def test_the_pool_file_is_tagged_and_retagged_from_the_original(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
-    monkeypatch: pytest.MonkeyPatch,
+    fake_drive: dict[str, list[Any]],
 ) -> None:
     admin = await person("root", admin=True)
     event = await _event(client, admin, "Fling")
-    category = await _category(client, admin, "Stingers")
-    song = (await _upload(client, admin, category, title="Air/Horn")).json()["data"][
+    stingers = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, stingers, title="Air/Horn")).json()["data"][
         "song"
     ]["id"]
     added = (
@@ -480,43 +546,16 @@ async def test_the_place_job_writes_a_tagged_file_and_rewrites_it_on_edits(
             f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
         )
     ).json()["data"]["id"]
-    job = _job("place_event_fx", event_fx_id=added)
 
-    downloads: list[str] = []
-    tagged: list[dict[str, Any]] = []
-    written: list[dict[str, Any]] = []
+    # Not tagged yet: nothing to copy to the event; the retag queues it.
+    await _place(added)
+    assert fake_drive["copies"] == []
 
-    async def download(file_id: str) -> bytes:
-        downloads.append(file_id)
-        return b"original"
-
-    def tag(data: bytes, **kw: Any) -> bytes:
-        tagged.append({"data": data, **kw})
-        return b"tagged:" + kw["title"].encode()
-
-    async def upload(data: bytes, **kw: Any) -> EventCopyResult:
-        written.append({"data": data, **kw})
-        return EventCopyResult(
-            f"event_file_{len(written)}", f"folder_{kw['category']}", reused=False
-        )
-
-    monkeypatch.setattr(drive, "download_file", download)
-    monkeypatch.setattr(fx_jobs, "tag_song_bytes", tag)
-    monkeypatch.setattr(drive, "upload_event_fx_file", upload)
-
-    async def place() -> None:
-        async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
-            await fx_jobs._run_place_event_fx_job(session, job)
-
-    # Not stored in the pool yet: nothing to write from; the build queues it.
-    await place()
-    assert written == []
     await _build(song)
-    assert [j["event_fx_id"] for j in await _jobs(db, "place_event_fx")][-1] == added
-
-    await place()
-    assert downloads == ["pool_file_1"]
-    assert tagged == [
+    assert [j["fx_song_id"] for j in await _jobs(db, "retag_fx_song")] == [song]
+    await _retag(song)
+    assert fake_drive["downloads"] == ["pool_file_1"]
+    assert fake_drive["tags"] == [
         {
             "data": b"original",
             "title": "Air/Horn",
@@ -525,43 +564,62 @@ async def test_the_place_job_writes_a_tagged_file_and_rewrites_it_on_edits(
             "genre": FX_GENRE,
         }
     ]
-    assert written[0]["data"] == b"tagged:Air/Horn"
-    assert written[0]["filename"] == "Air-Horn.mp3"
-    assert written[0]["category"] == "Stingers"
-    assert (written[0]["season_year"], written[0]["event_name"]) == ("2026", "Fling")
+    [tagged] = fake_drive["tagged"]
+    assert tagged["data"] == b"tagged:Air/Horn"
+    assert tagged["filename"] == "Air-Horn.mp3"
+    assert tagged["tag"].startswith(f"{song}:")
+    # The retag queued the event's copy.
+    assert added in [j["event_fx_id"] for j in await _jobs(db, "place_event_fx")]
+
+    # The same title and category: nothing written again.
+    await _retag(song)
+    assert len(fake_drive["tagged"]) == 1
+
+    await _place(added)
+    [copy] = fake_drive["copies"]
+    assert copy["source"] == "tagged_1"
+    assert copy["filename"] == "Air-Horn.mp3"
+    assert copy["category"] == "Stingers"
+    assert (copy["season_year"], copy["event_name"]) == ("2026", "Fling")
     [row] = (await client.get(f"/v1/events/{event}/fx", headers=admin.headers)).json()[
         "data"
     ]
     assert row["copied"] is True
     assert row["folder_url"].endswith("/folder_Stingers")
+    # A copy of the current tagged file: nothing copied again.
+    await _place(added)
+    assert len(fake_drive["copies"]) == 1
 
-    # Nothing changed: nothing written again.
-    await place()
-    assert len(written) == 1
-
-    # An edit writes it again, from the original, and trashes the old file.
+    # An edit re-tags from the original, then replaces the event's copy.
     bumpers = await _category(client, admin, "Bumpers")
     await client.patch(
         f"/v1/fx/songs/{song}",
         json={"category_id": bumpers, "title": "Big Horn"},
         headers=admin.headers,
     )
-    await place()
-    assert downloads == ["pool_file_1", "pool_file_1"]
-    assert tagged[-1]["data"] == b"original"
-    assert (tagged[-1]["title"], tagged[-1]["artist"]) == ("Big Horn", "Bumpers")
-    assert written[-1]["filename"] == "Big Horn.mp3"
-    assert written[-1]["tag"] != written[0]["tag"]
-    assert "event_file_1" in [j["file_id"] for j in await _jobs(db, "trash")]
+    await _retag(song)
+    assert fake_drive["downloads"] == ["pool_file_1", "pool_file_1"]
+    assert fake_drive["tags"][-1]["data"] == b"original"
+    assert (fake_drive["tags"][-1]["title"], fake_drive["tags"][-1]["artist"]) == (
+        "Big Horn",
+        "Bumpers",
+    )
+    assert fake_drive["tagged"][-1]["filename"] == "Big Horn.mp3"
+    await _place(added)
+    assert fake_drive["copies"][-1]["source"] == "tagged_2"
+    assert fake_drive["copies"][-1]["category"] == "Bumpers"
+    trashed = [j["file_id"] for j in await _jobs(db, "trash")]
+    assert "tagged_1" in trashed
+    assert "copy_1" in trashed
     assert (
         await db.fetchval(
             "SELECT drive_copy_file_id FROM event_fx_songs WHERE id = $1", added
         )
-        == "event_file_2"
+        == "copy_2"
     )
 
 
-async def test_a_file_written_for_a_removed_row_is_discarded(
+async def test_a_copy_made_for_a_removed_row_is_discarded(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
@@ -571,7 +629,7 @@ async def test_a_file_written_for_a_removed_row_is_discarded(
     event = await _event(client, admin)
     category = await _category(client, admin, "Stingers")
     song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
-    await _build(song)
+    await _ready(song)
     added = (
         await client.post(
             f"/v1/events/{event}/fx", json={"fx_song_id": song}, headers=admin.headers
@@ -579,25 +637,18 @@ async def test_a_file_written_for_a_removed_row_is_discarded(
     ).json()["data"]["id"]
     discarded: list[str] = []
 
-    async def download(_file_id: str) -> bytes:
-        # Removed from the event while the file is being written.
+    async def copy(_source: str, **_kw: Any) -> EventCopyResult:
+        # Removed from the event while the copy is being made.
         await db.execute("DELETE FROM event_fx_songs WHERE id = $1", added)
-        return b"original"
-
-    async def upload(_data: bytes, **_kw: Any) -> EventCopyResult:
-        return EventCopyResult("late_file", "folder", reused=False)
+        return EventCopyResult("late_copy", "folder", reused=False)
 
     async def soft_delete(file_id: str) -> None:
         discarded.append(file_id)
 
-    monkeypatch.setattr(drive, "download_file", download)
-    monkeypatch.setattr(drive, "upload_event_fx_file", upload)
+    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
     monkeypatch.setattr(drive, "soft_delete", soft_delete)
-    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
-        await fx_jobs._run_place_event_fx_job(
-            session, _job("place_event_fx", event_fx_id=added)
-        )
-    assert discarded == ["late_file"]
+    await _place(added)
+    assert discarded == ["late_copy"]
 
 
 async def test_a_song_removed_before_its_build_is_never_stored(
@@ -605,6 +656,7 @@ async def test_a_song_removed_before_its_build_is_never_stored(
     person: Callable,
     db: asyncpg.Connection,
     fake_upload: list[dict[str, Any]],
+    fake_drive: dict[str, list[Any]],
 ) -> None:
     admin = await person("root", admin=True)
     category = await _category(client, admin, "Stingers")
@@ -614,18 +666,14 @@ async def test_a_song_removed_before_its_build_is_never_stored(
         await client.delete(f"/v1/fx/songs/{song}", headers=admin.headers)
     ).status_code == 200
     await _build(song)
+    await _retag(song)
     assert fake_upload == []
+    assert fake_drive["tagged"] == []
     assert await _jobs(db, "trash") == []
 
 
 async def test_a_place_job_for_a_removed_row_does_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_drive: dict[str, list[Any]],
 ) -> None:
-    async def boom(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no Drive call expected")
-
-    monkeypatch.setattr(drive, "download_file", boom)
-    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
-        await fx_jobs._run_place_event_fx_job(
-            session, _job("place_event_fx", event_fx_id="gone")
-        )
+    await _place("gone")
+    assert fake_drive["copies"] == []

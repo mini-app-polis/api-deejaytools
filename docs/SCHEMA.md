@@ -632,13 +632,13 @@ Durable queue of background Google Drive work: per-event copies of submitted son
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
 | `id` | `text` | NO | — | PK (UUID) |
-| `kind` | `text` | NO | — | `copy` \| `rename` \| `move` \| `trash` \| `share_event_folder` \| `unshare_event_folder` \| `share_song` \| `place_event_fx` \| `build_fx_song` (plain text, not an enum) |
+| `kind` | `text` | NO | — | `copy` \| `rename` \| `move` \| `trash` \| `share_event_folder` \| `unshare_event_folder` \| `share_song` \| `place_event_fx` \| `build_fx_song` \| `retag_fx_song` (plain text, not an enum) |
 | `submission_id` | `text` | YES | — | Set for `copy`, `rename` and `move`. **Not a FK**: the job outlives a deleted submission |
 | `file_id` | `text` | YES | — | Set for `trash`: the Drive file to move to `_deprecated`. For `share_song`: the song's Drive file. For `share_event_folder`, the folder it shared, recorded when it runs |
 | `event_id` | `text` | YES | — | Set for `share_event_folder` and `unshare_event_folder`: the event. **Not a FK**: an unshare runs after an event delete |
 | `user_id` | `text` | YES | — | Set for the two folder kinds: the person (`users.id`) the folder is shared with or unshared from. Not a FK |
 | `event_fx_id` | `text` | YES | — | Migration 020. Set for `place_event_fx`: the `event_fx_songs` row. **Not a FK**: the job outlives the row |
-| `fx_song_id` | `text` | YES | — | Migration 020. Set for `build_fx_song`: the `fx_songs` row. Not a FK |
+| `fx_song_id` | `text` | YES | — | Migration 020. Set for `build_fx_song` and `retag_fx_song`: the `fx_songs` row. Not a FK |
 | `status` | `text` | NO | `'pending'` | `pending` \| `running` \| `done` \| `failed` (plain text) |
 | `attempts` | `integer` | NO | `0` | Failed attempts so far. Reset to 0 by the admin retry endpoint; not incremented by lease reclaim |
 | `next_attempt_at` | `bigint` | NO | — | Epoch ms; a `pending` job is claimable once this is `<= now` |
@@ -848,7 +848,7 @@ Migration 020 ([ADR-0015](decisions/ADR-0015-fx-music.md)). The FX pool's catego
 
 ### `fx_songs`
 
-Migration 020. The shared FX pool: each song's file is kept as uploaded in `<root>/FX/` in Drive. Soft-deleted.
+Migrations 020 and 021. The shared FX pool: each song's upload, untouched, in `<root>/FX/_originals/` (older ones in `<root>/FX/`), and a tagged file written from it in `<root>/FX/`. Soft-deleted.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -858,11 +858,13 @@ Migration 020. The shared FX pool: each song's file is kept as uploaded in `<roo
 | `original_filename` | `text` | NO | — | As uploaded; the pool file's name |
 | `mime_type` | `text` | NO | — | Detected from the bytes |
 | `size_bytes` | `bigint` | NO | — | |
-| `drive_file_id` | `text` | YES | — | The pool file; null until `build_fx_song` stores it (`ready` on the wire) |
+| `drive_file_id` | `text` | YES | — | The original, untouched; null until `build_fx_song` stores it |
 | `uploaded_by_user_id` | `text` | NO | — | Who may change or remove it (and admins) |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
-| `deleted_at` | `bigint` | YES | — | Removed from the pool; events keep their files |
+| `deleted_at` | `bigint` | YES | — | Removed from the pool; events keep their copies |
+| `tagged_file_id` | `text` | YES | — | Migration 021. The tagged file events copy; null until `retag_fx_song` writes it (`ready` on the wire) |
+| `tagged_with` | `text` | YES | — | Migration 021. The title and category it was tagged with |
 
 **Foreign keys:**
 
@@ -889,7 +891,7 @@ Migration 020. An uploaded FX file's bytes, until the `build_fx_song` Drive job 
 
 ### `event_fx_songs`
 
-Migration 020. A pool song added to an event, with its tagged file in the event's Drive folder, `<event>/FX/<category>/`, written by the `place_event_fx` Drive job.
+Migration 020. A pool song added to an event, with a copy of its tagged pool file in the event's Drive folder, `<event>/FX/<category>/`, made by the `place_event_fx` Drive job.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -897,9 +899,9 @@ Migration 020. A pool song added to an event, with its tagged file in the event'
 | `event_id` | `text` | NO | — | |
 | `fx_song_id` | `text` | NO | — | |
 | `added_by_user_id` | `text` | NO | — | |
-| `drive_copy_file_id` | `text` | YES | — | The tagged file; null until the job writes it |
-| `drive_folder_id` | `text` | YES | — | The category folder the file is in |
-| `drive_copy_tags` | `text` | YES | — | The title and category the file was tagged with; when the song's differ, the job writes it again |
+| `drive_copy_file_id` | `text` | YES | — | The copy; null until the job makes it |
+| `drive_folder_id` | `text` | YES | — | The category folder the copy is in |
+| `drive_copy_source_id` | `text` | YES | — | Migration 021 (was `drive_copy_tags`). The tagged pool file the copy was made from; when the song's differs, the job copies again |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 
 **Unique:** `(event_id, fx_song_id)`
@@ -914,7 +916,7 @@ Migration 020. A pool song added to an event, with its tagged file in the event'
 
 **Indexes:** `idx_event_fx_songs_song` on `(fx_song_id)`
 
-**Gotchas:** The cascade removes rows but not their Drive files; the app's event delete queues a `trash` job for each.
+**Gotchas:** The cascade removes rows but not their Drive copies; the app's event delete queues a `trash` job for each.
 
 ---
 

@@ -4893,7 +4893,7 @@
           "fx"
         ],
         "summary": "Rename an FX category",
-        "description": "Renaming writes every event's files of its songs again, into a folder of the new name and tagged with it (queued Drive jobs). Requires deejaytools.fx-categories.write (admins).",
+        "description": "Renaming re-tags each of its songs with the new name, and replaces every event's copy of them, in a folder of the new name (queued Drive jobs). Requires deejaytools.fx-categories.write (admins).",
         "operationId": "rename_category_v1_fx_categories__id__patch",
         "parameters": [
           {
@@ -5191,7 +5191,7 @@
           "fx"
         ],
         "summary": "Change a song in the FX pool",
-        "description": "Its title or category. Every event it was added to gets its file written again, tagged and named to match (queued Drive jobs). Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
+        "description": "Its title or category. Its tagged file is written again from the original, and every event it was added to gets a new copy (queued Drive jobs). Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
         "operationId": "patch_song_v1_fx_songs__id__patch",
         "parameters": [
           {
@@ -5290,7 +5290,7 @@
           "fx"
         ],
         "summary": "Remove a song from the FX pool",
-        "description": "It leaves the pool and its stored file is trashed (a queued Drive job). Events it was added to keep their copies until it is removed from each. Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
+        "description": "It leaves the pool and its files are trashed (queued Drive jobs). Events it was added to keep their copies until it is removed from each. Only its uploader or an admin: anyone else is 403. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
         "operationId": "delete_song_v1_fx_songs__id__delete",
         "parameters": [
           {
@@ -5470,7 +5470,7 @@
           "fx"
         ],
         "summary": "Add an FX song to an event",
-        "description": "Adds a pool song to the event and queues writing it, tagged, into the event's Drive folder, <event>/FX/<category>/. Idempotent: a song already added is returned as it is. A song removed from the pool is 404. Requires deejaytools.fx.write on the event: its event managers and admins.",
+        "description": "Adds a pool song to the event and queues copying its tagged file into the event's Drive folder, <event>/FX/<category>/. Idempotent: a song already added is returned as it is. A song removed from the pool is 404. Requires deejaytools.fx.write on the event: its event managers and admins.",
         "operationId": "add_event_fx_v1_events__id__fx_post",
         "parameters": [
           {
@@ -5571,7 +5571,7 @@
           "fx"
         ],
         "summary": "Remove an FX song from an event",
-        "description": "Takes the song off the event and trashes its file in the event's Drive folder (a queued Drive job). Requires deejaytools.fx.write on the event: its event managers and admins.",
+        "description": "Takes the song off the event and trashes its copy in the event's Drive folder (a queued Drive job). Requires deejaytools.fx.write on the event: its event managers and admins.",
         "operationId": "remove_event_fx_v1_events__id__fx__event_fx_id__delete",
         "parameters": [
           {
@@ -5673,7 +5673,7 @@
           "fx"
         ],
         "summary": "Upload one chunk of an FX pool song",
-        "description": "Chunked upload, multipart/form-data, as POST /v1/songs/upload/chunk: upload_id (a UUID), chunk_index, total_chunks (at most 30), chunk (at most 10 MB), optional total_bytes and original_filename; the final chunk also needs title (1-120 characters) and category_id. The final chunk is assembled (at most 100 MB), checked by its magic bytes (MP3, WAV, FLAC, M4A) and becomes a pool song, returned at once with ready false; it is stored in Drive in the background. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
+        "description": "Chunked upload, multipart/form-data, as POST /v1/songs/upload/chunk: upload_id (a UUID), chunk_index, total_chunks (at most 30), chunk (at most 10 MB), optional total_bytes and original_filename; the final chunk also needs title (1-120 characters) and category_id. The final chunk is assembled (at most 100 MB), checked by its magic bytes (MP3, WAV, FLAC, M4A) and becomes a pool song, returned at once with ready false; it is stored and tagged in Drive in the background. Requires deejaytools.fx.write through a role (an admin's) or on any event.",
         "operationId": "upload_fx_chunk_v1_fx_songs_upload_chunk_post",
         "parameters": [
           {
@@ -11051,7 +11051,7 @@
           "copied": {
             "type": "boolean",
             "title": "Copied",
-            "description": "Whether its file is in the event's Drive folder yet."
+            "description": "Whether its copy is in the event's Drive folder yet."
           },
           "folder_url": {
             "anyOf": [
@@ -11063,7 +11063,7 @@
               }
             ],
             "title": "Folder Url",
-            "description": "The category folder holding the file; null until written."
+            "description": "The category folder holding the copy; null until copied."
           },
           "created_at": {
             "type": "integer",
@@ -11478,7 +11478,7 @@
           "ready": {
             "type": "boolean",
             "title": "Ready",
-            "description": "Whether its file is stored yet (added to events after)."
+            "description": "Whether its tagged file is written yet (added to events after)."
           },
           "uploaded_by_user_id": {
             "type": "string",

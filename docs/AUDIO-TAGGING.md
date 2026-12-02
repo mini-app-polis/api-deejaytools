@@ -50,9 +50,10 @@ mis-attributed upload can be traced back.
 
 ## FX
 
-An event's FX files ([ADR-0015](decisions/ADR-0015-fx-music.md)) are tagged
-by the same `tag_song_bytes`, with different inputs, when the
-`place_event_fx` Drive job writes them ([DRIVE.md](./DRIVE.md#fx-music)):
+FX pool files ([ADR-0015](decisions/ADR-0015-fx-music.md)) are tagged by
+the same `tag_song_bytes`, with different inputs, when the `retag_fx_song`
+Drive job writes them ([DRIVE.md](./DRIVE.md#fx-music)); each event's FX
+are copies of them:
 
 | Field | Value | Example |
 |-------|-------|---------|
@@ -62,11 +63,12 @@ by the same `tag_song_bytes`, with different inputs, when the
 | **Year** | Not written (the existing year, if any, is kept) | |
 | **Comment** | Provenance, as for a routine: the title and artist (and album) the uploaded file arrived with | `title=Horn 3,artist=SFX Pack` |
 
-The pool keeps each FX file exactly as uploaded, and every event file is
-tagged from that original. So when a song's title or category changes and
-its event files are written again, the comment still records the uploaded
-file's own tags, never deejaytools' earlier ones. Everything else below
-(format selection, per-format output, never failing) applies unchanged.
+The pool keeps each upload untouched beside its tagged file, and every
+tagged file is written from that original. So when a song's title or
+category changes and it is tagged again, the comment still records the
+uploaded file's own tags, never deejaytools' earlier ones. Everything else
+below (format selection, per-format output, never failing) applies
+unchanged.
 
 ---
 

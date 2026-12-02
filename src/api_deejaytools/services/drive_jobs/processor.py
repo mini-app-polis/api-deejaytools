@@ -36,11 +36,16 @@ from .enqueue import (
     BUILD_FX_SONG,
     MOVE,
     PLACE_EVENT_FX,
+    RETAG_FX_SONG,
     SHARE_EVENT_FOLDER,
     SHARE_SONG,
     UNSHARE_EVENT_FOLDER,
 )
-from .fx_jobs import _run_build_fx_song_job, _run_place_event_fx_job
+from .fx_jobs import (
+    _run_build_fx_song_job,
+    _run_place_event_fx_job,
+    _run_retag_fx_song_job,
+)
 from .job import DriveJobRefused, _Job
 from .share_jobs import (
     _run_share_folder_job,
@@ -154,6 +159,8 @@ async def _run_job(db: AsyncSession, job: _Job) -> None:
         await _run_place_event_fx_job(db, job)
     elif job.kind == BUILD_FX_SONG:
         await _run_build_fx_song_job(db, job)
+    elif job.kind == RETAG_FX_SONG:
+        await _run_retag_fx_song_job(db, job)
     else:
         raise RuntimeError(f"unknown drive job kind: {job.kind}")
 

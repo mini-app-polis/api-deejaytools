@@ -33,6 +33,7 @@ DriveJobKind = Literal[
     "share_song",
     "place_event_fx",
     "build_fx_song",
+    "retag_fx_song",
 ]
 SHARE_EVENT_FOLDER: DriveJobKind = "share_event_folder"
 UNSHARE_EVENT_FOLDER: DriveJobKind = "unshare_event_folder"
@@ -40,6 +41,7 @@ SHARE_SONG: DriveJobKind = "share_song"
 MOVE: DriveJobKind = "move"
 PLACE_EVENT_FX: DriveJobKind = "place_event_fx"
 BUILD_FX_SONG: DriveJobKind = "build_fx_song"
+RETAG_FX_SONG: DriveJobKind = "retag_fx_song"
 
 DRIVE_FOLDER_ROLES = ("dj", "event-manager")
 """The staff roles that carry read access to the event's Drive folder."""

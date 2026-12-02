@@ -12,15 +12,17 @@ event.
   changed or removed only by whoever uploaded it, or an admin. Categories
   are an admin's (``deejaytools.fx-categories.write``, through a role).
   The pool lists songs; it does not hand out their files. Songs are added
-  by chunked upload (``routers/fx_uploads.py``) and stored, as uploaded, in
-  ``<root>/FX/`` by a ``build_fx_song`` Drive job.
+  by chunked upload (``routers/fx_uploads.py``): a ``build_fx_song`` Drive
+  job stores the upload untouched in ``<root>/FX/_originals/``, and a
+  ``retag_fx_song`` job writes the tagged file in ``<root>/FX/`` from it,
+  again whenever the song's title or category changes.
 - **An event's FX** (``/v1/events/{id}/fx``) is event-scoped: its event
   managers (``deejaytools.fx.write`` on the event) add and remove pool
   songs, and its staff (``deejaytools.fx.read`` on the event) list them.
-  Each added song is written, tagged, into the event's Drive folder,
+  Each added song's tagged file is copied into the event's Drive folder,
   ``<event>/FX/<category>/``, which is shared with the event's DJs and event
-  managers already (ADR-0012), by a ``place_event_fx`` Drive job; changing
-  the song's title or category writes it again.
+  managers already (ADR-0012), by a ``place_event_fx`` Drive job; a re-tag
+  replaces the copy.
 
 Removing a song from the pool leaves the events it was added to as they
 are: their copies stay until it is removed from each.
@@ -54,7 +56,7 @@ from ..errors import (
 )
 from ..models import Event, EventFxSong, FxCategory, FxSong, FxUpload, User
 from ..services import change_feed
-from ..services.drive_jobs import PLACE_EVENT_FX, add_drive_job
+from ..services.drive_jobs import PLACE_EVENT_FX, RETAG_FX_SONG, add_drive_job
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import trimmed, zod_body
@@ -114,7 +116,8 @@ class FxSongData(BaseModel):
     mime_type: str = Field(..., description="Detected audio format.")
     size_bytes: int = Field(..., description="File size in bytes.")
     ready: bool = Field(
-        ..., description="Whether its file is stored yet (added to events after)."
+        ...,
+        description="Whether its tagged file is written yet (added to events after).",
     )
     uploaded_by_user_id: str = Field(..., description="users.id of the uploader.")
     uploaded_by_name: str = Field(..., description="The uploader's name.")
@@ -152,10 +155,10 @@ class EventFxData(BaseModel):
     added_by_user_id: str = Field(..., description="users.id of who added it.")
     added_by_name: str = Field(..., description="Name of who added it.")
     copied: bool = Field(
-        ..., description="Whether its file is in the event's Drive folder yet."
+        ..., description="Whether its copy is in the event's Drive folder yet."
     )
     folder_url: str | None = Field(
-        ..., description="The category folder holding the file; null until written."
+        ..., description="The category folder holding the copy; null until copied."
     )
     created_at: int = Field(..., description="Added, epoch ms.")
 
@@ -291,7 +294,7 @@ def _map_song(row: Any, caller: Caller) -> dict[str, Any]:
         "original_filename": song.original_filename,
         "mime_type": song.mime_type,
         "size_bytes": song.size_bytes,
-        "ready": song.drive_file_id is not None,
+        "ready": song.tagged_file_id is not None,
         "uploaded_by_user_id": song.uploaded_by_user_id,
         "uploaded_by_name": _name(row.first_name, row.last_name),
         "editable": _may_change(caller, song),
@@ -315,27 +318,22 @@ async def _live_song(session: AsyncSession, song_id: str) -> FxSong:
     return song
 
 
-def _place_song_on_its_events(session: AsyncSession, rows: list[str]) -> None:
-    """Queue moving each event copy of a song to where its category and
-    title now put it (the job copies it there when it has no copy yet)."""
-    for event_fx_id in rows:
-        add_drive_job(session, PLACE_EVENT_FX, event_fx_id=event_fx_id)
-
-
-async def _event_fx_ids(
+async def _retag(
     session: AsyncSession,
     *,
     song_id: str | None = None,
     category_id: str | None = None,
-) -> list[str]:
-    query = select(EventFxSong.id)
+) -> None:
+    """Queue re-tagging a song, or every live song in a category: each
+    writes its tagged pool file again, with its title and category now, and
+    then has the events it was added to copy the new file."""
+    query = select(FxSong.id).where(FxSong.deleted_at.is_(None))
     if song_id is not None:
-        query = query.where(EventFxSong.fx_song_id == song_id)
+        query = query.where(FxSong.id == song_id)
     if category_id is not None:
-        query = query.join(FxSong, FxSong.id == EventFxSong.fx_song_id).where(
-            FxSong.category_id == category_id
-        )
-    return list((await session.execute(query.order_by(EventFxSong.id))).scalars())
+        query = query.where(FxSong.category_id == category_id)
+    for found in (await session.execute(query.order_by(FxSong.id))).scalars():
+        add_drive_job(session, RETAG_FX_SONG, fx_song_id=found)
 
 
 async def _require_event(session: AsyncSession, event_id: str) -> None:
@@ -462,8 +460,9 @@ async def create_category(
     response_model=FxCategoryResponse,
     summary="Rename an FX category",
     description=(
-        "Renaming writes every event's files of its songs again, into a "
-        "folder of the new name and tagged with it (queued Drive jobs). Requires "
+        "Renaming re-tags each of its songs with the new name, and replaces "
+        "every event's copy of them, in a folder of the new name (queued "
+        "Drive jobs). Requires "
         "deejaytools.fx-categories.write (admins)."
     ),
     responses={
@@ -488,7 +487,7 @@ async def rename_category(
     if row.name != body.name:
         row.name = body.name
         row.updated_at = now_ms()
-        _place_song_on_its_events(session, await _event_fx_ids(session, category_id=id))
+        await _retag(session, category_id=id)
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -561,9 +560,9 @@ async def list_songs(
     response_model=FxSongResponse,
     summary="Change a song in the FX pool",
     description=(
-        "Its title or category. Every event it was added to gets its file "
-        "written again, tagged and named to match (queued Drive jobs). Only "
-        "its uploader "
+        "Its title or category. Its tagged file is written again from the "
+        "original, and every event it was added to gets a new copy (queued "
+        "Drive jobs). Only its uploader "
         "or an admin: anyone else is 403. Requires deejaytools.fx.write "
         "through a role (an admin's) or on any event."
     ),
@@ -596,7 +595,7 @@ async def patch_song(
         changed = True
     if changed:
         song.updated_at = now_ms()
-        _place_song_on_its_events(session, await _event_fx_ids(session, song_id=id))
+        await _retag(session, song_id=id)
     await session.commit()
     return success(await one_song(session, id, caller))
 
@@ -606,7 +605,7 @@ async def patch_song(
     response_model=DeletedResponse,
     summary="Remove a song from the FX pool",
     description=(
-        "It leaves the pool and its stored file is trashed (a queued Drive job). "
+        "It leaves the pool and its files are trashed (queued Drive jobs). "
         "Events it was added to keep their copies until it is removed from "
         "each. Only its uploader or an admin: anyone else is 403. Requires "
         "deejaytools.fx.write through a role (an admin's) or on any event."
@@ -630,8 +629,9 @@ async def delete_song(
     now = now_ms()
     song.deleted_at = now
     song.updated_at = now
-    if song.drive_file_id:
-        add_drive_job(session, "trash", file_id=song.drive_file_id)
+    for file_id in (song.drive_file_id, song.tagged_file_id):
+        if file_id:
+            add_drive_job(session, "trash", file_id=file_id)
     # Not stored yet: its staged bytes go too; its build finds it removed.
     await session.execute(delete(FxUpload).where(FxUpload.fx_song_id == id))
     await session.commit()
@@ -673,9 +673,9 @@ async def list_event_fx(
     response_model=EventFxResponse,
     summary="Add an FX song to an event",
     description=(
-        "Adds a pool song to the event and queues writing it, tagged, into "
-        "the event's Drive folder, <event>/FX/<category>/. Idempotent: a song "
-        "already "
+        "Adds a pool song to the event and queues copying its tagged file "
+        "into the event's Drive folder, <event>/FX/<category>/. Idempotent: a "
+        "song already "
         "added is returned as it is. A song removed from the pool is 404. "
         "Requires deejaytools.fx.write on the event: its event managers and "
         "admins."
@@ -736,7 +736,7 @@ async def add_event_fx(
     response_model=DeletedResponse,
     summary="Remove an FX song from an event",
     description=(
-        "Takes the song off the event and trashes its file in the event's "
+        "Takes the song off the event and trashes its copy in the event's "
         "Drive folder (a queued Drive job). Requires deejaytools.fx.write on "
         "the event: its event managers and admins."
     ),

@@ -4,9 +4,9 @@ Chunked as a routine upload is (``routers/song_uploads.py``, whose staging
 helpers and limits this reuses): chunks are staged on local disk under a
 directory of their own; the final one is assembled, checked by its magic
 bytes, and becomes a pool song, returned at once with ``ready`` false. Its
-bytes are staged in ``fx_uploads`` and stored in Drive, as uploaded, by a
-``build_fx_song`` Drive job; the files each event gets are tagged from them
-(``services/drive_jobs/fx_jobs.py``).
+bytes are staged in ``fx_uploads``; a ``build_fx_song`` Drive job stores
+them untouched, and a ``retag_fx_song`` job writes the tagged pool file from
+them (``services/drive_jobs/fx_jobs.py``).
 
 ``multipart/form-data``, read by hand: ``upload_id``, ``chunk_index``,
 ``total_chunks``, ``chunk``, optional ``total_bytes`` and
@@ -121,7 +121,8 @@ def _in_progress() -> Exception:
         "final chunk also needs title (1-120 characters) and category_id. The "
         "final chunk is assembled (at most 100 MB), checked by its magic bytes "
         "(MP3, WAV, FLAC, M4A) and becomes a pool song, returned at once with "
-        "ready false; it is stored in Drive in the background. Requires "
+        "ready false; it is stored and tagged in Drive in the background. "
+        "Requires "
         "deejaytools.fx.write through a role (an admin's) or on any event."
     ),
     responses={

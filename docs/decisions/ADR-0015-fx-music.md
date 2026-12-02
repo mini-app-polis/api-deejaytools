@@ -23,19 +23,29 @@ people who run events.
 ### A shared pool, in categories
 
 - One pool of FX songs, `fx_songs`, each in one category, `fx_categories`.
-- Each file is stored once, **as uploaded**, in `<root>/FX/` in Drive, flat:
-  the categories are only in the database, so renaming one moves nothing in
-  the pool.
+- Each song has two files in the pool, flat (the categories are only in
+  the database): its upload, **untouched**, in `<root>/FX/_originals/`, and
+  a **tagged** file written from it, `<root>/FX/<title>.<ext>`. Every
+  event's file is a Drive copy of the tagged one.
 - The pool lists songs. It does not hand out their files: no download, no
   Drive share of `<root>/FX/`. (Not needed now; an event's files are how
   DJs get them.)
 - Uploads are chunked exactly as routine uploads are (up to 100 MB in at most
   30 chunks), checked by their magic bytes (MP3, WAV, FLAC, M4A). The final
   chunk stages the bytes in `fx_uploads` and answers at once; a
-  `build_fx_song` Drive job stores them in the pool, retried like any job,
-  as a routine's build is durable (ADR-0001). A song is `ready` once stored.
+  `build_fx_song` Drive job stores the original, retried like any job, as a
+  routine's build is durable (ADR-0001), and queues a `retag_fx_song` job
+  that writes the tagged file. A song is `ready` once tagged.
+- Tags (docs/AUDIO-TAGGING.md, "FX"): title = the FX title, artist = the
+  category, genre `_FX_` (so DJ software selects FX as one set, as it does
+  `_Routine_`), no year, and the comment recording the title and artist the
+  upload arrived with, as a routine's does.
+- The file is tagged at upload and again whenever its title or category
+  changes (an edit, or its category renamed), always from the untouched
+  original, so the comment never records deejaytools' own earlier tags. A
+  new tagged file replaces the old one, which is trashed.
 - A song is removed by soft delete (`deleted_at`): it leaves the pool and
-  its pool file is trashed, but every event it was added to keeps its copy
+  its two files are trashed, but every event it was added to keeps its copy
   until the song is removed from that event.
 
 ### Who may do what
@@ -70,21 +80,14 @@ event's staff.
 
 - `event_fx_songs` is a pool song added to an event: one row per song per
   event.
-- Adding one queues a `place_event_fx` Drive job, which writes the file,
-  **tagged**, to `<root>/<season>/Events/<event name>/FX/<category>/<title>.<ext>`.
+- Adding one queues a `place_event_fx` Drive job, which copies the song's
+  tagged file to `<root>/<season>/Events/<event name>/FX/<category>/<title>.<ext>`.
   The event folder is already shared with its DJs and event managers, so
   they get the FX the way they get the routines, with nothing new shared.
-- Tags (docs/AUDIO-TAGGING.md, "FX"): title = the FX title, artist = the
-  category, genre `_FX_` (so DJ software selects FX as one set, as it does
-  `_Routine_`), no year, and the comment recording the title and artist the
-  uploaded file arrived with, as a routine's does.
-- Tagging happens when the file is written, from the pool's untouched
-  original, so editing a song re-tags it without the comment ever recording
-  deejaytools' own earlier tags. Changing a song's title or category, or
-  renaming its category, queues the job again: it writes a new file, tagged
-  and named to match, in the right folder, and trashes the old one. When
-  nothing changed it does nothing.
-- Removing a song from an event, or deleting the event, trashes its file.
+- Each re-tag queues the job again for every event the song is on: it
+  copies the new tagged file, in the folder of its category now, and trashes
+  the old copy. A copy of the current tagged file is left alone.
+- Removing a song from an event, or deleting the event, trashes its copy.
 - The FX folder is not a division: the event's division-folder listing
   leaves it out.
 
@@ -95,7 +98,9 @@ event's staff.
 - Anyone who has ever been on any event's staff keeps reading the pool. That
   is the access asked for; narrowing it later (to current events, or to a
   separate role) is a change to the guard, not the data.
-- An edit costs one download and one upload per event the song is on. FX
-  are on few events, so that is cheap.
-- Renaming an event leaves earlier FX files in the old folder, as it leaves
+- Each song is stored twice (original and tagged). An edit costs one
+  download and one upload, plus one Drive copy per event the song is on.
+- Renaming an event leaves earlier FX copies in the old folder, as it leaves
   routine copies (docs/DRIVE.md).
+- Songs uploaded before migration 021 kept their original in `<root>/FX/`;
+  the migration queues their tagging.

@@ -417,10 +417,10 @@ class FxCategory(Base):
 
 
 class FxSong(Base):
-    """A song in the shared FX pool, with its file, as uploaded, in
-    ``<root>/FX/`` in Drive once its build has stored it (migration 020,
-    ADR-0015). Soft-deleted: a deleted song leaves the pool, but events it
-    was added to keep their files."""
+    """A song in the shared FX pool (migrations 020 and 021, ADR-0015): its
+    upload, untouched, in ``<root>/FX/_originals/``, and a tagged file
+    written from it in ``<root>/FX/``. Soft-deleted: a deleted song leaves
+    the pool, but events it was added to keep their copies."""
 
     __tablename__ = "fx_songs"
 
@@ -437,6 +437,10 @@ class FxSong(Base):
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
     deleted_at: Mapped[int | None] = mapped_column(BigInteger)
+    # Migration 021: the tagged file in <root>/FX/, written from the original
+    # (drive_file_id), and the title and category it was tagged with.
+    tagged_file_id: Mapped[str | None] = mapped_column(Text)
+    tagged_with: Mapped[str | None] = mapped_column(Text)
 
 
 class FxUpload(Base):
@@ -453,8 +457,8 @@ class FxUpload(Base):
 
 
 class EventFxSong(Base):
-    """An FX song added to an event, with its tagged file in the event's
-    Drive folder, ``<event>/FX/<category>/`` (migration 020, ADR-0015)."""
+    """An FX song added to an event, with a copy of its tagged pool file in
+    the event's Drive folder, ``<event>/FX/<category>/`` (ADR-0015)."""
 
     __tablename__ = "event_fx_songs"
 
@@ -466,8 +470,8 @@ class EventFxSong(Base):
     added_by_user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
     drive_copy_file_id: Mapped[str | None] = mapped_column(Text)
     drive_folder_id: Mapped[str | None] = mapped_column(Text)
-    # The title and category the file was tagged with (fx_jobs.tags_key).
-    drive_copy_tags: Mapped[str | None] = mapped_column(Text)
+    # Migration 021: the tagged pool file the copy was made from.
+    drive_copy_source_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(BigInteger)
 
 

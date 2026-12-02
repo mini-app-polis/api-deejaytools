@@ -20,12 +20,13 @@ the staff change or event change that calls for them (``add_drive_job``),
 so they are as durable as that change. Each checks the staff list when it
 runs, so jobs that run out of order still leave access matching it.
 
-``build_fx_song`` and ``place_event_fx`` (``fx_jobs``) are the FX music's
-(ADR-0015): the first stores an uploaded FX file in the pool, as uploaded;
-the second writes an FX song an event's manager added to the event, tagged,
-into the event's folder, ``<event>/FX/<category>/``, and writes it again
-when the song's title or category changes. Both are added in the
-transaction of the change that calls for them.
+``build_fx_song``, ``retag_fx_song`` and ``place_event_fx`` (``fx_jobs``)
+are the FX music's (ADR-0015): the first stores an uploaded FX file in the
+pool as it arrived; the second writes the pool's tagged file from it, again
+whenever the song's title or category changes; the third copies the tagged
+file into each event the song was added to, ``<event>/FX/<category>/``,
+replacing the copy when the tagged file changes. Each is added in the
+transaction of the change that calls for it.
 
 ``sweep_event_folders`` (``sweep``) trashes the folders of deleted events
 once nothing live is left in them. It is not a job: the scheduler runs it
@@ -51,6 +52,7 @@ from .enqueue import (
     DRIVE_FOLDER_ROLES,
     MOVE,
     PLACE_EVENT_FX,
+    RETAG_FX_SONG,
     SHARE_EVENT_FOLDER,
     SHARE_SONG,
     UNSHARE_EVENT_FOLDER,
@@ -79,6 +81,7 @@ __all__ = [
     "MAX_ATTEMPTS",
     "MOVE",
     "PLACE_EVENT_FX",
+    "RETAG_FX_SONG",
     "SHARE_EVENT_FOLDER",
     "SHARE_SONG",
     "UNSHARE_EVENT_FOLDER",
