@@ -405,13 +405,21 @@ class DriveJob(Base):
 
 
 class FxCategory(Base):
-    """A category of the shared FX pool (migration 020, ADR-0015)."""
+    """An FX category (migrations 020, 023 and 024, ADR-0015): shared, or one
+    event's own (``event_id``); top-level, or a sub-category of one
+    (``parent_id``, one level deep). ``created_by`` is the user who made it."""
 
     __tablename__ = "fx_categories"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)
-    created_by: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    parent_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("fx_categories.id", ondelete="CASCADE")
+    )
+    event_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="CASCADE")
+    )
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
 

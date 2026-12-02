@@ -62,7 +62,7 @@ on list), so the root may be in a shared drive.
 │           │   ├── <filename>
 │           │   ├── Finals/<filename>   round = finals_only
 │           │   └── Prelims/<filename>  round = prelims_only
-│           └── FX/<category>/<title>.<ext>   the event's FX: copies (ADR-0015)
+│           └── FX/<category>[/<sub>]/<title>.<ext>   the event's FX: copies (ADR-0015)
 ├── FX/                                 the FX pool
 │   ├── <title>.<ext>                   each song, tagged
 │   └── _originals/<original filename>  each upload, untouched
@@ -338,7 +338,7 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `share_song` | `file_id` | Gives the partner of the live song whose Drive file it is reader access to the file, by the partner's email. Reads the song's partner when it runs; nothing to do when there is none or it has no email |
 | `build_fx_song` | `fx_song_id` | Stores an uploaded FX file, untouched, in `<root>/FX/_originals/` from its `fx_uploads` bytes, then queues `retag_fx_song` ([FX music](#fx-music)) |
 | `retag_fx_song` | `fx_song_id` | Writes the song's tagged pool file, `<root>/FX/<title>.<ext>`, from its original when its title or category changed since the last; trashes the one it replaces and queues `place_event_fx` for its events without a copy yet |
-| `place_event_fx` | `event_fx_id` | Copies the song's tagged pool file to `<event folder>/FX/<category>/<title>.<ext>`, once: an event holding a copy keeps it |
+| `place_event_fx` | `event_fx_id` | Copies the song's tagged pool file to `<event folder>/FX/<category>[/<sub-category>]/<title>.<ext>`, once: an event holding a copy keeps it |
 
 ### Where jobs are enqueued
 
@@ -640,7 +640,7 @@ for its original and tagged file; a job still queued for it finds it removed.
 2. The event holds a copy already → success, nothing done. Copies are made
    once; a re-tag does not replace them.
 3. Copy the tagged file to
-   `<root>/<event season>/Events/<event name>/FX/<category>/<title>.<ext>`,
+   `<root>/<event season>/Events/<event name>/FX/<category>[/<sub-category>]/<title>.<ext>`,
    tagged with the appProperty `deejaytools_event_fx_copy` = the row id and
    the source file's id; a copy already there with it is reused
    (`drive.copy_fx_to_event_folder`).

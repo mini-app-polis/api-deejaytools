@@ -71,7 +71,7 @@ from ..staff import purge_event_staff, reshare_event_folder
 from ..validation import NonEmptyStr, ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import trimmed, zod_body
-from .fx import retire_event_only_songs
+from .fx import drop_event_categories, retire_event_only_songs
 
 logger = get_logger()
 
@@ -562,6 +562,7 @@ async def delete_event(
     # Its FX songs' copies too (ADR-0015): the pool songs themselves stay,
     # but the songs uploaded for it only go, with their files.
     orphaned_copies += await retire_event_only_songs(session, event_id=id)
+    await drop_event_categories(session, event_id=id)
     orphaned_copies += [
         file_id
         for file_id in (

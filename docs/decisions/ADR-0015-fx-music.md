@@ -81,7 +81,7 @@ event's staff.
 - `event_fx_songs` is a pool song added to an event: one row per song per
   event.
 - Adding one queues a `place_event_fx` Drive job, which copies the song's
-  tagged file to `<root>/<season>/Events/<event name>/FX/<category>/<title>.<ext>`.
+  tagged file to `<root>/<season>/Events/<event name>/FX/<category>[/<sub-category>]/<title>.<ext>`.
   The event folder is already shared with its DJs and event managers, so
   they get the FX the way they get the routines, with nothing new shared.
 - The copy is made once. A later re-tag changes the pool's file only:
@@ -90,6 +90,24 @@ event's staff.
 - Removing a song from an event, or deleting the event, trashes its copy.
 - The FX folder is not a division: the event's division-folder listing
   leaves it out.
+
+### Sub-categories, and an event's own categories
+
+- A category may have sub-categories, one level deep (Walk-on → Competitor,
+  Judge). A song is in the category or in one of its sub-categories; its
+  tags carry `Walk-on - Judge` as the artist, and its event copies go in
+  `FX/Walk-on/Judge/`. Admins keep the shared ones' sub-categories too.
+- An event's managers (and admins) may keep categories of the event's own,
+  with their own sub-categories (a "Post spotlight jingle" with its
+  options), for the songs uploaded for that event only
+  (`/v1/events/{id}/fx/categories`). The pool never sees them, a pool song
+  cannot use them, and they are deleted with the event.
+- Both are `fx_categories` rows (migration 024): `parent_id` for a
+  sub-category, `event_id` for an event's own. Names are unique among
+  siblings.
+- Renaming a shared category re-tags its pool songs (its sub-categories'
+  too); events' copies stay as they are, as for any edit. Renaming an
+  event's category re-tags nothing.
 
 ### FX for one event only
 

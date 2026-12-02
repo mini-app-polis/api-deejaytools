@@ -537,10 +537,11 @@ async def copy_song_to_event_folder(
     event_name: str,
     division: str,
     subfolder: str | None = None,
+    nested: str | None = None,
     tag_key: str = SUBMISSION_APP_PROPERTY,
 ) -> EventCopyResult:
     """Copy a song file into
-    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]/<filename>``.
+    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>[/<nested>]]/<filename>``.
 
     The copy is tagged ``deejaytools_submission_id=<submission_id>`` (or
     ``tag_key``, for an event FX copy). Before
@@ -565,6 +566,10 @@ async def copy_song_to_event_folder(
             destination_id = await _ensure_folder(
                 facade, destination_id, sanitize_folder_name(subfolder)
             )
+            if nested:
+                destination_id = await _ensure_folder(
+                    facade, destination_id, sanitize_folder_name(nested)
+                )
 
         # A copy this submission already has is found by its tag and reused,
         # so overlapping copy runs after a lease reclaim, and a copy followed
@@ -609,9 +614,10 @@ async def copy_fx_to_event_folder(
     season_year: str,
     event_name: str,
     category: str,
+    subcategory: str | None = None,
 ) -> EventCopyResult:
     """Copy a tagged FX pool file into
-    ``<root>/<season_year>/Events/<event_name>/FX/<category>/<filename>``,
+    ``<root>/<season_year>/Events/<event_name>/FX/<category>[/<subcategory>]/<filename>``,
     tagged ``deejaytools_event_fx_copy=<tag>``; a copy already there with the
     tag is reused, as for a submission's copy."""
     return await copy_song_to_event_folder(
@@ -622,6 +628,7 @@ async def copy_fx_to_event_folder(
         event_name=event_name,
         division=FX_FOLDER,
         subfolder=category,
+        nested=subcategory,
         tag_key=EVENT_FX_APP_PROPERTY,
     )
 
