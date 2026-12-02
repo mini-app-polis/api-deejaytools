@@ -1,3 +1,15 @@
+# [1.54.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.53.0...v1.54.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **fx:** link FX categories to their creating user and document one_song ([450f5d8](https://github.com/mini-app-polis/api-deejaytools/commit/450f5d8708ac9c2887d5f14747a40b698811e31d))
+
+
+### Features
+
+* **fx:** add FX sub-categories and categories kept for one event ([da11fdd](https://github.com/mini-app-polis/api-deejaytools/commit/da11fddd703336469c17e4d1a7deee6203991e0c))
+
 # [1.53.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.52.0...v1.53.0) (2026-12-02)
 
 
