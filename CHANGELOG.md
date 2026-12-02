@@ -1,3 +1,10 @@
+# [1.53.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.52.0...v1.53.0) (2026-12-02)
+
+
+### Features
+
+* **fx:** upload FX songs to one event only, kept out of the pool ([c100cd6](https://github.com/mini-app-polis/api-deejaytools/commit/c100cd6d1e609ce388ed3e37d3a1139facc35f4f))
+
 # [1.52.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.51.0...v1.52.0) (2026-12-02)
 
 
