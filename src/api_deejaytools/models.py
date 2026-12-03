@@ -396,6 +396,9 @@ class DriveJob(Base):
     # and the fx_songs row a build_fx_song job is about.
     event_fx_id: Mapped[str | None] = mapped_column(Text)
     fx_song_id: Mapped[str | None] = mapped_column(Text)
+    # Migration 025: the address a move_user_shares job moves access away
+    # from, cleared when the job succeeds.
+    previous_email: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="pending")
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     next_attempt_at: Mapped[int] = mapped_column(BigInteger)

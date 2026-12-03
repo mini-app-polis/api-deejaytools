@@ -632,13 +632,14 @@ Durable queue of background Google Drive work: per-event copies of submitted son
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
 | `id` | `text` | NO | — | PK (UUID) |
-| `kind` | `text` | NO | — | `copy` \| `rename` \| `move` \| `trash` \| `share_event_folder` \| `unshare_event_folder` \| `share_song` \| `place_event_fx` \| `build_fx_song` \| `retag_fx_song` (plain text, not an enum) |
+| `kind` | `text` | NO | — | `copy` \| `rename` \| `move` \| `trash` \| `share_event_folder` \| `unshare_event_folder` \| `share_song` \| `move_user_shares` \| `place_event_fx` \| `build_fx_song` \| `retag_fx_song` (plain text, not an enum) |
 | `submission_id` | `text` | YES | — | Set for `copy`, `rename` and `move`. **Not a FK**: the job outlives a deleted submission |
 | `file_id` | `text` | YES | — | Set for `trash`: the Drive file to move to `_deprecated`. For `share_song`: the song's Drive file. For `share_event_folder`, the folder it shared, recorded when it runs |
 | `event_id` | `text` | YES | — | Set for `share_event_folder` and `unshare_event_folder`: the event. **Not a FK**: an unshare runs after an event delete |
-| `user_id` | `text` | YES | — | Set for the two folder kinds: the person (`users.id`) the folder is shared with or unshared from. Not a FK |
+| `user_id` | `text` | YES | — | Set for the two folder kinds and `move_user_shares`: the person (`users.id`) the folder is shared with or unshared from. Not a FK |
 | `event_fx_id` | `text` | YES | — | Migration 020. Set for `place_event_fx`: the `event_fx_songs` row. **Not a FK**: the job outlives the row |
 | `fx_song_id` | `text` | YES | — | Migration 020. Set for `build_fx_song` and `retag_fx_song`: the `fx_songs` row. Not a FK |
+| `previous_email` | `text` | YES | — | Migration 025. Set for `move_user_shares`: the address access moves away from. Cleared when the job succeeds |
 | `status` | `text` | NO | `'pending'` | `pending` \| `running` \| `done` \| `failed` (plain text) |
 | `attempts` | `integer` | NO | `0` | Failed attempts so far. Reset to 0 by the admin retry endpoint; not incremented by lease reclaim |
 | `next_attempt_at` | `bigint` | NO | — | Epoch ms; a `pending` job is claimable once this is `<= now` |
