@@ -215,6 +215,8 @@ When `TICK_SECRET` is **unset** (an empty value counts as unset), the route refu
 
 In the same transaction, every unlinked partner row (`kind = 'partner'`) in another user's book whose email is the caller's stored email (trimmed, any case) is linked to the caller (`linked_user_id`), so songs a partner added before the caller had an account are shared with them from then on. Rows already linked keep their link; nothing is linked when the email, ignoring case, belongs to more than one account.
 
+When the stored email changes (trimmed, any case), the same transaction queues a `move_user_shares` Drive job: the caller's event folders and song files are shared with the new address and the old address loses its access ([DRIVE.md](./DRIVE.md#per-kind-behaviour)).
+
 **Path params / Query params:** none
 
 **Request body:**

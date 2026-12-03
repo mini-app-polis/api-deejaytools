@@ -11,8 +11,14 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request
 from identity.types import VerifiedSubject
-from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
+from mini_app_polis.logger import (
+    LOG_SUCCESS,
+    LOG_WARNING,
+    get_logger,
+    with_log_prefix,
+)
 from pydantic import AfterValidator, BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +45,7 @@ from ..errors import (
 )
 from ..models import User
 from ..partner_links import link_rows_to_account
+from ..services.drive_jobs import MOVE_USER_SHARES, add_drive_job
 from ..staff import event_roles_for
 from ..validation import Email, ZodModel
 from ..zod_coerce import js_trim
@@ -144,6 +151,11 @@ def _user_data(row: User, role: Literal["user", "admin"]) -> dict[str, Any]:
 _EMAIL_CLAIMS = ("email", "primary_email_address", "email_address")
 
 
+def _normal_email(email: str | None) -> str:
+    """An address as Drive compares it: trimmed and lowercased."""
+    return js_trim(email or "").lower()
+
+
 def _email_for(subject: VerifiedSubject, body_email: str) -> str:
     """The email to store for the caller: the issuer's, when it says one.
 
@@ -179,7 +191,9 @@ def _email_for(subject: VerifiedSubject, body_email: str) -> str:
         "token carries none. On conflict only email and "
         "updated_at change; names are user-managed after creation. "
         "Unlinked partner rows in other users' books whose email is the "
-        "caller's are linked to the caller's account. "
+        "caller's are linked to the caller's account. When the stored email "
+        "changes, a Drive job moves the caller's event-folder and song-file "
+        "access from the old address to the new one. "
         "Authenticated-only: a verified credential, no scope."
     ),
     responses={
@@ -209,6 +223,11 @@ async def sync(
     request.state.caller = subject.subject
     email = _email_for(subject, body.email)
     now = now_ms()
+    # The email before this sync: Drive access was shared with it, and moves
+    # to the new one when it changed.
+    previous_email = (
+        await session.execute(select(User.email).where(User.id == subject.subject))
+    ).scalar_one_or_none()
     try:
         await session.execute(
             insert(User)
@@ -254,6 +273,14 @@ async def sync(
     # Partners added under this email before the account existed, or before
     # it had this email, are linked to it now.
     await link_rows_to_account(session, row.id, row.email)
+    old = _normal_email(previous_email)
+    if old and old != _normal_email(row.email):
+        add_drive_job(session, MOVE_USER_SHARES, user_id=row.id, previous_email=old)
+        logger.info(
+            with_log_prefix(
+                LOG_SUCCESS, f"auth_sync_email_changed user={row.id} drive_move_queued"
+            )
+        )
     await session.commit()
 
     principal = await resolve_principal(subject, session)

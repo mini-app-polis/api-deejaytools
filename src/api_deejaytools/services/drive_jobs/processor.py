@@ -35,6 +35,7 @@ from .copy_jobs import (
 from .enqueue import (
     BUILD_FX_SONG,
     MOVE,
+    MOVE_USER_SHARES,
     PLACE_EVENT_FX,
     RETAG_FX_SONG,
     SHARE_EVENT_FOLDER,
@@ -48,6 +49,7 @@ from .fx_jobs import (
 )
 from .job import DriveJobRefused, _Job
 from .share_jobs import (
+    _run_move_user_shares_job,
     _run_share_folder_job,
     _run_share_song_job,
     _run_unshare_folder_job,
@@ -131,6 +133,7 @@ async def _claim_jobs(db: AsyncSession, limit: int, now: int) -> list[_Job]:
             user_id=m.get("user_id"),
             event_fx_id=m.get("event_fx_id"),
             fx_song_id=m.get("fx_song_id"),
+            previous_email=m.get("previous_email"),
         )
         for m in result.mappings()
     ]
@@ -155,6 +158,8 @@ async def _run_job(db: AsyncSession, job: _Job) -> None:
         await _run_unshare_folder_job(db, job)
     elif job.kind == SHARE_SONG:
         await _run_share_song_job(db, job)
+    elif job.kind == MOVE_USER_SHARES:
+        await _run_move_user_shares_job(db, job)
     elif job.kind == PLACE_EVENT_FX:
         await _run_place_event_fx_job(db, job)
     elif job.kind == BUILD_FX_SONG:

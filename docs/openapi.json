@@ -114,7 +114,7 @@
           "auth"
         ],
         "summary": "Create or refresh the caller's user record",
-        "description": "Upserts the caller's users row and provisions their principal (deejaytools-dancer) in one transaction. The email stored is the session token's email claim; the body's email is used only when the token carries none. On conflict only email and updated_at change; names are user-managed after creation. Unlinked partner rows in other users' books whose email is the caller's are linked to the caller's account. Authenticated-only: a verified credential, no scope.",
+        "description": "Upserts the caller's users row and provisions their principal (deejaytools-dancer) in one transaction. The email stored is the session token's email claim; the body's email is used only when the token carries none. On conflict only email and updated_at change; names are user-managed after creation. Unlinked partner rows in other users' books whose email is the caller's are linked to the caller's account. When the stored email changes, a Drive job moves the caller's event-folder and song-file access from the old address to the new one. Authenticated-only: a verified credential, no scope.",
         "operationId": "sync_v1_auth_sync_post",
         "parameters": [
           {

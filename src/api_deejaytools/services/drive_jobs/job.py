@@ -20,6 +20,7 @@ class _Job:
     user_id: str | None = None
     event_fx_id: str | None = None
     fx_song_id: str | None = None
+    previous_email: str | None = None
 
 
 class DriveJobRefused(Exception):

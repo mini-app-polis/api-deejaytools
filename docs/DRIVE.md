@@ -336,6 +336,7 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `share_event_folder` | `event_id`, `user_id` | Shares the event's folder, `<root>/<season>/Events/<event name>/` (created if missing), with the person's `users.email` as a reader, and records the folder's id in `file_id` |
 | `unshare_event_folder` | `event_id`, `user_id` | Removes the person's reader permission from every folder a share for them on the event recorded |
 | `share_song` | `file_id` | Gives the partner of the live song whose Drive file it is reader access to the file, by the partner's email. Reads the song's partner when it runs; nothing to do when there is none or it has no email |
+| `move_user_shares` | `user_id`, `previous_email` | Moves the person's event-folder and song-file access from `previous_email` to their `users.email` |
 | `build_fx_song` | `fx_song_id` | Stores an uploaded FX file, untouched, in `<root>/FX/_originals/` from its `fx_uploads` bytes, then queues `retag_fx_song` ([FX music](#fx-music)) |
 | `retag_fx_song` | `fx_song_id` | Writes the song's tagged pool file, `<root>/FX/<title>.<ext>`, from its original when its title or category changed since the last; trashes the one it replaces and queues `place_event_fx` for its events without a copy yet |
 | `place_event_fx` | `event_fx_id` | Copies the song's tagged pool file to `<event folder>/FX/<category>[/<sub-category>]/<title>.<ext>`, once: an event holding a copy keeps it |
@@ -357,6 +358,7 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `PATCH /v1/events/:id` | `share_event_folder` for each of the event's DJs and event managers, when the change moves the event's folder (its name or season) | In the update's transaction |
 | `DELETE /v1/events/:id` | `unshare_event_folder` for each of the event's DJs and event managers | In the delete's transaction |
 | `PATCH /v1/songs/:id` | `share_song`, when it sets a new partner on a song that already has its Drive file | In the update's transaction |
+| `POST /v1/auth/sync` | `move_user_shares`, when the stored email changes | In the sync's transaction |
 | Final chunk of `POST /v1/fx/songs/upload/chunk` or `POST /v1/events/:id/fx/upload/chunk` | `build_fx_song` for the new song (an event-only song's event row is inserted with it; its retag queues the copy) | In the insert's transaction |
 | `build_fx_song` finishes | `retag_fx_song` for the song | In the job's own transaction |
 | `retag_fx_song` writes a new tagged file | `trash` for the one it replaces; `place_event_fx` for each event the song was added to that has no copy yet | In the job's own transaction |
@@ -374,7 +376,7 @@ Enqueueing is outside the request's transaction and **best-effort**: an enqueue
 failure is logged (`drive_copy_enqueue_failed` / `drive_trash_enqueue_failed`)
 and reported to Sentry (tags `subsystem=drive_jobs`, `drive_job_kind`; context
 `drive_job` with `stage: "enqueue"` and the ids), and the request still succeeds.
-Nothing retries a lost enqueue. The folder jobs, `share_song` and `move` are the
+Nothing retries a lost enqueue. The folder jobs, `share_song`, `move_user_shares` and `move` are the
 exception: they are written in the transaction of the change that calls for
 them, so they are lost only with it.
 
@@ -562,8 +564,27 @@ propagate as job failures.
 4. Remove each `reader` permission the address holds directly on each folder.
    Other people and other roles are left alone. Repeating it is safe.
 
-The address is the person's `users.email` when the job runs, so an address
-changed between the share and the unshare leaves the old one's access in place.
+The address is the person's `users.email` when the job runs. An address
+changed between the share and the unshare is handled by `move_user_shares`,
+which takes the old one's access away when the change is synced.
+
+**`move_user_shares`**
+
+Queued by `POST /v1/auth/sync` when the stored email changes (compared trimmed
+and lowercased), with the old address in `previous_email`.
+
+1. The person is gone, has no email now, or has the old address again → success,
+   nothing done.
+2. Queue `share_event_folder` for each event they are DJ or event manager of
+   now; it shares with the new address when it runs.
+3. Remove the old address's `reader` permission from every folder a
+   `share_event_folder` job for them recorded.
+4. For each live song file they uploaded or are the linked partner on: share
+   with the new address (best-effort, like a build's share; a Clerk test
+   address is left out) and remove the old address's `reader` permission.
+5. Clear `previous_email`. Logs name the user id, never an address.
+
+Drive errors propagate, so the job retries; every step is safe to repeat.
 
 ### Operating it
 

@@ -1,17 +1,18 @@
-"""The ``share_event_folder``, ``unshare_event_folder`` and ``share_song``
-job runners.
+"""The ``share_event_folder``, ``unshare_event_folder``, ``share_song`` and
+``move_user_shares`` job runners.
 
 The folder jobs give an event's DJs and event managers read access to the
 event's folder and take it away again; each checks the staff list when it
 runs, so jobs that run out of order still leave access matching it.
 ``share_song`` gives a song's partner reader access to the song's Drive
-file, reading the song's partner when it runs.
+file, reading the song's partner when it runs. ``move_user_shares`` moves
+a person's access from the email they had to the one they have now.
 """
 
 from __future__ import annotations
 
 from mini_app_polis.logger import LOG_SUCCESS, LOG_WARNING, get_logger, with_log_prefix
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models import DriveJob, Event, EventStaffGrant, Partner, Song, User
@@ -299,3 +300,132 @@ async def _run_share_song_job(db: AsyncSession, job: _Job) -> None:
             f"drive_share_song_succeeded song={row.id} drive_file_id={job.file_id}",
         )
     )
+
+
+async def _run_move_user_shares_job(db: AsyncSession, job: _Job) -> None:
+    """Move a person's Drive access from ``previous_email`` to ``users.email``.
+
+    Queued by ``POST /v1/auth/sync`` when the email on the person's account
+    changed. Drive access belongs to an address, so the new one is given
+    what the old one had and the old one loses it:
+
+    - each event folder they reach as DJ or event manager now gets a
+      ``share_event_folder`` job (which reads ``users.email`` when it runs),
+      and the old address's reader permission is removed from every folder
+      a share for them recorded;
+    - each live song file they uploaded, or are the linked partner on, is
+      shared with the new address and unshared from the old one.
+
+    Nothing to do when the person is gone, or the address is the same again
+    (changed back since). Drive errors propagate, so the job retries; every
+    step is safe to repeat. On success ``previous_email`` is cleared. Logs
+    and reasons name the user id, never an address.
+    """
+    if not job.user_id:
+        raise _missing_field(job, "user_id")
+    if not job.previous_email:
+        raise _missing_field(job, "previous_email")
+    user_id = job.user_id
+    old = js_trim(job.previous_email).lower()
+    current = (
+        await db.execute(select(User.email).where(User.id == user_id))
+    ).scalar_one_or_none()
+    new = js_trim(current or "").lower()
+    if not new or new == old:
+        await db.commit()
+        logger.info(
+            with_log_prefix(
+                LOG_SUCCESS,
+                f"drive_move_user_shares_noop job={job.id} user={user_id} "
+                f"reason={'no_user_email' if not new else 'unchanged'}",
+            )
+        )
+        await _clear_previous_email(db, job)
+        return
+
+    staffed = (
+        (
+            await db.execute(
+                select(EventStaffGrant.event_id)
+                .distinct()
+                .where(
+                    EventStaffGrant.user_id == user_id,
+                    EventStaffGrant.role.in_(DRIVE_FOLDER_ROLES),
+                )
+                .order_by(EventStaffGrant.event_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for event_id in staffed:
+        add_drive_job(db, SHARE_EVENT_FOLDER, event_id=event_id, user_id=user_id)
+    folders = sorted(
+        f
+        for f in (
+            await db.execute(
+                select(DriveJob.file_id)
+                .distinct()
+                .where(
+                    DriveJob.kind == SHARE_EVENT_FOLDER,
+                    DriveJob.user_id == user_id,
+                    DriveJob.file_id.is_not(None),
+                )
+            )
+        ).scalars()
+        if f is not None
+    )
+    song_files = sorted(
+        f
+        for f in (
+            await db.execute(
+                select(Song.drive_file_id)
+                .distinct()
+                .outerjoin(
+                    Partner,
+                    (Partner.id == Song.partner_id) & (Partner.user_id == Song.user_id),
+                )
+                .where(
+                    Song.deleted_at.is_(None),
+                    Song.drive_file_id.is_not(None),
+                    or_(Song.user_id == user_id, Partner.linked_user_id == user_id),
+                )
+            )
+        ).scalars()
+        if f is not None
+    )
+    await db.commit()
+
+    removed = 0
+    for folder_id in folders:
+        removed += await drive.remove_reader(folder_id, old)
+    failed = 0
+    for file_id in song_files:
+        result = await drive.share_song_file(file_id, [new])
+        failed += len(result.failed)
+        removed += await drive.remove_reader(file_id, old)
+    if failed:
+        logger.warning(
+            with_log_prefix(
+                LOG_WARNING,
+                f"drive_move_user_shares_partial_failure job={job.id} "
+                f"user={user_id} song_files_not_shared={failed}",
+            )
+        )
+    logger.info(
+        with_log_prefix(
+            LOG_SUCCESS,
+            f"drive_move_user_shares_done job={job.id} user={user_id} "
+            f"folders_reshared={len(staffed)} song_files={len(song_files)} "
+            f"old_permissions_removed={removed}",
+        )
+    )
+    await _clear_previous_email(db, job)
+
+
+async def _clear_previous_email(db: AsyncSession, job: _Job) -> None:
+    """Forget the old address once the job no longer needs it."""
+    await db.execute(
+        update(DriveJob).where(DriveJob.id == job.id).values(previous_email=None)
+    )
+    await db.commit()
