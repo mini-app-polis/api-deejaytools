@@ -1,3 +1,15 @@
+## [1.55.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.55.0...v1.55.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.14.5 ([c9b839a](https://github.com/mini-app-polis/api-deejaytools/commit/c9b839a76f9e2ce83e69890239d91ea418e3e430))
+
+
+### Performance Improvements
+
+* **fx:** count each category's songs in the category list's query ([6c1e7db](https://github.com/mini-app-polis/api-deejaytools/commit/6c1e7dba3574b39522497bf7754a2ee37a0b386c))
+
 # [1.55.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.54.0...v1.55.0) (2026-12-02)
 
 
