@@ -2,7 +2,8 @@
 
 Synthetic test check-ins for exercising the floor without real dancers:
 inject one (stub leader user, follower partner, pair and placeholder song,
-all owned by the stub user), list them, and delete them all. Injection and
+all owned by the stub user), list them, and delete them all, or those of
+one session. Injection and
 deletion are behind ``deejaytools.testdata.write``, the list behind
 ``deejaytools.testdata.read``.
 
@@ -13,7 +14,7 @@ session lock nor auto-fills: injected entries wait until the next fill.
 from __future__ import annotations
 
 import uuid
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from fastapi import APIRouter, Depends
 from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
@@ -58,7 +59,7 @@ from ..queue import (
 from ..queue.audit import record_queue_event
 from ..validation import NonEmptyStr, ZodModel
 from ..zod_coerce import js_trim
-from ..zod_types import zod_body
+from ..zod_types import QueryStr, zod_body, zod_query
 
 logger = get_logger()
 
@@ -129,6 +130,18 @@ class TestInjectionListResponse(Envelope[list[TestInjectionData]]):
     """Synthetic injections, newest pair first."""
 
     data: list[TestInjectionData] = Field(..., description="The injections.")
+
+
+class DeleteQuery(ZodModel):
+    """Query of ``DELETE /v1/admin/checkins/test``."""
+
+    session_id: Annotated[QueryStr, Field(min_length=1)] | None = Field(
+        None,
+        description=(
+            "Only the injections checked in to this session. Without it, "
+            "every injection."
+        ),
+    )
 
 
 class DeletedCountResponse(Envelope[dict[str, int]]):
@@ -401,25 +414,34 @@ async def list_test_injections(
 @router.delete(
     "/test",
     response_model=DeletedCountResponse,
-    summary="Delete all test injections",
+    summary="Delete test injections",
     description=(
         "Requires deejaytools.testdata.write. Hard-deletes every row tied to a "
         "synthetic user, in foreign-key order: queue events, queue entries, "
-        "runs, check-ins, pairs, partners, songs, users. deleted is the number "
-        "of synthetic users removed."
+        "runs, check-ins, pairs, partners, songs, users. With session_id, only "
+        "the synthetic users with a check-in in that session, so callers "
+        "working on different sessions do not delete each other's. deleted is "
+        "the number of synthetic users removed."
     ),
     responses=AUTH,
 )
 async def delete_test_injections(
     _caller: Caller = Depends(require_scope("deejaytools.testdata.write")),
+    query: DeleteQuery = Depends(zod_query(DeleteQuery)),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Delete every synthetic injection."""
-    stub_user_ids = list(
-        (
-            await db.execute(select(User.id).where(User.email.like(STUB_EMAIL_PATTERN)))
-        ).scalars()
-    )
+    """Delete every synthetic injection, or one session's."""
+    stubs = select(User.id).where(User.email.like(STUB_EMAIL_PATTERN))
+    if query.session_id is not None:
+        # Each injection has a stub user of its own, so a stub user with a
+        # check-in in the session is one of that session's injections.
+        stubs = (
+            stubs.join(Pair, Pair.user_a_id == User.id)
+            .join(Checkin, Checkin.entity_pair_id == Pair.id)
+            .where(Checkin.session_id == query.session_id)
+            .distinct()
+        )
+    stub_user_ids = list((await db.execute(stubs)).scalars())
     if not stub_user_ids:
         return success({"deleted": 0})
 

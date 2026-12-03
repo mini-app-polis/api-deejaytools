@@ -180,6 +180,35 @@ async def test_inject_ignores_the_checkin_window(
     assert res.json()["data"]["initialQueue"] == "priority"
 
 
+async def test_delete_one_sessions_injections(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    mine = await insert_floor_session(db)
+    theirs = await insert_floor_session(db)
+    for session_id, name in ((mine, "Mine"), (theirs, "Theirs")):
+        res = await client.post(
+            "/v1/admin/checkins",
+            json={"sessionId": session_id, **BODY, "leaderLastName": name},
+            headers=admin.headers,
+        )
+        assert res.status_code == 201, res.text
+
+    res = await client.delete(
+        "/v1/admin/checkins/test", params={"session_id": mine}, headers=admin.headers
+    )
+    assert res.json()["data"] == {"deleted": 1}
+    left = (await client.get("/v1/admin/checkins/test", headers=admin.headers)).json()[
+        "data"
+    ]
+    assert [r["session_id"] for r in left] == [theirs]
+
+    res = await client.delete(
+        "/v1/admin/checkins/test", params={"session_id": ""}, headers=admin.headers
+    )
+    assert res.status_code == 400
+
+
 async def test_list_and_delete(
     client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
 ) -> None:
