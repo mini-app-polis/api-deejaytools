@@ -2673,9 +2673,9 @@ Bypasses check-in time window.
 
 **Auth:** `deejaytools.testdata.write`
 
-**Purpose:** Hard-delete all synthetic test injection data.
+**Purpose:** Hard-delete synthetic test injection data: all of it, or one session's.
 
-**Path params / Query params:** none
+**Query params:** `session_id` (optional) — only the injections checked in to this session, so callers working on different sessions do not delete each other's.
 
 **Request body:** none
 
@@ -2687,7 +2687,7 @@ Bypasses check-in time window.
 
 (`deleted` = count of synthetic users removed)
 
-**Errors:** none (0 deletions valid).
+**Errors:** 400 when `session_id` is empty. 0 deletions is valid.
 
 ---
 
