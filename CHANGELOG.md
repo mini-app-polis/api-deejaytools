@@ -1,3 +1,10 @@
+## [1.56.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.56.0...v1.56.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **auth:** move Drive access to a changed email ([aa9b73c](https://github.com/mini-app-polis/api-deejaytools/commit/aa9b73cb22d9d45cf6ff2417596ac3b62d500af8))
+
 # [1.56.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.55.1...v1.56.0) (2026-12-03)
 
 
