@@ -1,3 +1,10 @@
+# [1.56.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.55.1...v1.56.0) (2026-12-03)
+
+
+### Features
+
+* **admin:** delete one session's test injections with session_id ([4fe209f](https://github.com/mini-app-polis/api-deejaytools/commit/4fe209f3247a1ba8f856d11c09ea7f1cda0e9e5e))
+
 ## [1.55.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.55.0...v1.55.1) (2026-12-03)
 
 
