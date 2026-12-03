@@ -221,6 +221,23 @@ async def test_only_an_admin_keeps_categories(
     ]
 
 
+async def test_the_category_list_counts_each_categorys_songs(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin = await person("root", admin=True)
+    bumpers = await _category(client, admin, "Bumpers")
+    stingers = await _category(client, admin, "Stingers")
+    for title in ("One", "Two"):
+        res = await _upload(client, admin, bumpers, title)
+        assert res.status_code == 200, res.text
+
+    res = await client.get("/v1/fx/categories", headers=admin.headers)
+    assert [(c["id"], c["song_count"]) for c in res.json()["data"]] == [
+        (bumpers, 2),
+        (stingers, 0),
+    ]
+
+
 async def test_a_category_with_songs_cannot_be_deleted(
     client: httpx.AsyncClient, person: Callable
 ) -> None:

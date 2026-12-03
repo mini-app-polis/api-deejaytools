@@ -291,33 +291,49 @@ async def _category_name_taken(
     return (await session.execute(query.limit(1))).first() is not None
 
 
-async def _map_category(session: AsyncSession, row: FxCategory) -> dict[str, Any]:
+def _song_count(category_id: Any, *, shared: bool) -> Any:  # noqa: ANN401
+    """The live songs in a category: a shared one counts pool songs only."""
     songs = (
         select(func.count())
         .select_from(FxSong)
-        .where(FxSong.category_id == row.id, FxSong.deleted_at.is_(None))
+        .where(FxSong.category_id == category_id, FxSong.deleted_at.is_(None))
     )
-    if row.event_id is None:
+    if shared:
         songs = songs.where(FxSong.event_id.is_(None))
-    count = (await session.execute(songs)).scalar_one()
+    return songs
+
+
+def _category_dict(row: FxCategory, song_count: int) -> dict[str, Any]:
     return {
         "id": row.id,
         "name": row.name,
         "parent_id": row.parent_id,
         "event_id": row.event_id,
-        "song_count": int(count),
+        "song_count": int(song_count),
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+
+
+async def _map_category(session: AsyncSession, row: FxCategory) -> dict[str, Any]:
+    songs = _song_count(row.id, shared=row.event_id is None)
+    return _category_dict(row, (await session.execute(songs)).scalar_one())
 
 
 async def _list_categories(session: AsyncSession, event_id: str | None) -> Any:
     """The shared categories (or one event's), each top-level one followed by
     its sub-categories, by name."""
     parent = aliased(FxCategory)
+    # Counted in the one query, not once per category: a correlated subquery
+    # per row, where a count per mapped category was an N+1.
+    song_count = (
+        _song_count(FxCategory.id, shared=event_id is None)
+        .scalar_subquery()
+        .label("song_count")
+    )
     rows = (
         await session.execute(
-            select(FxCategory)
+            select(FxCategory, song_count)
             .outerjoin(parent, parent.id == FxCategory.parent_id)
             .where(
                 FxCategory.event_id.is_(None)
@@ -332,8 +348,8 @@ async def _list_categories(session: AsyncSession, event_id: str | None) -> Any:
                 FxCategory.id,
             )
         )
-    ).scalars()
-    return success_list([await _map_category(session, r) for r in rows])
+    ).all()
+    return success_list([_category_dict(r.FxCategory, r.song_count) for r in rows])
 
 
 async def _create_category(
