@@ -64,7 +64,7 @@ router = APIRouter(prefix="/v1/admin", tags=["admin-event-registrations"])
 #: Most entries one import may carry.
 MAX_ENTRIES = 2000
 
-#: The 409 an import answers when its preview no longer fits the list.
+#: The 409 an import answers when the list has changed since its preview.
 STALE_PLAN_MESSAGE = (
     "The registration list changed since this import was previewed; preview it again."
 )
