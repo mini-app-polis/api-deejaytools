@@ -75,7 +75,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.34,<2" },
     { name = "fastapi", specifier = ">=0.110,<1.0" },
     { name = "httpx", specifier = ">=0.27,<1.0" },
-    { name = "miniapppolis-common-utils", extras = ["google", "testing"], specifier = ">=9.15.0,<10" },
+    { name = "miniapppolis-common-utils", extras = ["google", "testing"], specifier = ">=9.16.0,<10" },
     { name = "miniapppolis-identity", extras = ["store"], specifier = ">=2.1.6,<3" },
     { name = "mutagen", specifier = ">=1.47,<2" },
     { name = "pydantic", specifier = ">=2.6,<3.0" },
@@ -915,16 +915,16 @@ wheels = [
 
 [[package]]
 name = "miniapppolis-common-utils"
-version = "9.15.0"
+version = "9.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/de/eb/98933dbc1883e3921531d2641294cbc743df9b56d606eb40c221b93bc467/miniapppolis_common_utils-9.15.0.tar.gz", hash = "sha256:83ce387e95f1bc54272ce10bd2811f938e09c65c677fe078184dbb9280f3c36d", size = 518749, upload-time = "2026-12-04T04:44:12.93Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/e4/0e96bb84775c2dde1d770bc6ed58c5fb5a882db2c20f21c771c0c2402e96/miniapppolis_common_utils-9.16.0.tar.gz", hash = "sha256:591a156d456c82b68b801420c05defe1c091b2b8003c6054e23b774309af9d9b", size = 523882, upload-time = "2026-12-04T19:50:09.542Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/12/50840947493a285bb16737c4ea9144578cf4e32a155e6d2404489e80629d/miniapppolis_common_utils-9.15.0-py3-none-any.whl", hash = "sha256:432efd01e538249670f58be4b9c8d53e77eb38599bf6f51d27ef4aa467d30cd8", size = 262213, upload-time = "2026-12-04T04:44:11.948Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/03/f5265eb44157c005263732eba8dc92546f4cb92d88fc695626a6c6587ee4/miniapppolis_common_utils-9.16.0-py3-none-any.whl", hash = "sha256:8a0ed5aed104ce5ad2feb0fd410a5ae611e5673a4b040d73abfa62c2bc237de8", size = 262712, upload-time = "2026-12-04T19:50:08.159Z" },
 ]
 
 [package.optional-dependencies]

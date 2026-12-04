@@ -204,3 +204,38 @@ async def test_reimporting_an_edited_export_reconciles(
         "added": 0,
         "removed": 0,
     }
+
+
+async def test_a_djay_pro_set_imports_and_reimports_by_file(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    dj, _, _, event = await _setup(client, person)
+    text = _read("djay_set.csv")
+    entries = await _parse(client, dj, event, text, "DJ_Set.csv")
+    assert len(entries) == 16
+    # djay names each file by URL: read as the local path.
+    assert entries[0]["path"] == (
+        "/Users/demo/Desktop/Demo/__DownloadsWCS/01 - Quit Your Job.mp3"
+    )
+    rows = await _import(client, dj, event, "Routines", entries)
+    # A routine played on both decks stays two plays.
+    assert [r["title"] for r in rows].count("JustMightChoreo") == 2
+    ids = {r["title"]: r["id"] for r in rows}
+
+    # Retitled in djay, same file: kept as a rename, not removed and added.
+    retitled = text.replace('"Torn - Bonus Track"', '"Torn"')
+    again = await _parse(client, dj, event, retitled, "DJ_Set.csv")
+    preview = await client.post(
+        _url(event, "/import/preview"),
+        json={"division": "Routines", "entries": again},
+        headers=dj.headers,
+    )
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()["data"]
+    assert plan["counts"] == {"kept": 15, "renamed": 1, "added": 0, "removed": 0}
+    assert plan["renamed"][0]["id"] == ids["Torn - Bonus Track"]
+    rows = await _import(client, dj, event, "Routines", again)
+    assert {r["id"] for r in rows if r["title"] == "Torn"} == {
+        ids["Torn - Bonus Track"]
+    }
+    assert len(rows) == 16

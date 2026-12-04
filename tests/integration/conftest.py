@@ -58,6 +58,10 @@ os.environ["DEEJAYTOOLS_CLERK_ISSUER"] = TEST_ISSUER
 os.environ["DEEJAYTOOLS_CLERK_JWKS_URL"] = TEST_JWKS_URL
 os.environ["DEEJAYTOOLS_CORS_ORIGINS"] = "http://localhost:5173"
 os.environ["ENVIRONMENT"] = "test"
+# Request metrics stay off even in a test that sets ENVIRONMENT=production:
+# otherwise the first request there turns them on for the whole run, and the
+# exit-time publish to CloudWatch fails for want of credentials.
+os.environ["CLOUDWATCH_METRICS_ENABLED"] = "false"
 os.environ.pop("SENTRY_DSN_APIS", None)
 # Discord is off unless a test turns it on (discord_posts); set empty so a
 # suite run under `doppler run` cannot point at a real webhook.
