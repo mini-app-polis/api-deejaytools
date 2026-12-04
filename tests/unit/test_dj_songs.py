@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from mini_app_polis.music import MatchLevel
 
 from api_deejaytools.dj_songs import (
@@ -100,10 +101,21 @@ def test_matches_by_entry_and_song_text() -> None:
     assert song_text("Neon", "", "Club Mix") == "Neon (Club Mix)"
 
 
-def test_many_entries_match_quickly() -> None:
+def test_many_entries_compare_few_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
     import random
-    import time
 
+    import api_deejaytools.dj_songs as dj_songs
+
+    # Counted, not timed: a clock bound fails on a slow or traced runner.
+    compared = 0
+    real = dj_songs.match_level
+
+    def counting(a: tuple[str, str], b: tuple[str, str]) -> MatchLevel:
+        nonlocal compared
+        compared += 1
+        return real(a, b)
+
+    monkeypatch.setattr(dj_songs, "match_level", counting)
     rng = random.Random(7)
     words = [f"word{n}" for n in range(400)] + ["love", "you", "the", "night"] * 20
     entries = [
@@ -117,8 +129,8 @@ def test_many_entries_match_quickly() -> None:
     ]
     # Every list plays a few of the same songs.
     entries += [_entry(f"x{d}", f"dj{d}", "Neon Harbor", "Juno Park") for d in range(8)]
-    start = time.perf_counter()
     found = find_matches(entries)
-    assert time.perf_counter() - start < 5
+    every_pair = len(entries) * (len(entries) - 1) // 2
+    assert compared < every_pair // 20
     exact = {(m.a, m.b) for m in found if m.level is MatchLevel.EXACT}
     assert ("x0", "x1") in exact
