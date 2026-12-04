@@ -424,7 +424,7 @@ async def _run_move_user_shares_job(db: AsyncSession, job: _Job) -> None:
 
 
 async def _clear_previous_email(db: AsyncSession, job: _Job) -> None:
-    """Forget the old address once the job no longer needs it."""
+    """Clear the stored previous address once the job has finished with it."""
     await db.execute(
         update(DriveJob).where(DriveJob.id == job.id).values(previous_email=None)
     )

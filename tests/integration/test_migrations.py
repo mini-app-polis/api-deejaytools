@@ -160,7 +160,7 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools-event-manager",
     }
     assert len(by_role["deejaytools-dancer"]) == 14
-    assert len(by_role["deejaytools-admin"]) == 22
+    assert len(by_role["deejaytools-admin"]) == 24
     assert not by_role["deejaytools-dancer"] & by_role["deejaytools-admin"]
     assert "deejaytools.delegation.act" in by_role["deejaytools-admin"]
     assert {"deejaytools.staff.read", "deejaytools.staff.write"} <= by_role[
@@ -177,6 +177,11 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools.fx.read",
         "deejaytools.fx.write",
         "deejaytools.fx-categories.write",
+    } <= by_role["deejaytools-admin"]
+    # Migration 026: DJ song lists.
+    assert {
+        "deejaytools.dj-songs.read",
+        "deejaytools.dj-songs.write",
     } <= by_role["deejaytools-admin"]
 
 
@@ -199,11 +204,14 @@ async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
         "deejaytools.runs.read",
         "deejaytools.delegation.act",
         "deejaytools.fx.read",
+        "deejaytools.dj-songs.write",
     }
     # Migration 011: the coordinator and event manager manage the event's
     # registration list. Migration 014: the DJ changes neither it nor the
     # event's sessions; the event manager does both. Migration 020: every
-    # staff role reads the FX pool; the event manager adds to it.
+    # staff role reads the FX pool; the event manager adds to it. Migration
+    # 026: DJs and event managers keep their own song lists; the event
+    # manager reads everyone's.
     assert by_role == {
         "deejaytools-event-coordinator": {
             "deejaytools.entries.read",
@@ -219,5 +227,6 @@ async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
             "deejaytools.staff.read",
             "deejaytools.staff.write",
             "deejaytools.fx.write",
+            "deejaytools.dj-songs.read",
         },
     }

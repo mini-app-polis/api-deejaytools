@@ -492,6 +492,35 @@ class EventFxSong(Base):
     created_at: Mapped[int] = mapped_column(BigInteger)
 
 
+class DjSongEntry(Base):
+    """One song on one person's planned list for an event and division
+    (migration 026, ADR-0016): what a DJ plans to play, for coordinating
+    with the event's other DJs."""
+
+    __tablename__ = "dj_song_entries"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE")
+    )
+    division: Mapped[str] = mapped_column(Text)
+    level: Mapped[str | None] = mapped_column(Text)
+    contest_type: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text)
+    artist: Mapped[str] = mapped_column(Text, server_default="")
+    remix: Mapped[str] = mapped_column(Text, server_default="")
+    raw_text: Mapped[str] = mapped_column(Text, server_default="")
+    source_path: Mapped[str | None] = mapped_column(Text)
+    import_key: Mapped[str] = mapped_column(Text)
+    match_key: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
 class SongUpload(Base):
     """An uploaded song's bytes and build progress, until its build finishes.
 

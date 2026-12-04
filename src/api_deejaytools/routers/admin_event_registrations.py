@@ -9,8 +9,11 @@ music yet. Optional per event. Reads are behind
 
 The list is plain data: matching it against the event's submissions is the
 web app's job. The API keeps the admin's marks (``linked_label``,
-``handled``, ``scratched``, ``note``) across re-imports, by each entry's
-normalized (division, dancer_1, dancer_2).
+``handled``, ``scratched``, ``note``) across re-imports through the shared
+reconcile engine (:mod:`..reconcile`): an entry is kept by its normalized
+(division, dancer_1, dancer_2), or renamed when its names were corrected
+(:func:`..registration_names.registration_rename_score`). A preview shows the
+plan first, and its fingerprint refuses an import onto a list that changed.
 
 Scratching an entry (signed up, then withdrew from competing) keeps its songs
 submitted to the event but hides the ones the app matched to it from the
@@ -21,7 +24,6 @@ from __future__ import annotations
 
 import unicodedata
 import uuid
-from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Annotated, Any, ClassVar
 
@@ -42,11 +44,14 @@ from ..errors import (
     ErrorCode,
     ErrorResponse,
     api_error,
+    conflict,
     error_body,
     success,
     success_list,
 )
 from ..models import Event, EventRegistration, EventSongSubmission
+from ..reconcile import Incoming, Stored, is_stale, plan
+from ..registration_names import registration_rename_score
 from ..services import change_feed
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
@@ -58,6 +63,11 @@ router = APIRouter(prefix="/v1/admin", tags=["admin-event-registrations"])
 
 #: Most entries one import may carry.
 MAX_ENTRIES = 2000
+
+#: The 409 an import answers when the list has changed since its preview.
+STALE_PLAN_MESSAGE = (
+    "The registration list changed since this import was previewed; preview it again."
+)
 
 Text200 = Annotated[str, trimmed(min_length=1, max_length=200)]
 OptionalText200 = Annotated[str, trimmed(max_length=200)]
@@ -114,12 +124,27 @@ def entries_to_add(
 
 
 class PutRegistrationsBody(ZodModel):
-    """Body of ``PUT /v1/admin/events/{id}/registrations``."""
+    """Body of ``PUT /v1/admin/events/{id}/registrations``, and of its preview."""
 
     entries: list[RegistrationItem] = Field(
         ...,
         max_length=MAX_ENTRIES,
         description="The whole list, in order. An empty list clears it.",
+    )
+    fingerprint: Annotated[str, trimmed(max_length=128)] | None = Field(
+        None,
+        description=(
+            "The preview's fingerprint. When sent, the import is refused (409) "
+            "if the list changed since that preview."
+        ),
+    )
+    split: list[Annotated[str, trimmed(min_length=1, max_length=64)]] = Field(
+        default_factory=list,
+        max_length=MAX_ENTRIES,
+        description=(
+            "Ids of entries the preview proposed as renamed that are to be "
+            "removed instead, with the incoming entry added as new."
+        ),
     )
 
 
@@ -321,21 +346,120 @@ async def list_registrations(
         return _internal()
 
 
-@router.put(
-    "/events/{id}/registrations",
-    response_model=RegistrationListResponse,
-    summary="Replace an event's registrations",
+class PlanNames(BaseModel):
+    """An entry's division and dancers."""
+
+    division: str = Field(..., description="Division.")
+    dancer_1: str = Field(..., description="First dancer (or team name).")
+    dancer_2: str | None = Field(None, description="Second dancer, if any.")
+
+
+class PlanRename(BaseModel):
+    """An entry on the list that the import renames: it keeps its id and marks."""
+
+    id: str = Field(..., description="The entry's id.")
+    position: int = Field(..., description="Its position in the import, from 0.")
+    from_: PlanNames = Field(..., alias="from", description="As on the list now.")
+    to: PlanNames = Field(..., description="As the import names it.")
+    ambiguous: bool = Field(
+        ..., description="Another entry was as close a match: worth a look."
+    )
+
+
+class PlanAdd(PlanNames):
+    """An entry the import adds."""
+
+    position: int = Field(..., description="Its position in the import, from 0.")
+
+
+class PlanRemove(PlanNames):
+    """An entry the import removes, with the marks that go with it."""
+
+    id: str = Field(..., description="The entry's id.")
+    linked_label: str | None = Field(None, description="Its hand-made link.")
+    handled: bool = Field(..., description="Marked as needing no submission.")
+    scratched: bool = Field(..., description="Marked as withdrawn.")
+    hidden_submission_count: int = Field(
+        ..., description="Submissions it hides, shown again once it is removed."
+    )
+
+
+class PlanCounts(BaseModel):
+    """How many entries of each kind."""
+
+    kept: int = Field(..., description="Unchanged.")
+    renamed: int = Field(..., description="Renamed, keeping id and marks.")
+    added: int = Field(..., description="New.")
+    removed: int = Field(..., description="Removed.")
+
+
+class RegistrationPlanData(BaseModel):
+    """What an import would do to the list."""
+
+    fingerprint: str = Field(
+        ..., description="Send back with the import to refuse it if the list changed."
+    )
+    counts: PlanCounts = Field(..., description="How many of each kind.")
+    renamed: list[PlanRename] = Field(..., description="Renamed entries.")
+    added: list[PlanAdd] = Field(..., description="New entries.")
+    removed: list[PlanRemove] = Field(..., description="Removed entries.")
+
+
+class RegistrationPlanResponse(Envelope[RegistrationPlanData]):
+    """A registration import's reconcile plan."""
+
+    data: RegistrationPlanData = Field(..., description="The plan.")
+
+
+@router.post(
+    "/events/{id}/registrations/preview",
+    response_model=RegistrationPlanResponse,
+    response_model_by_alias=True,
+    summary="Preview replacing an event's registrations",
     description=(
-        "Replaces the event's list with entries, in order. An entry whose "
-        "division and dancers match one already there (case, accents and "
-        "spacing ignored) keeps its id and its marks; the rest are new, and "
-        "entries not sent are removed. Requires "
+        "What PUT /v1/admin/events/{id}/registrations would do with the same "
+        "body, without changing anything: entries kept, renamed (a corrected "
+        "name keeps the entry's id and marks), added and removed, and the "
+        "fingerprint to send with the import. Requires "
         "deejaytools.registrations.write."
     ),
     responses={
         **AUTH,
         400: {"model": ErrorResponse, "description": "Invalid body."},
         404: {"model": ErrorResponse, "description": "No such event."},
+        **INTERNAL,
+    },
+)
+async def preview_put_registrations(
+    id: EventId,
+    _caller: Caller = Depends(require_scope("deejaytools.registrations.write")),
+    body: PutRegistrationsBody = Depends(zod_body(PutRegistrationsBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Preview replacing an event's registration list."""
+    await _require_event(session, id)
+    return await preview_registrations(session, id, body)
+
+
+@router.put(
+    "/events/{id}/registrations",
+    response_model=RegistrationListResponse,
+    summary="Replace an event's registrations",
+    description=(
+        "Replaces the event's list with entries, in order, as the preview "
+        "plans it. An entry whose division and dancers match one already "
+        "there (case, accents and spacing ignored), or that renames one (same "
+        "division, names exact or close), keeps its id and its marks; the "
+        "rest are new, and entries not sent are removed. With the preview's "
+        "fingerprint, a list changed since is refused (409); split turns "
+        "proposed renames into a remove and an add. Requires "
+        "deejaytools.registrations.write."
+    ),
+    responses={
+        **AUTH,
+        400: {"model": ErrorResponse, "description": "Invalid body."},
+        404: {"model": ErrorResponse, "description": "No such event."},
+        409: {"model": ErrorResponse, "description": "List changed since the preview."},
         **INTERNAL,
     },
 )
@@ -350,6 +474,115 @@ async def put_registrations(
     return await replace_registrations(session, id, body, caller)
 
 
+def _stored(rows: Sequence[EventRegistration]) -> list[Stored[EventRegistration]]:
+    return [
+        Stored(id=row.id, key=row.entry_key, version=str(row.updated_at), item=row)
+        for row in rows
+    ]
+
+
+def _incoming(
+    items: Sequence[RegistrationItem],
+) -> list[Incoming[tuple[RegistrationItem, str | None]]]:
+    out: list[Incoming[tuple[RegistrationItem, str | None]]] = []
+    for item in items:
+        dancer_2, key = item_key(item)
+        out.append(Incoming(key=key, item=(item, dancer_2)))
+    return out
+
+
+def _rename_score(
+    row: EventRegistration, incoming: tuple[RegistrationItem, str | None]
+) -> float | None:
+    item, dancer_2 = incoming
+    return registration_rename_score(
+        (row.division, row.dancer_1, row.dancer_2),
+        (item.division, item.dancer_1, dancer_2),
+    )
+
+
+async def _existing_rows(session: AsyncSession, id: str) -> list[EventRegistration]:
+    return list(
+        (
+            await session.execute(
+                select(EventRegistration)
+                .where(EventRegistration.event_id == id)
+                .order_by(EventRegistration.position)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _names(division: str, dancer_1: str, dancer_2: str | None) -> dict[str, Any]:
+    return {"division": division, "dancer_1": dancer_1, "dancer_2": dancer_2}
+
+
+async def preview_registrations(
+    session: AsyncSession, id: str, body: PutRegistrationsBody
+) -> Any:
+    """The reconcile plan replacing ``id``'s list with ``body.entries`` would
+    carry out, without changing anything: what is kept, renamed, added and
+    removed, and the fingerprint to send back with the import."""
+    try:
+        existing = await _existing_rows(session, id)
+        incoming = _incoming(body.entries)
+        result = plan(_stored(existing), incoming, _rename_score, split=body.split)
+        by_id = {row.id: row for row in existing}
+        hidden = await _hidden_by(session, result.removed)
+        ambiguous = set(result.ambiguous)
+        renamed = []
+        for rename in result.renamed:
+            row = by_id[rename.stored_id]
+            item, dancer_2 = incoming[rename.index].item
+            renamed.append(
+                {
+                    "id": row.id,
+                    "position": rename.index,
+                    "from": _names(row.division, row.dancer_1, row.dancer_2),
+                    "to": _names(item.division, item.dancer_1, dancer_2),
+                    "ambiguous": row.id in ambiguous,
+                }
+            )
+        added = []
+        for index in result.added:
+            item, dancer_2 = incoming[index].item
+            added.append(
+                {"position": index, **_names(item.division, item.dancer_1, dancer_2)}
+            )
+        removed = []
+        for stored_id in result.removed:
+            row = by_id[stored_id]
+            removed.append(
+                {
+                    "id": row.id,
+                    **_names(row.division, row.dancer_1, row.dancer_2),
+                    "linked_label": row.linked_label,
+                    "handled": row.handled,
+                    "scratched": row.scratched,
+                    "hidden_submission_count": len(hidden.get(row.id, [])),
+                }
+            )
+        return success(
+            {
+                "fingerprint": result.fingerprint,
+                "counts": result.counts(),
+                "renamed": renamed,
+                "added": added,
+                "removed": removed,
+            }
+        )
+    except SQLAlchemyError as exc:
+        sentry_sdk.capture_exception(exc)
+        logger.error(
+            with_log_prefix(
+                LOG_FAILURE, f"registration_preview_failed event={id}: {exc!r}"
+            )
+        )
+        return _internal()
+
+
 async def replace_registrations(
     session: AsyncSession,
     id: str,
@@ -358,75 +591,70 @@ async def replace_registrations(
     *,
     show_note: bool = True,
 ) -> Any:
-    """Replace ``id``'s list with ``body.entries``, keeping marks on unchanged entries.
+    """Replace ``id``'s list with ``body.entries`` through the reconcile plan.
 
     The import behind both the admin route and the event-staff route; the
-    event is known to exist and authorization is the caller's. With
-    ``show_note`` false the answer carries every ``note`` as null.
+    event is known to exist and authorization is the caller's. Entries kept
+    or renamed keep their id and marks (``linked_label``, ``handled``,
+    ``scratched``, ``note`` and the submissions they hide); a renamed one
+    takes the new names. With a ``fingerprint`` from the preview, a list that
+    changed since is refused (409). With ``show_note`` false the answer
+    carries every ``note`` as null.
     """
     now = now_ms()
     try:
-        existing = (
-            (
-                await session.execute(
-                    select(EventRegistration)
-                    .where(EventRegistration.event_id == id)
-                    .order_by(EventRegistration.position)
+        existing = await _existing_rows(session, id)
+        stored = _stored(existing)
+        if body.fingerprint and is_stale(body.fingerprint, stored):
+            raise conflict(STALE_PLAN_MESSAGE)
+        incoming = _incoming(body.entries)
+        result = plan(stored, incoming, _rename_score, split=body.split)
+        by_id = {row.id: row for row in existing}
+
+        for stored_id, index in result.kept:
+            item, dancer_2 = incoming[index].item
+            row = by_id[stored_id]
+            row.position = index
+            row.division = item.division
+            row.dancer_1 = item.dancer_1
+            row.dancer_2 = dancer_2
+            row.updated_at = now
+        for rename in result.renamed:
+            item, dancer_2 = incoming[rename.index].item
+            row = by_id[rename.stored_id]
+            row.position = rename.index
+            row.division = item.division
+            row.dancer_1 = item.dancer_1
+            row.dancer_2 = dancer_2
+            row.entry_key = incoming[rename.index].key
+            row.updated_at = now
+        for index in result.added:
+            item, dancer_2 = incoming[index].item
+            session.add(
+                EventRegistration(
+                    id=str(uuid.uuid4()),
+                    event_id=id,
+                    position=index,
+                    division=item.division,
+                    dancer_1=item.dancer_1,
+                    dancer_2=dancer_2,
+                    entry_key=incoming[index].key,
+                    handled=False,
+                    created_at=now,
+                    updated_at=now,
                 )
             )
-            .scalars()
-            .all()
-        )
-        # A key can repeat (one couple listed twice); reuse in order.
-        by_key: dict[str, list[EventRegistration]] = defaultdict(list)
-        for row in existing:
-            by_key[row.entry_key].append(row)
-
-        kept: set[str] = set()
-        added = 0
-        for position, item in enumerate(body.entries):
-            dancer_2, key = item_key(item)
-            matches = by_key.get(key)
-            if matches:
-                row = matches.pop(0)
-                kept.add(row.id)
-                row.position = position
-                row.division = item.division
-                row.dancer_1 = item.dancer_1
-                row.dancer_2 = dancer_2
-                row.updated_at = now
-            else:
-                added += 1
-                session.add(
-                    EventRegistration(
-                        id=str(uuid.uuid4()),
-                        event_id=id,
-                        position=position,
-                        division=item.division,
-                        dancer_1=item.dancer_1,
-                        dancer_2=dancer_2,
-                        entry_key=key,
-                        handled=False,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
-        gone = [row.id for row in existing if row.id not in kept]
-        if gone:
+        if result.removed:
             await session.execute(
-                delete(EventRegistration).where(EventRegistration.id.in_(gone))
+                delete(EventRegistration).where(
+                    EventRegistration.id.in_(result.removed)
+                )
             )
         change_feed.record(
             session,
             "event_registrations",
             change_feed.SUMMARY,
-            {
-                "event_id": id,
-                "kind": "import",
-                "added": added,
-                "removed": len(gone),
-                "kept": len(kept),
-            },
+            {"event_id": id, "kind": "import", **result.counts()},
             covers=["event_registrations", "event_song_submissions"],
         )
         await session.commit()

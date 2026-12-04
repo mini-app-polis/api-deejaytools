@@ -59,12 +59,14 @@ from .admin_event_registrations import (
     PatchRegistrationBody,
     PutRegistrationsBody,
     RegistrationListResponse,
+    RegistrationPlanResponse,
     RegistrationResponse,
     Text200,
     append_registrations,
     entry_key,
     map_registration,
     mark_registration,
+    preview_registrations,
     registration_rows,
     replace_registrations,
     without_notes,
@@ -229,13 +231,43 @@ def _write_failed(what: str, exc: SQLAlchemyError) -> JSONResponse:
     )
 
 
+@router.post(
+    "/{id}/registrations/preview",
+    response_model=RegistrationPlanResponse,
+    response_model_by_alias=True,
+    summary="Preview replacing an event's registration list, for its staff",
+    description=(
+        "As POST /v1/admin/events/{id}/registrations/preview: what replacing "
+        "the list with entries would do, without changing anything. Requires "
+        "deejaytools.registrations.write on the event."
+    ),
+    responses={
+        **WRITE_RESPONSES,
+        400: {"model": ErrorResponse, "description": "Invalid body."},
+        404: {"model": ErrorResponse, "description": "No such event."},
+    },
+)
+async def preview_event_registrations(
+    id: Annotated[str, Path(description="Event id.")],
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.registrations.write", THIS_EVENT)
+    ),
+    body: PutRegistrationsBody = Depends(zod_body(PutRegistrationsBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Preview replacing the event's registration list."""
+    await _require_event(session, id)
+    return await preview_registrations(session, id, body)
+
+
 @router.put(
     "/{id}/registrations",
     response_model=RegistrationListResponse,
     summary="Replace an event's registration list, for its staff",
     description=(
         "As PUT /v1/admin/events/{id}/registrations: replaces the list with "
-        "entries, in order, keeping the marks on entries already there. note "
+        "entries, in order, keeping the marks on entries kept or renamed; a "
+        "preview's fingerprint refuses a list changed since (409). note "
         "is null in the answer for every caller but an admin. Requires "
         "deejaytools.registrations.write on the event."
     ),
@@ -243,6 +275,7 @@ def _write_failed(what: str, exc: SQLAlchemyError) -> JSONResponse:
         **WRITE_RESPONSES,
         400: {"model": ErrorResponse, "description": "Invalid body."},
         404: {"model": ErrorResponse, "description": "No such event."},
+        409: {"model": ErrorResponse, "description": "List changed since the preview."},
     },
 )
 async def import_event_registrations(

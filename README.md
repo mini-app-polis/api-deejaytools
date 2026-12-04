@@ -6,7 +6,7 @@ files.
 
 The decisions behind it are in [docs/decisions/](docs/decisions/):
 ADR-0007 (the service), ADR-0008 (authorization), ADR-0009 (migrations),
-ADR-0010 (wire contract and testing) and ADR-0012 (per-event staff roles).
+ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles) and ADR-0016 (DJ song lists).
 The behavior spec is ADR-0006 and [docs/API.md](docs/API.md),
 [docs/SCHEMA.md](docs/SCHEMA.md), [docs/DRIVE.md](docs/DRIVE.md) and
 [docs/AUDIO-TAGGING.md](docs/AUDIO-TAGGING.md). See
@@ -47,11 +47,13 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/events/{id}/drive-folder`, `GET /v1/events/{id}/drive-folder/divisions`, `GET /v1/events/{id}/drive-folder/fx` | `deejaytools.queue.read` on the event |
 | `GET /v1/events/{id}/people/by-email` | `deejaytools.staff.write` on the event |
 | `GET /v1/events/{id}/song-submissions`, `GET /v1/events/{id}/registrations`, `GET /v1/events/{id}/people` | `deejaytools.entries.read` on the event |
-| `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
+| `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/preview`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
 | `GET /v1/events/{id}/people/{user_id}/partners` | `deejaytools.delegation.act` on the event |
 | `GET /v1/events/{id}/fx` | `deejaytools.fx.read` on the event |
 | `GET /v1/events/{id}/fx/categories` | `deejaytools.fx.read` on the event |
 | `POST /v1/events/{id}/fx`, `POST /v1/events/{id}/fx/upload/chunk`, `DELETE /v1/events/{id}/fx/{event_fx_id}`, `POST /v1/events/{id}/fx/categories`, `PATCH`/`DELETE /v1/events/{id}/fx/categories/{category_id}` | `deejaytools.fx.write` on the event |
+| `POST /v1/events/{id}/dj-songs/parse`, `GET /v1/events/{id}/dj-songs/mine`, `POST /v1/events/{id}/dj-songs/import/preview`, `PUT /v1/events/{id}/dj-songs/import`, `POST /v1/events/{id}/dj-songs`, `PATCH`/`DELETE /v1/events/{id}/dj-songs/{entry_id}` | `deejaytools.dj-songs.write` on the event (ADR-0016): its DJs and event managers, and admins; changing or removing a song also needs its owner |
+| `GET /v1/events/{id}/dj-songs` | `deejaytools.dj-songs.read` on the event: its event managers, and admins |
 | `GET /v1/fx/categories`, `GET /v1/fx/songs` | `deejaytools.fx.read` on any event (ADR-0015): every event's staff, and admins |
 | `POST /v1/fx/songs/upload/chunk`, `PATCH`/`DELETE /v1/fx/songs/{id}` | `deejaytools.fx.write` on any event: every event's managers, and admins; changing or removing a song also needs its uploader or an admin |
 | `POST /v1/fx/categories`, `PATCH`/`DELETE /v1/fx/categories/{id}` | `deejaytools.fx-categories.write` |
@@ -83,7 +85,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/admin/event-song-submissions` | `deejaytools.entries.read` |
 | `PATCH /v1/admin/event-song-submissions/{id}` | `deejaytools.entries.write` — moves an entry to another division of its event |
 | `GET /v1/admin/events/{id}/registrations` | `deejaytools.registrations.read` |
-| `PUT /v1/admin/events/{id}/registrations`, `PATCH /v1/admin/event-registrations/{id}` | `deejaytools.registrations.write` |
+| `PUT /v1/admin/events/{id}/registrations`, `POST /v1/admin/events/{id}/registrations/preview`, `PATCH /v1/admin/event-registrations/{id}` | `deejaytools.registrations.write` |
 | `GET /v1/admin/drive-jobs`, `GET /v1/admin/drive-jobs/summary` | `deejaytools.drivejobs.read` |
 | `POST /v1/admin/drive-jobs/{id}/retry`, `POST /v1/admin/drive-jobs/backfill-renames` | `deejaytools.drivejobs.write` |
 | `POST /v1/admin/checkins`, `DELETE /v1/admin/checkins/test` | `deejaytools.testdata.write` |

@@ -547,3 +547,35 @@ async def test_append_authorization_and_validation(
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
     assert await db.fetchval("SELECT count(*) FROM event_registrations") == 0
+
+
+async def test_staff_preview_a_registration_import(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    alice = await person("alice")
+    coordinator = await person("cora")
+    dj = await person("dave")
+    event_a, event_b = await _two_events(client, db, admin, alice)
+    await _grant(client, admin, event_a, coordinator.id, "coordinator")
+    await _grant(client, admin, event_a, dj.id, "dj")
+    await _import_one(client, admin, event_a)
+    url = f"{_registrations_url(event_a)}/preview"
+    body = {"entries": [_entry("Classic", "Ada Lovelace", "Bob Jonnes")]}
+
+    assert (await client.post(url, json=body)).status_code == 401
+    for caller, event_id in ((alice, event_a), (coordinator, event_b), (dj, event_a)):
+        res = await client.post(
+            f"{_registrations_url(event_id)}/preview", json=body, headers=caller.headers
+        )
+        assert res.status_code == 403, res.text
+    res = await client.post(
+        f"{_registrations_url('nope')}/preview", json=body, headers=admin.headers
+    )
+    assert res.status_code == 404
+    res = await client.post(url, json=body, headers=coordinator.headers)
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["counts"]["renamed"] == 1
+    # A preview changes nothing.
+    listed = await client.get(_registrations_url(event_a), headers=admin.headers)
+    assert listed.json()["data"][0]["dancer_2"] == "Bob Jones"

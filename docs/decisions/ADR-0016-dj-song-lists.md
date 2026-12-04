@@ -1,0 +1,86 @@
+# ADR-0016: DJ song lists — planning coordination across an event's DJs
+
+**Date:** 2026-12-04
+**Status:** Accepted
+**Repo:** api-deejaytools
+
+---
+
+## Context
+
+Several DJs play an event, each planning their divisions' music in their own
+DJ software. Two of them picking the same song for the same weekend is what
+the event's organizers want to catch before it happens. Until now the plans
+lived only in each DJ's software, and comparing them meant reading lists side
+by side.
+
+Getting a plan into deejaytools has to be quick and exact: a DJ who has just
+planned in VirtualDJ (or another tool) exports or copies the playlist, and
+every song must come through with the right title and artist or be shown as
+unreadable. Plans change, so importing again must reconcile with what is
+already there, as the registration list import does (`reconcile.py`).
+
+## Decision
+
+### Who
+
+- The event's DJs and event managers each keep their own list
+  (`deejaytools.dj-songs.write` on the event; admins through their role).
+  Everyone adds songs and edits or removes only their own: no one changes
+  another person's entries, managers included.
+- The event's managers (and admins) see every list
+  (`deejaytools.dj-songs.read` on the event). Coordinators have neither.
+
+### What a list holds
+
+- `dj_song_entries`: one row per song, on one person's list for one event and
+  division, in order. `level` and `contest_type` are free text as entered:
+  their values vary from event to event, so there is no fixed list yet.
+- `title`, `artist` and `remix` are what the person sees and edits.
+  `raw_text` is the line the song came from, `source_path` the song file's
+  path when the list carried one.
+
+### Importing
+
+- Parsing is `mini_app_polis.music.parse_playlist` (common-python-utils): a
+  VirtualDJ `.m3u` or `.csv` export, another `.m3u`, a CSV with title and
+  artist columns, rows pasted from DJ software, or plain `Artist - Title`
+  lines. `POST .../dj-songs/parse` saves nothing; the person reviews and
+  fixes the rows first. Formats from other DJ tools are added as samples of
+  their exports arrive.
+- An import is the person's **whole** list for one division. It goes
+  through the shared reconcile engine: a preview shows what is kept,
+  renamed, added and removed, and the import refuses (409) a list that
+  changed since that preview.
+- An entry's identity across imports (`import_key`) is its file path when
+  the list carries one, else its normalized title and artist as imported. A
+  hand edit does not change it, so an edited song stays the same entry when
+  the list is imported again, and keeps the edit while its line in the
+  export is unchanged.
+- A rename is the same file with a new title (kept by path, its line
+  changed), or a likely match on title and artist. It keeps the entry's id
+  and takes the imported values.
+
+### Matching
+
+- `mini_app_polis.music.match_level`: `exact`, `likely` or `possible`
+  (common-python-utils, thresholds in one config there). Computed when a
+  list is read, never stored.
+- Across the **whole event** for now. `level` and `contest_type` are kept so
+  matching can later be limited to the same level or contest type (e.g.
+  Jack & Jill only); `dj_songs.MATCH_SCOPE` is the one switch.
+- A DJ sees, for each of their songs, the match level and the other entry's
+  song text (`Artist - Title (Remix)`): never who has it, which division it
+  is for, or its file path, which can name the person.
+- Managers see every entry with whose list it is on, and every matching
+  pair.
+
+## Consequences
+
+- Organizers can see duplicates across DJs before the event, and each DJ can
+  make their own call from the matching song's text.
+- Matching at read time costs a few seconds for thousands of entries; an
+  event's lists are well below that. Only pairs sharing an exact key or a
+  title word few entries have are compared.
+- Level and contest type, entered freely, will need standardizing per event
+  before matching is limited by them.

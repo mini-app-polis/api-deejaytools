@@ -14,6 +14,8 @@ import pytest
 os.environ.setdefault(
     "DEEJAYTOOLS_DATABASE_URL", "postgresql://unit@localhost:1/never_connected_test"
 )
+# Request metrics never publish from a test run (no CloudWatch credentials).
+os.environ["CLOUDWATCH_METRICS_ENABLED"] = "false"
 
 
 @pytest.fixture(autouse=True)
