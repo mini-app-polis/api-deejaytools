@@ -1,3 +1,17 @@
+# [1.57.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.56.1...v1.57.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.15.0 ([c0553c5](https://github.com/mini-app-polis/api-deejaytools/commit/c0553c5f1e4898bb6b60e79b0be2f332c9df03da))
+* **deps:** relock for the commons 9.15 minimum ([9ab23d8](https://github.com/mini-app-polis/api-deejaytools/commit/9ab23d8272ec0b916dfd05de4e8f1acf7ac4c039))
+
+
+### Features
+
+* **dj-songs:** DJ song lists per event with import reconcile and cross-DJ matches ([b3642b2](https://github.com/mini-app-polis/api-deejaytools/commit/b3642b24d09e749307454a05b0aeafd8376f6603))
+* **registrations:** reconcile re-imports with a preview and keep marks on renamed entries ([2d4b531](https://github.com/mini-app-polis/api-deejaytools/commit/2d4b5317b9efa1b9f863e963c914a4a0434fa502))
+
 ## [1.56.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.56.0...v1.56.1) (2026-12-03)
 
 
