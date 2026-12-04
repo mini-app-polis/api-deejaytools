@@ -3086,7 +3086,7 @@ Import the event's registration list, for its staff ([ADR-0012](./decisions/ADR-
 
 **Request body:** As `PUT /v1/admin/events/:id/registrations`.
 
-**Response:** As `PUT /v1/admin/events/:id/registrations`, except that `note` is `null` for every caller but an admin. Marks on entries already there, the admin's notes included, are kept.
+**Response:** As `PUT /v1/admin/events/:id/registrations`, except that `note` is `null` for every caller but an admin. Marks on entries kept or renamed, the admin's notes included, are kept.
 
 **Errors:**
 
@@ -3095,7 +3095,31 @@ Import the event's registration list, for its staff ([ADR-0012](./decisions/ADR-
 | 400 | `VALIDATION_ERROR` | … | Invalid body |
 | 403 | `FORBIDDEN` | Admin access required | Scope not held on this event |
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 409 | `conflict` | The registration list changed since this import was previewed; preview it again. | `fingerprint` no longer fits the list |
 | 500 | `INTERNAL` | … | Write failed |
+
+---
+
+### POST /v1/events/:id/registrations/preview
+
+What replacing the event's registration list would do, for its staff ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)): as `POST /v1/admin/events/:id/registrations/preview`.
+
+**Auth:** `deejaytools.registrations.write` on the event: held through a role (an admin's, on any event) or granted on the event in the path (its coordinator or event manager; not its DJ)
+
+**Path params:** `id` — event id
+
+**Request body:** As `PUT /v1/admin/events/:id/registrations`.
+
+**Response:** As `POST /v1/admin/events/:id/registrations/preview`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | … | Invalid body |
+| 403 | `FORBIDDEN` | Admin access required | Scope not held on this event |
+| 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 500 | `INTERNAL` | … | Read failed |
 
 ---
 
@@ -3422,10 +3446,18 @@ const putRegistrationsBody = z.object({
     dancer_1: z.string().trim().min(1).max(200),
     dancer_2: z.string().trim().max(200).optional(),
   })).max(2000),
+  fingerprint: z.string().trim().max(128).nullable().optional(),
+  split: z.array(z.string().trim().min(1).max(64)).max(2000).optional(),
 });
 ```
 
-Replaces the event's list with `entries`, in order. An entry whose division and dancers match one already on the list (case, accents and spacing ignored) keeps its `id`, `linked_label`, `handled`, `scratched`, `note` and the submissions it hides; the others are new, and entries no longer sent are removed. An empty `dancer_2` is stored as null; an empty `entries` clears the list.
+Replaces the event's list with `entries`, in order, as [the preview](#post-v1adminevents-idregistrationspreview) plans it (the shared reconcile engine, `src/api_deejaytools/reconcile.py`):
+
+- **Kept:** an entry whose division and dancers match one already on the list (case, accents and spacing ignored) keeps its `id`, `linked_label`, `handled`, `scratched`, `note` and the submissions it hides. A key that repeats is matched in order.
+- **Renamed:** of the entries left on both sides, one in the same division whose dancers are each the same or close to one on the list entry (a typo or a shortened first name, as the web app's `nameCloseness` has it; in either order) is that entry with its names corrected: it keeps its `id` and marks and takes the new names. Each entry is in at most one rename, the surest first.
+- **Added** and **removed:** the rest. Removing an entry unhides the submissions it hid.
+
+`fingerprint`, from the preview, refuses the import (409) when the list changed since that preview. `split` names entries the preview proposed as renamed that are to be removed instead, the incoming entry added as new. An empty `dancer_2` is stored as null; an empty `entries` clears the list. The change feed records how many were added, renamed, removed and kept.
 
 **Response:** the new list, as `GET` returns it.
 
@@ -3435,7 +3467,62 @@ Replaces the event's list with `entries`, in order. An entry whose division and 
 |--------|------|---------|---------|
 | 400 | `VALIDATION_ERROR` | … | Invalid body |
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 409 | `conflict` | The registration list changed since this import was previewed; preview it again. | `fingerprint` no longer fits the list |
 | 500 | `INTERNAL` | … | Write failed |
+
+---
+
+### POST /v1/admin/events/:id/registrations/preview
+
+**Auth:** `deejaytools.registrations.write`
+
+**Path params:** `id` — event id
+
+**Request body:** As `PUT /v1/admin/events/:id/registrations` (`fingerprint` is ignored; `split` is applied).
+
+What the import with the same body would do, without changing anything.
+
+**Response:**
+
+```json
+{
+  "data": {
+    "fingerprint": "…",
+    "counts": { "kept": 40, "renamed": 1, "added": 2, "removed": 1 },
+    "renamed": [
+      {
+        "id": "…",
+        "position": 3,
+        "from": { "division": "Classic", "dancer_1": "Ada Lovelace", "dancer_2": "Bob Jones" },
+        "to": { "division": "Classic", "dancer_1": "Ada Lovelace", "dancer_2": "Bob Jonnes" },
+        "ambiguous": false
+      }
+    ],
+    "added": [{ "position": 7, "division": "Showcase", "dancer_1": "Cy Dee", "dancer_2": null }],
+    "removed": [
+      {
+        "id": "…", "division": "Teams", "dancer_1": "Future WOW", "dancer_2": null,
+        "linked_label": null, "handled": true, "scratched": false, "hidden_submission_count": 0
+      }
+    ]
+  },
+  "meta": { "version": "…", "count": 1, "total": 1 }
+}
+```
+
+| Field | Notes |
+|-------|-------|
+| `fingerprint` | Send it with the import: a list changed since is refused (409) |
+| `renamed[].ambiguous` | Another entry was as close a match: worth a look before confirming |
+| `removed[]` | With the marks and hidden submissions that go with the entry |
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | … | Invalid body |
+| 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 500 | `INTERNAL` | … | Read failed |
 
 ---
 

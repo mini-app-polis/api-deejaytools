@@ -418,9 +418,12 @@ async def _registration(e: Entry, look: Lookups) -> str | None:
             skipped = f.get("skipped", 0)
             tail = f" ({skipped} already on it)" if skipped else ""
             return f"📋 added {added} entries to {event}'s registration list{tail}"
+        renamed = f.get("renamed", 0)
+        renamed_part = f"{renamed} renamed, " if renamed else ""
         return (
             f"📋 imported {event}'s registration list: "
-            f"{added} added, {removed} removed, {f.get('kept', 0)} unchanged"
+            f"{added} added, {renamed_part}{removed} removed, "
+            f"{f.get('kept', 0)} unchanged"
         )
     return None
 

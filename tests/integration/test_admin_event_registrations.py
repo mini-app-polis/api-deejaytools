@@ -263,3 +263,175 @@ async def test_hide_needs_a_scratch_and_dropping_the_entry_unhides(
     assert await _entity_count(client, event, alice.headers) == 0
     await client.put(_url(event), json={"entries": ENTRIES[1:]}, headers=admin.headers)
     assert await _entity_count(client, event, alice.headers) == 1
+
+
+async def test_preview_plans_without_changing_anything(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    event = await insert_event(db)
+    first = (
+        await client.put(_url(event), json={"entries": ENTRIES}, headers=admin.headers)
+    ).json()["data"]
+    ada, team = first[0]["id"], first[1]["id"]
+    await client.patch(
+        f"/v1/admin/event-registrations/{team}",
+        json={"handled": True},
+        headers=admin.headers,
+    )
+    again = [
+        # A corrected name: renamed, not removed and added.
+        {
+            "division": "Classic (NASDE)",
+            "dancer_1": "Ada Lovelace",
+            "dancer_2": "Bob Jonnes",
+        },
+        {"division": "Showcase", "dancer_1": "Cy Dee"},
+    ]
+    res = await client.post(
+        f"{_url(event)}/preview", json={"entries": again}, headers=admin.headers
+    )
+    assert res.status_code == 200, res.text
+    plan = res.json()["data"]
+    assert plan["counts"] == {"kept": 0, "renamed": 1, "added": 1, "removed": 1}
+    (renamed,) = plan["renamed"]
+    assert renamed["id"] == ada
+    assert renamed["from"]["dancer_2"] == "Bob Jones"
+    assert renamed["to"]["dancer_2"] == "Bob Jonnes"
+    assert renamed["ambiguous"] is False
+    assert plan["added"] == [
+        {"position": 1, "division": "Showcase", "dancer_1": "Cy Dee", "dancer_2": None}
+    ]
+    (removed,) = plan["removed"]
+    assert (removed["id"], removed["handled"], removed["hidden_submission_count"]) == (
+        team,
+        True,
+        0,
+    )
+    assert isinstance(plan["fingerprint"], str) and plan["fingerprint"]
+    # Nothing changed.
+    listed = (await client.get(_url(event), headers=admin.headers)).json()["data"]
+    assert [(r["id"], r["dancer_2"]) for r in listed] == [
+        (ada, "Bob Jones"),
+        (team, None),
+    ]
+
+
+async def test_a_corrected_name_keeps_the_entrys_marks(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    event = await insert_event(db)
+    first = (
+        await client.put(_url(event), json={"entries": ENTRIES}, headers=admin.headers)
+    ).json()["data"]
+    ada = first[0]["id"]
+    await client.patch(
+        f"/v1/admin/event-registrations/{ada}",
+        json={"linked_label": "Ada L & Bob J", "handled": True, "note": "emailed"},
+        headers=admin.headers,
+    )
+    # Names corrected and swapped: the same entry.
+    again = [
+        {
+            "division": "Classic (NASDE)",
+            "dancer_1": "Bob Jones",
+            "dancer_2": "Ada Lovelase",
+        },
+        ENTRIES[1],
+    ]
+    preview = (
+        await client.post(
+            f"{_url(event)}/preview", json={"entries": again}, headers=admin.headers
+        )
+    ).json()["data"]
+    res = await client.put(
+        _url(event),
+        json={"entries": again, "fingerprint": preview["fingerprint"]},
+        headers=admin.headers,
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data[0]["id"] == ada
+    assert (data[0]["dancer_1"], data[0]["dancer_2"]) == ("Bob Jones", "Ada Lovelase")
+    assert (data[0]["linked_label"], data[0]["handled"], data[0]["note"]) == (
+        "Ada L & Bob J",
+        True,
+        "emailed",
+    )
+    facts = await db.fetchval(
+        "SELECT facts::text FROM activity_feed WHERE facts->>'kind' = 'import' "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    assert '"renamed": 1' in facts
+
+
+async def test_split_turns_a_rename_into_remove_and_add(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    event = await insert_event(db)
+    first = (
+        await client.put(
+            _url(event), json={"entries": ENTRIES[:1]}, headers=admin.headers
+        )
+    ).json()["data"]
+    ada = first[0]["id"]
+    again = [
+        {
+            "division": "Classic (NASDE)",
+            "dancer_1": "Ada Lovelace",
+            "dancer_2": "Bob Jonnes",
+        }
+    ]
+    data = (
+        await client.put(
+            _url(event), json={"entries": again, "split": [ada]}, headers=admin.headers
+        )
+    ).json()["data"]
+    assert len(data) == 1
+    assert data[0]["id"] != ada
+
+
+async def test_a_stale_preview_is_refused(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    event = await insert_event(db)
+    await client.put(_url(event), json={"entries": ENTRIES}, headers=admin.headers)
+    preview = (
+        await client.post(
+            f"{_url(event)}/preview",
+            json={"entries": ENTRIES[:1]},
+            headers=admin.headers,
+        )
+    ).json()["data"]
+    assert preview["counts"]["removed"] == 1
+    # Someone changes the list in between.
+    await db.execute("UPDATE event_registrations SET updated_at = updated_at + 1")
+    res = await client.put(
+        _url(event),
+        json={"entries": ENTRIES[:1], "fingerprint": preview["fingerprint"]},
+        headers=admin.headers,
+    )
+    assert res.status_code == 409
+    assert "preview it again" in res.json()["error"]["message"]
+    assert await db.fetchval("SELECT count(*) FROM event_registrations") == 2
+
+
+async def test_preview_authorization_and_validation(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    alice = await person("alice")
+    event = await insert_event(db)
+    url = f"{_url(event)}/preview"
+    assert (await client.post(url, json={"entries": []})).status_code == 401
+    res = await client.post(url, json={"entries": []}, headers=alice.headers)
+    assert res.status_code == 403
+    res = await client.post(
+        f"{_url('nope')}/preview", json={"entries": []}, headers=admin.headers
+    )
+    assert res.status_code == 404
+    res = await client.post(url, json={"entries": "x"}, headers=admin.headers)
+    assert res.status_code == 400

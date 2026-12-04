@@ -396,6 +396,9 @@
     "POST /v1/admin/drive-jobs/{id}/retry": [
       "admin"
     ],
+    "POST /v1/admin/events/{id}/registrations/preview": [
+      "admin"
+    ],
     "POST /v1/checkins": [
       "dancer",
       "coordinator",
@@ -433,6 +436,11 @@
       "admin"
     ],
     "POST /v1/events/{id}/registrations/append": [
+      "coordinator",
+      "event-manager",
+      "admin"
+    ],
+    "POST /v1/events/{id}/registrations/preview": [
       "coordinator",
       "event-manager",
       "admin"

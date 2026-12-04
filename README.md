@@ -47,7 +47,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/events/{id}/drive-folder`, `GET /v1/events/{id}/drive-folder/divisions`, `GET /v1/events/{id}/drive-folder/fx` | `deejaytools.queue.read` on the event |
 | `GET /v1/events/{id}/people/by-email` | `deejaytools.staff.write` on the event |
 | `GET /v1/events/{id}/song-submissions`, `GET /v1/events/{id}/registrations`, `GET /v1/events/{id}/people` | `deejaytools.entries.read` on the event |
-| `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
+| `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/preview`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
 | `GET /v1/events/{id}/people/{user_id}/partners` | `deejaytools.delegation.act` on the event |
 | `GET /v1/events/{id}/fx` | `deejaytools.fx.read` on the event |
 | `GET /v1/events/{id}/fx/categories` | `deejaytools.fx.read` on the event |
@@ -83,7 +83,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/admin/event-song-submissions` | `deejaytools.entries.read` |
 | `PATCH /v1/admin/event-song-submissions/{id}` | `deejaytools.entries.write` — moves an entry to another division of its event |
 | `GET /v1/admin/events/{id}/registrations` | `deejaytools.registrations.read` |
-| `PUT /v1/admin/events/{id}/registrations`, `PATCH /v1/admin/event-registrations/{id}` | `deejaytools.registrations.write` |
+| `PUT /v1/admin/events/{id}/registrations`, `POST /v1/admin/events/{id}/registrations/preview`, `PATCH /v1/admin/event-registrations/{id}` | `deejaytools.registrations.write` |
 | `GET /v1/admin/drive-jobs`, `GET /v1/admin/drive-jobs/summary` | `deejaytools.drivejobs.read` |
 | `POST /v1/admin/drive-jobs/{id}/retry`, `POST /v1/admin/drive-jobs/backfill-renames` | `deejaytools.drivejobs.write` |
 | `POST /v1/admin/checkins`, `DELETE /v1/admin/checkins/test` | `deejaytools.testdata.write` |
