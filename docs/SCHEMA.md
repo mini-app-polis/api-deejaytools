@@ -927,6 +927,40 @@ Migration 020. A pool song added to an event, with a copy of its tagged pool fil
 
 ---
 
+### `dj_song_entries`
+
+Migration 026 (ADR-0016). One song on one person's planned list for an event and division: what a DJ (or event manager) plans to play, for coordinating with the event's other DJs. Matches across the event are worked out when lists are read, never stored.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `id` | `text` | NO | — | PK (UUID) |
+| `event_id` | `text` | NO | — | |
+| `user_id` | `text` | NO | — | Whose list it is on; only they change it |
+| `division` | `text` | NO | — | As the person names it; lists are compared ignoring case |
+| `level` | `text` | YES | — | Free text as entered; varies by event |
+| `contest_type` | `text` | YES | — | Free text as entered (e.g. Jack & Jill) |
+| `position` | `integer` | NO | — | Order within the person's list for the division, from 0 |
+| `title` | `text` | NO | — | As the person sees and edits it |
+| `artist` | `text` | NO | `''` | |
+| `remix` | `text` | NO | `''` | |
+| `raw_text` | `text` | NO | `''` | The line the song came from; empty for a song added by hand |
+| `source_path` | `text` | YES | — | The song file's path, when the list carried one. Never shown to other DJs |
+| `import_key` | `text` | NO | — | Identity across re-imports: `path:<path>` or `song:<normalized title and artist>` as imported. A hand edit does not change it |
+| `match_key` | `text` | NO | — | Normalized title and artist as they are now, for exact matches |
+| `created_at` | `bigint` | NO | — | Epoch ms |
+| `updated_at` | `bigint` | NO | — | Epoch ms; the reconcile fingerprint reads it |
+
+**Foreign keys:**
+
+| Column | → Table | onDelete |
+|--------|---------|----------|
+| `event_id` | `events.id` | CASCADE |
+| `user_id` | `users.id` | CASCADE |
+
+**Indexes:** `idx_dj_song_entries_event` on `(event_id)`; `idx_dj_song_entries_list` on `(event_id, user_id, lower(division), position)`
+
+---
+
 ## Identity store
 
 The principal store the identity library (`miniapppolis-identity`) reads to authorize every request ([ADR-0008](decisions/ADR-0008-replacement-api-identity-authorization.md)). Created by `002_identity_store.sql`, which also seeds the global roles `deejaytools-dancer` and `deejaytools-admin` with their scopes; `007_event_staff_grants.sql` adds the per-event roles `deejaytools-event-coordinator`, `deejaytools-event-dj` and `deejaytools-event-manager` and the admin's two staff scopes; `009_event_registrations.sql` adds the admin's two registration scopes; `012_admin_entries_write.sql` adds the admin's `deejaytools.entries.write`. The migrations are the list of which scope each role holds. The issuer row and each person's principal and `deejaytools-dancer` grant are per environment, written by `scripts/backfill_principals.py` on every deploy and by `POST /v1/auth/sync`.

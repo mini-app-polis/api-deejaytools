@@ -1,0 +1,1045 @@
+"""``/v1/events/{id}/dj-songs``: DJ song lists (ADR-0016).
+
+Each DJ, and each event manager, keeps a list of the songs they plan to play
+at an event, by division, and sees which of them another person at the same
+event also has: only the other entry's song text and how sure the match is,
+never who has it or for which division. The event's managers (and admins)
+see every list and every match.
+
+- Keeping one's own list takes event-scoped ``deejaytools.dj-songs.write``:
+  the event's DJs and event managers, and admins. A person changes only their
+  own entries.
+- Reading every list takes event-scoped ``deejaytools.dj-songs.read``: the
+  event's managers, and admins.
+
+A list comes in from the person's DJ software: ``POST .../dj-songs/parse``
+reads an export or a paste (``mini_app_polis.music.parse_playlist``) without
+saving anything; the person reviews and fixes the rows; then
+``POST .../dj-songs/import/preview`` plans what importing them as that
+division's whole list would do, and ``PUT .../dj-songs/import`` applies it,
+through the shared reconcile engine (``reconcile.py``): kept entries keep
+their hand edits, a renamed song (the same file, or a likely match) is the
+same entry with its new name, the rest are added or removed.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any
+
+import sentry_sdk
+from fastapi import APIRouter, Depends, Path
+from fastapi.responses import JSONResponse
+from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
+from mini_app_polis.music import PLAYLIST_FORMATS, match_key, parse_playlist
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..auth import Caller, EventRef, require_event_scope
+from ..clock import now_ms
+from ..database import get_db_session
+from ..dj_songs import (
+    SAME_FILE_SCORE,
+    MatchEntry,
+    SongRef,
+    find_matches,
+    import_key,
+    matches_by_entry,
+    rename_score,
+    song_text,
+)
+from ..errors import (
+    Envelope,
+    ErrorCode,
+    ErrorResponse,
+    api_error,
+    conflict,
+    error_body,
+    success,
+    success_list,
+)
+from ..models import DjSongEntry, Event, User
+from ..reconcile import Incoming, Plan, Rename, Stored, is_stale, plan
+from ..services import change_feed
+from ..validation import ZodModel
+from ..zod_types import trimmed, zod_body
+
+logger = get_logger()
+
+router = APIRouter(prefix="/v1/events", tags=["dj-songs"])
+
+THIS_EVENT = EventRef(source="path", name="id")
+
+#: Most songs one import may carry, and one paste or file may hold.
+MAX_ENTRIES = 2000
+MAX_TEXT = 2_000_000
+
+STALE_PLAN_MESSAGE = (
+    "Your list for this division changed since this import was previewed; "
+    "preview it again."
+)
+
+Division = Annotated[str, trimmed(min_length=1, max_length=200)]
+Tag = Annotated[str, trimmed(max_length=100)]
+Title = Annotated[str, trimmed(min_length=1, max_length=300)]
+Artist = Annotated[str, trimmed(max_length=300)]
+Remix = Annotated[str, trimmed(max_length=200)]
+EventId = Annotated[str, Path(description="Event id.")]
+EntryId = Annotated[str, Path(description="DJ song entry id.")]
+
+AUTH: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorResponse, "description": "Missing or invalid token."},
+    403: {"model": ErrorResponse, "description": "Lacks the scope on the event."},
+    404: {"model": ErrorResponse, "description": "No such event."},
+    500: {"model": ErrorResponse, "description": "The query or write failed."},
+}
+BODY: dict[int | str, dict[str, Any]] = {
+    400: {"model": ErrorResponse, "description": "Invalid body."},
+}
+
+
+# ---------------------------------------------------------------------------
+# Wire models
+# ---------------------------------------------------------------------------
+
+
+class ParseBody(ZodModel):
+    """Body of ``POST .../dj-songs/parse``."""
+
+    text: Annotated[str, trimmed(min_length=1, max_length=MAX_TEXT)] = Field(
+        ..., description="The exported file's text, or rows pasted from DJ software."
+    )
+    filename: Annotated[str, trimmed(max_length=300)] | None = Field(
+        None,
+        description="The file's name, when it came from a file: helps tell its format.",
+    )
+    format: Annotated[str, trimmed(max_length=20)] | None = Field(
+        None,
+        description=f"Force a format: one of {', '.join(PLAYLIST_FORMATS)}.",
+    )
+
+
+class ParsedSong(BaseModel):
+    """One song read from a list."""
+
+    line: int = Field(..., description="1-based line it starts on.")
+    raw: str = Field(..., description="The line as the DJ software wrote it.")
+    title: str = Field(..., description="Title.")
+    artist: str = Field(..., description="Artist; empty when none.")
+    remix: str = Field(..., description="Remix or version; empty when none.")
+    path: str = Field(..., description="Song file path; empty when the list has none.")
+
+
+class UnreadableData(BaseModel):
+    """A line that looked like a song but gave no title."""
+
+    line: int = Field(..., description="1-based line.")
+    text: str = Field(..., description="The line.")
+    reason: str = Field(..., description="Why it could not be read.")
+
+
+class ParsedListData(BaseModel):
+    """What a list held: its songs, in order, and the rest."""
+
+    format: str = Field(
+        ..., description=f"The format read: {', '.join(PLAYLIST_FORMATS)}."
+    )
+    entries: list[ParsedSong] = Field(..., description="The songs, in order.")
+    unreadable: list[UnreadableData] = Field(
+        ..., description="Lines it could not read."
+    )
+    skipped: int = Field(..., description="Placeholders left out (silence, dash rows).")
+    notes: list[str] = Field(
+        ..., description="Remarks, such as a guessed column order."
+    )
+
+
+class ParsedListResponse(Envelope[ParsedListData]):
+    """A parsed list."""
+
+    data: ParsedListData = Field(..., description="The list.")
+
+
+class ImportSong(ZodModel):
+    """One song of an import, as the person reviewed it."""
+
+    title: Title = Field(..., description="Title.")
+    artist: Artist = Field("", description="Artist.")
+    remix: Remix = Field("", description="Remix or version.")
+    raw: Annotated[str, trimmed(max_length=4000)] = Field(
+        "", description="The line it came from."
+    )
+    path: Annotated[str, trimmed(max_length=1000)] = Field(
+        "", description="Song file path, when the list carried one."
+    )
+
+
+class ImportBody(ZodModel):
+    """Body of ``PUT .../dj-songs/import`` and of its preview: the whole list
+    for one division, in order."""
+
+    division: Division = Field(..., description="The division the songs are for.")
+    level: Tag | None = Field(None, description="Level, as the event names it.")
+    contest_type: Tag | None = Field(
+        None, description="Contest type, as the event names it (e.g. Jack & Jill)."
+    )
+    entries: list[ImportSong] = Field(
+        ..., max_length=MAX_ENTRIES, description="The whole list, in order."
+    )
+    fingerprint: Annotated[str, trimmed(max_length=128)] | None = Field(
+        None,
+        description="The preview's fingerprint: refuses (409) a list changed since.",
+    )
+    split: list[Annotated[str, trimmed(min_length=1, max_length=64)]] = Field(
+        default_factory=list,
+        max_length=MAX_ENTRIES,
+        description="Entries the preview proposed as renamed to remove and add instead.",
+    )
+
+
+class AddBody(ZodModel):
+    """Body of ``POST .../dj-songs``: one song added by hand."""
+
+    division: Division = Field(..., description="Division.")
+    level: Tag | None = Field(None, description="Level.")
+    contest_type: Tag | None = Field(None, description="Contest type.")
+    title: Title = Field(..., description="Title.")
+    artist: Artist = Field("", description="Artist.")
+    remix: Remix = Field("", description="Remix or version.")
+
+
+class PatchBody(ZodModel):
+    """Body of ``PATCH .../dj-songs/{entry_id}``: fields not sent stay."""
+
+    division: Division | None = Field(None, description="Division.")
+    level: Tag | None = Field(None, description="Level; empty clears it.")
+    contest_type: Tag | None = Field(None, description="Contest type; empty clears it.")
+    title: Title | None = Field(None, description="Title.")
+    artist: Artist | None = Field(None, description="Artist.")
+    remix: Remix | None = Field(None, description="Remix or version.")
+
+
+class OtherMatch(BaseModel):
+    """Another person's entry that may be the same song: only its text."""
+
+    level: str = Field(..., description="exact, likely or possible.")
+    text: str = Field(..., description="The other entry's song text, as entered.")
+
+
+class MySongData(BaseModel):
+    """One of the caller's entries, with what may match it."""
+
+    id: str = Field(..., description="Entry id.")
+    event_id: str = Field(..., description="Event id.")
+    division: str = Field(..., description="Division.")
+    level: str | None = Field(None, description="Level.")
+    contest_type: str | None = Field(None, description="Contest type.")
+    position: int = Field(..., description="Order within the division's list, from 0.")
+    title: str = Field(..., description="Title.")
+    artist: str = Field(..., description="Artist.")
+    remix: str = Field(..., description="Remix or version.")
+    matches: list[OtherMatch] = Field(
+        ...,
+        description="Other people's entries at the event that may be the same song.",
+    )
+    created_at: int = Field(..., description="Added, epoch ms.")
+    updated_at: int = Field(..., description="Last changed, epoch ms.")
+
+
+class MySongResponse(Envelope[MySongData]):
+    """One entry."""
+
+    data: MySongData = Field(..., description="The entry.")
+
+
+class MySongListResponse(Envelope[list[MySongData]]):
+    """The caller's entries, by division then position."""
+
+    data: list[MySongData] = Field(..., description="The entries.")
+
+
+class DjRef(BaseModel):
+    """Whose list an entry is on."""
+
+    id: str = Field(..., description="User id.")
+    name: str = Field(..., description="Display name, else first and last name.")
+
+
+class EventSongData(BaseModel):
+    """One entry on any list at the event, for its managers."""
+
+    id: str = Field(..., description="Entry id.")
+    dj: DjRef = Field(..., description="Whose list it is on.")
+    division: str = Field(..., description="Division.")
+    level: str | None = Field(None, description="Level.")
+    contest_type: str | None = Field(None, description="Contest type.")
+    position: int = Field(..., description="Order within that list's division.")
+    title: str = Field(..., description="Title.")
+    artist: str = Field(..., description="Artist.")
+    remix: str = Field(..., description="Remix or version.")
+    updated_at: int = Field(..., description="Last changed, epoch ms.")
+
+
+class EventMatchData(BaseModel):
+    """Two entries by different people that may be the same song."""
+
+    level: str = Field(..., description="exact, likely or possible.")
+    a: str = Field(..., description="One entry's id.")
+    b: str = Field(..., description="The other's id.")
+
+
+class EventSongsData(BaseModel):
+    """Every list at the event, and the matches across them."""
+
+    entries: list[EventSongData] = Field(
+        ..., description="Every entry, by DJ, division, position."
+    )
+    matches: list[EventMatchData] = Field(..., description="Matches, strongest first.")
+
+
+class EventSongsResponse(Envelope[EventSongsData]):
+    """Every list at the event."""
+
+    data: EventSongsData = Field(..., description="The lists.")
+
+
+class PlanSong(BaseModel):
+    """A song in an import plan."""
+
+    title: str = Field(..., description="Title.")
+    artist: str = Field(..., description="Artist.")
+    remix: str = Field(..., description="Remix.")
+
+
+class PlanRename(BaseModel):
+    """An entry the import renames: it keeps its id."""
+
+    id: str = Field(..., description="Entry id.")
+    position: int = Field(..., description="Its position in the import.")
+    from_: PlanSong = Field(..., alias="from", description="As on the list now.")
+    to: PlanSong = Field(..., description="As imported.")
+    ambiguous: bool = Field(..., description="Another song was as close a match.")
+
+
+class PlanAdd(PlanSong):
+    """A song the import adds."""
+
+    position: int = Field(..., description="Its position in the import.")
+
+
+class PlanRemove(PlanSong):
+    """An entry the import removes."""
+
+    id: str = Field(..., description="Entry id.")
+
+
+class PlanCounts(BaseModel):
+    """How many of each kind."""
+
+    kept: int = Field(..., description="Unchanged.")
+    renamed: int = Field(..., description="Renamed.")
+    added: int = Field(..., description="New.")
+    removed: int = Field(..., description="Removed.")
+
+
+class ImportPlanData(BaseModel):
+    """What importing a division's list would do."""
+
+    fingerprint: str = Field(..., description="Send back with the import.")
+    counts: PlanCounts = Field(..., description="How many of each kind.")
+    renamed: list[PlanRename] = Field(..., description="Renamed entries.")
+    added: list[PlanAdd] = Field(..., description="New entries.")
+    removed: list[PlanRemove] = Field(..., description="Removed entries.")
+
+
+class ImportPlanResponse(Envelope[ImportPlanData]):
+    """An import plan."""
+
+    data: ImportPlanData = Field(..., description="The plan.")
+
+
+class DeletedData(BaseModel):
+    """A delete's answer."""
+
+    deleted: bool = Field(..., description="Always true.")
+
+
+class DeletedResponse(Envelope[DeletedData]):
+    """A delete's answer."""
+
+    data: DeletedData = Field(..., description="Deleted.")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _internal(what: str, exc: Exception) -> JSONResponse:
+    sentry_sdk.capture_exception(exc)
+    logger.error(with_log_prefix(LOG_FAILURE, f"{what}: {exc!r}"))
+    return JSONResponse(
+        status_code=500, content=error_body(ErrorCode.INTERNAL, "Internal server error")
+    )
+
+
+async def _require_event(session: AsyncSession, event_id: str) -> None:
+    found = (
+        await session.execute(select(Event.id).where(Event.id == event_id).limit(1))
+    ).scalar_one_or_none()
+    if found is None:
+        raise api_error(404, ErrorCode.NOT_FOUND, "Event not found")
+
+
+def _blank_to_none(value: str | None) -> str | None:
+    return value if value else None
+
+
+def _division_key(division: str) -> Any:
+    return func.lower(DjSongEntry.division) == division.casefold()
+
+
+async def _event_entries(session: AsyncSession, event_id: str) -> list[DjSongEntry]:
+    return list(
+        (
+            await session.execute(
+                select(DjSongEntry)
+                .where(DjSongEntry.event_id == event_id)
+                .order_by(
+                    DjSongEntry.user_id,
+                    func.lower(DjSongEntry.division),
+                    DjSongEntry.position,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _match_entry(row: DjSongEntry) -> MatchEntry:
+    return MatchEntry(
+        id=row.id,
+        user_id=row.user_id,
+        title=row.title,
+        artist=row.artist,
+        level=row.level,
+        contest_type=row.contest_type,
+    )
+
+
+def _my_song(row: DjSongEntry, matches: list[dict[str, str]]) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "event_id": row.event_id,
+        "division": row.division,
+        "level": row.level,
+        "contest_type": row.contest_type,
+        "position": row.position,
+        "title": row.title,
+        "artist": row.artist,
+        "remix": row.remix,
+        "matches": matches,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
+async def _my_songs(
+    session: AsyncSession, event_id: str, user_id: str
+) -> list[dict[str, Any]]:
+    """The caller's entries with their matches: only the other entries' text."""
+    rows = await _event_entries(session, event_id)
+    by_id = {row.id: row for row in rows}
+    found = matches_by_entry(find_matches([_match_entry(row) for row in rows]))
+    mine = [row for row in rows if row.user_id == user_id]
+    mine.sort(key=lambda row: (row.division.casefold(), row.position))
+    out = []
+    for row in mine:
+        matches = [
+            {
+                "level": level.value,
+                "text": song_text(other.title, other.artist, other.remix),
+            }
+            for other_id, level in found.get(row.id, [])
+            if (other := by_id[other_id]).user_id != user_id
+        ]
+        out.append(_my_song(row, matches))
+    return out
+
+
+async def _own_entry(
+    session: AsyncSession, event_id: str, entry_id: str, caller: Caller
+) -> DjSongEntry:
+    row = await session.get(DjSongEntry, entry_id)
+    if row is None or row.event_id != event_id:
+        raise api_error(404, ErrorCode.NOT_FOUND, "Song not found")
+    if row.user_id != caller.user_id:
+        raise api_error(403, ErrorCode.FORBIDDEN, "Only its owner can change this song")
+    return row
+
+
+def _stored(rows: list[DjSongEntry]) -> list[Stored[DjSongEntry]]:
+    return [
+        Stored(id=row.id, key=row.import_key, version=str(row.updated_at), item=row)
+        for row in rows
+    ]
+
+
+def _incoming(body: ImportBody) -> list[Incoming[ImportSong]]:
+    return [
+        Incoming(key=import_key(song.title, song.artist, song.path), item=song)
+        for song in body.entries
+    ]
+
+
+def _rename(row: DjSongEntry, song: ImportSong) -> float | None:
+    return rename_score(
+        SongRef(row.title, row.artist, row.source_path),
+        SongRef(song.title, song.artist, song.path or None),
+    )
+
+
+async def _division_list(
+    session: AsyncSession, event_id: str, user_id: str, division: str
+) -> list[DjSongEntry]:
+    return list(
+        (
+            await session.execute(
+                select(DjSongEntry)
+                .where(
+                    DjSongEntry.event_id == event_id,
+                    DjSongEntry.user_id == user_id,
+                    _division_key(division),
+                )
+                .order_by(DjSongEntry.position)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _plan_song(title: str, artist: str, remix: str) -> dict[str, str]:
+    return {"title": title, "artist": artist, "remix": remix}
+
+
+def _changed_at_source(row: DjSongEntry, song: ImportSong) -> bool:
+    """Whether a kept entry's song changed in the DJ software since it was
+    imported (same file, new title): its line differs and so do its values.
+    An unchanged line keeps the entry's hand edits."""
+    return song.raw != row.raw_text and (
+        song.title,
+        song.artist,
+        song.remix,
+    ) != (row.title, row.artist, row.remix)
+
+
+def _classify(
+    result: Plan, rows: dict[str, DjSongEntry], incoming: list[Incoming[ImportSong]]
+) -> tuple[list[tuple[str, int]], list[Rename]]:
+    """The plan's kept entries split into those left as they are and those
+    whose song was renamed at the source (kept by file path), which take the
+    imported values like a rename."""
+    kept: list[tuple[str, int]] = []
+    renamed = list(result.renamed)
+    for stored_id, index in result.kept:
+        if _changed_at_source(rows[stored_id], incoming[index].item):
+            renamed.append(Rename(stored_id, index, SAME_FILE_SCORE))
+        else:
+            kept.append((stored_id, index))
+    renamed.sort(key=lambda rename: rename.index)
+    return kept, renamed
+
+
+# ---------------------------------------------------------------------------
+# Routes: one's own list
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{id}/dj-songs/parse",
+    response_model=ParsedListResponse,
+    summary="Read a song list exported or pasted from DJ software",
+    description=(
+        "Reads a VirtualDJ .m3u or .csv export, another .m3u, a CSV with title "
+        "and artist columns, rows pasted from DJ software or plain "
+        "'Artist - Title' lines into songs, and lists the lines it could not "
+        "read. Saves nothing. Requires deejaytools.dj-songs.write on the event."
+    ),
+    responses={**AUTH, **BODY},
+)
+async def parse_dj_songs(
+    id: EventId,
+    _caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    body: ParseBody = Depends(zod_body(ParseBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Parse a list without saving it."""
+    await _require_event(session, id)
+    if body.format is not None and body.format not in PLAYLIST_FORMATS:
+        raise api_error(
+            400,
+            ErrorCode.VALIDATION_ERROR,
+            f"format must be one of {', '.join(PLAYLIST_FORMATS)}",
+        )
+    parsed = parse_playlist(
+        body.text,
+        format=body.format,  # type: ignore[arg-type]
+        filename=body.filename,
+    )
+    return success(
+        {
+            "format": parsed.format,
+            "entries": [
+                {
+                    "line": e.line,
+                    "raw": e.raw,
+                    "title": e.title,
+                    "artist": e.artist,
+                    "remix": e.remix,
+                    "path": e.path,
+                }
+                for e in parsed.entries
+            ],
+            "unreadable": [
+                {"line": u.line, "text": u.text, "reason": u.reason}
+                for u in parsed.unreadable
+            ],
+            "skipped": parsed.skipped,
+            "notes": list(parsed.notes),
+        }
+    )
+
+
+@router.get(
+    "/{id}/dj-songs/mine",
+    response_model=MySongListResponse,
+    summary="The caller's song list at an event, with what may match",
+    description=(
+        "The caller's entries at the event, by division then position, each "
+        "with the other people's entries at the event that may be the same "
+        "song: only that entry's song text and the match level (exact, likely "
+        "or possible), never whose it is or its division. Requires "
+        "deejaytools.dj-songs.write on the event."
+    ),
+    responses=AUTH,
+)
+async def my_dj_songs(
+    id: EventId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """List the caller's songs at the event."""
+    await _require_event(session, id)
+    try:
+        return success_list(await _my_songs(session, id, caller.user_id))
+    except SQLAlchemyError as exc:
+        return _internal(f"dj_songs_mine_failed event={id}", exc)
+
+
+@router.post(
+    "/{id}/dj-songs/import/preview",
+    response_model=ImportPlanResponse,
+    response_model_by_alias=True,
+    summary="Preview importing the caller's list for one division",
+    description=(
+        "What PUT .../dj-songs/import would do with the same body, changing "
+        "nothing: the caller's entries for the division kept, renamed (the "
+        "same file, or a likely match on title and artist), added and "
+        "removed, and the fingerprint to send with the import. Requires "
+        "deejaytools.dj-songs.write on the event."
+    ),
+    responses={**AUTH, **BODY},
+)
+async def preview_dj_songs_import(
+    id: EventId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    body: ImportBody = Depends(zod_body(ImportBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Preview an import."""
+    await _require_event(session, id)
+    try:
+        rows = await _division_list(session, id, caller.user_id, body.division)
+        incoming = _incoming(body)
+        result = plan(_stored(rows), incoming, _rename, split=body.split)
+        by_id = {row.id: row for row in rows}
+        kept, renamed = _classify(result, by_id, incoming)
+        ambiguous = set(result.ambiguous)
+        return success(
+            {
+                "fingerprint": result.fingerprint,
+                "counts": {
+                    **result.counts(),
+                    "kept": len(kept),
+                    "renamed": len(renamed),
+                },
+                "renamed": [
+                    {
+                        "id": r.stored_id,
+                        "position": r.index,
+                        "from": _plan_song(
+                            by_id[r.stored_id].title,
+                            by_id[r.stored_id].artist,
+                            by_id[r.stored_id].remix,
+                        ),
+                        "to": _plan_song(
+                            incoming[r.index].item.title,
+                            incoming[r.index].item.artist,
+                            incoming[r.index].item.remix,
+                        ),
+                        "ambiguous": r.stored_id in ambiguous,
+                    }
+                    for r in renamed
+                ],
+                "added": [
+                    {
+                        "position": index,
+                        **_plan_song(
+                            incoming[index].item.title,
+                            incoming[index].item.artist,
+                            incoming[index].item.remix,
+                        ),
+                    }
+                    for index in result.added
+                ],
+                "removed": [
+                    {
+                        "id": stored_id,
+                        **_plan_song(
+                            by_id[stored_id].title,
+                            by_id[stored_id].artist,
+                            by_id[stored_id].remix,
+                        ),
+                    }
+                    for stored_id in result.removed
+                ],
+            }
+        )
+    except SQLAlchemyError as exc:
+        return _internal(f"dj_songs_preview_failed event={id}", exc)
+
+
+@router.put(
+    "/{id}/dj-songs/import",
+    response_model=MySongListResponse,
+    summary="Import the caller's list for one division",
+    description=(
+        "Replaces the caller's list for the division with entries, in order, "
+        "as the preview plans it: kept entries keep their hand edits, renamed "
+        "ones take the imported name, the rest are added or removed. Only the "
+        "caller's own entries for that division are touched. With the "
+        "preview's fingerprint, a list changed since is refused (409); split "
+        "turns proposed renames into a remove and an add. Answers the "
+        "caller's whole list at the event, as GET .../dj-songs/mine. Requires "
+        "deejaytools.dj-songs.write on the event."
+    ),
+    responses={
+        **AUTH,
+        **BODY,
+        409: {"model": ErrorResponse, "description": "List changed since the preview."},
+    },
+)
+async def import_dj_songs(
+    id: EventId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    body: ImportBody = Depends(zod_body(ImportBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Import one division's list."""
+    await _require_event(session, id)
+    now = now_ms()
+    try:
+        rows = await _division_list(session, id, caller.user_id, body.division)
+        stored = _stored(rows)
+        if body.fingerprint and is_stale(body.fingerprint, stored):
+            raise conflict(STALE_PLAN_MESSAGE)
+        incoming = _incoming(body)
+        result = plan(stored, incoming, _rename, split=body.split)
+        by_id = {row.id: row for row in rows}
+        kept, renamed = _classify(result, by_id, incoming)
+        level = _blank_to_none(body.level)
+        contest_type = _blank_to_none(body.contest_type)
+
+        for stored_id, index in kept:
+            row = by_id[stored_id]
+            row.position = index
+            row.division = body.division
+            row.level = level
+            row.contest_type = contest_type
+            row.updated_at = now
+        for rename in renamed:
+            song = incoming[rename.index].item
+            row = by_id[rename.stored_id]
+            row.position = rename.index
+            row.division = body.division
+            row.level = level
+            row.contest_type = contest_type
+            row.title = song.title
+            row.artist = song.artist
+            row.remix = song.remix
+            row.raw_text = song.raw
+            row.source_path = song.path or None
+            row.import_key = incoming[rename.index].key
+            row.match_key = match_key(song.title, song.artist)
+            row.updated_at = now
+        for index in result.added:
+            song = incoming[index].item
+            session.add(
+                DjSongEntry(
+                    id=str(uuid.uuid4()),
+                    event_id=id,
+                    user_id=caller.user_id,
+                    division=body.division,
+                    level=level,
+                    contest_type=contest_type,
+                    position=index,
+                    title=song.title,
+                    artist=song.artist,
+                    remix=song.remix,
+                    raw_text=song.raw,
+                    source_path=song.path or None,
+                    import_key=incoming[index].key,
+                    match_key=match_key(song.title, song.artist),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        if result.removed:
+            await session.execute(
+                delete(DjSongEntry).where(DjSongEntry.id.in_(result.removed))
+            )
+        change_feed.record(
+            session,
+            "dj_song_entries",
+            change_feed.SUMMARY,
+            {
+                "event_id": id,
+                "kind": "import",
+                "division": body.division,
+                **result.counts(),
+                "kept": len(kept),
+                "renamed": len(renamed),
+            },
+            covers=["dj_song_entries"],
+        )
+        await session.commit()
+        return success_list(await _my_songs(session, id, caller.user_id))
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        return _internal(
+            f"dj_songs_import_failed event={id} user={caller.user_id}", exc
+        )
+
+
+@router.post(
+    "/{id}/dj-songs",
+    status_code=201,
+    response_model=MySongResponse,
+    summary="Add one song to the caller's list by hand",
+    description=(
+        "Adds a song at the end of the caller's list for the division. "
+        "Requires deejaytools.dj-songs.write on the event."
+    ),
+    responses={**AUTH, **BODY},
+)
+async def add_dj_song(
+    id: EventId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    body: AddBody = Depends(zod_body(AddBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Add a song by hand."""
+    await _require_event(session, id)
+    now = now_ms()
+    try:
+        last = (
+            await session.execute(
+                select(func.max(DjSongEntry.position)).where(
+                    DjSongEntry.event_id == id,
+                    DjSongEntry.user_id == caller.user_id,
+                    _division_key(body.division),
+                )
+            )
+        ).scalar_one_or_none()
+        row = DjSongEntry(
+            id=str(uuid.uuid4()),
+            event_id=id,
+            user_id=caller.user_id,
+            division=body.division,
+            level=_blank_to_none(body.level),
+            contest_type=_blank_to_none(body.contest_type),
+            position=(last + 1) if last is not None else 0,
+            title=body.title,
+            artist=body.artist,
+            remix=body.remix,
+            raw_text="",
+            source_path=None,
+            import_key=import_key(body.title, body.artist, None),
+            match_key=match_key(body.title, body.artist),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        await session.commit()
+        mine = await _my_songs(session, id, caller.user_id)
+        return success(next(song for song in mine if song["id"] == row.id))
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        return _internal(f"dj_song_add_failed event={id}", exc)
+
+
+@router.patch(
+    "/{id}/dj-songs/{entry_id}",
+    response_model=MySongResponse,
+    summary="Edit one of the caller's songs",
+    description=(
+        "Changes the fields sent; the rest stay. An empty level or contest "
+        "type clears it. Only the song's owner may change it (403 for "
+        "anyone else's). Its identity across re-imports is unchanged, so a "
+        "hand edit survives importing the list again. Requires "
+        "deejaytools.dj-songs.write on the event."
+    ),
+    responses={**AUTH, **BODY},
+)
+async def patch_dj_song(
+    id: EventId,
+    entry_id: EntryId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    body: PatchBody = Depends(zod_body(PatchBody)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Edit one of the caller's songs."""
+    await _require_event(session, id)
+    row = await _own_entry(session, id, entry_id, caller)
+    sent = body.model_fields_set
+    try:
+        if "division" in sent and body.division is not None:
+            row.division = body.division
+        if "level" in sent:
+            row.level = _blank_to_none(body.level)
+        if "contest_type" in sent:
+            row.contest_type = _blank_to_none(body.contest_type)
+        if "title" in sent and body.title is not None:
+            row.title = body.title
+        if "artist" in sent and body.artist is not None:
+            row.artist = body.artist
+        if "remix" in sent and body.remix is not None:
+            row.remix = body.remix
+        row.match_key = match_key(row.title, row.artist)
+        row.updated_at = now_ms()
+        await session.commit()
+        mine = await _my_songs(session, id, caller.user_id)
+        return success(next(song for song in mine if song["id"] == row.id))
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        return _internal(f"dj_song_patch_failed entry={entry_id}", exc)
+
+
+@router.delete(
+    "/{id}/dj-songs/{entry_id}",
+    response_model=DeletedResponse,
+    summary="Remove one of the caller's songs",
+    description=(
+        "Only the song's owner may remove it (403 for anyone else's). "
+        "Requires deejaytools.dj-songs.write on the event."
+    ),
+    responses=AUTH,
+)
+async def delete_dj_song(
+    id: EventId,
+    entry_id: EntryId,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Remove one of the caller's songs."""
+    await _require_event(session, id)
+    row = await _own_entry(session, id, entry_id, caller)
+    try:
+        await session.delete(row)
+        await session.commit()
+        return success({"deleted": True})
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        return _internal(f"dj_song_delete_failed entry={entry_id}", exc)
+
+
+# ---------------------------------------------------------------------------
+# Routes: every list, for the event's managers
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{id}/dj-songs",
+    response_model=EventSongsResponse,
+    summary="Every DJ's song list at an event, and the matches across them",
+    description=(
+        "Every entry at the event, with whose list it is on, by person, "
+        "division and position, and every pair of entries by different "
+        "people that may be the same song (exact, likely or possible), "
+        "strongest first. Matching is across the whole event. Requires "
+        "deejaytools.dj-songs.read on the event: its event managers and "
+        "admins."
+    ),
+    responses=AUTH,
+)
+async def event_dj_songs(
+    id: EventId,
+    _caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.read", THIS_EVENT)
+    ),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Every list at the event."""
+    await _require_event(session, id)
+    try:
+        rows = await _event_entries(session, id)
+        user_ids = sorted({row.user_id for row in rows})
+        names: dict[str, str] = {}
+        if user_ids:
+            for user in (
+                (await session.execute(select(User).where(User.id.in_(user_ids))))
+                .scalars()
+                .all()
+            ):
+                full = " ".join(p for p in (user.first_name, user.last_name) if p)
+                names[user.id] = (user.display_name or "").strip() or full or "Unnamed"
+        entries = [
+            {
+                "id": row.id,
+                "dj": {"id": row.user_id, "name": names.get(row.user_id, "Unnamed")},
+                "division": row.division,
+                "level": row.level,
+                "contest_type": row.contest_type,
+                "position": row.position,
+                "title": row.title,
+                "artist": row.artist,
+                "remix": row.remix,
+                "updated_at": row.updated_at,
+            }
+            for row in rows
+        ]
+        matches = [
+            {"level": m.level.value, "a": m.a, "b": m.b}
+            for m in find_matches([_match_entry(row) for row in rows])
+        ]
+        return success({"entries": entries, "matches": matches})
+    except SQLAlchemyError as exc:
+        return _internal(f"dj_songs_event_failed event={id}", exc)

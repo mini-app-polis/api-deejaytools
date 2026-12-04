@@ -92,6 +92,7 @@ _TABLE_WORDS = {
     "fx_categories": "FX categories",
     "fx_songs": "FX pool songs",
     "event_fx_songs": "event FX songs",
+    "dj_song_entries": "DJ songs",
 }
 
 
@@ -440,6 +441,19 @@ async def _staff(e: Entry, look: Lookups) -> str | None:
     return None
 
 
+async def _dj_songs(e: Entry, look: Lookups) -> str | None:
+    f = e.facts
+    if e.op != SUMMARY or f.get("kind") != "import":
+        return None
+    event = await look.event(f.get("event_id"))
+    division = _md(f.get("division") or "a division")
+    return (
+        f"🎧 imported their {division} songs for {event}: "
+        f"{f.get('added', 0)} added, {f.get('renamed', 0)} renamed, "
+        f"{f.get('removed', 0)} removed, {f.get('kept', 0)} unchanged"
+    )
+
+
 _LINES: dict[str, Line] = {
     "songs": _song,
     "event_song_submissions": _submission,
@@ -451,6 +465,7 @@ _LINES: dict[str, Line] = {
     "sessions": _floor_session,
     "event_registrations": _registration,
     "event_staff_grants": _staff,
+    "dj_song_entries": _dj_songs,
 }
 
 _FALLBACK_WORDS = {

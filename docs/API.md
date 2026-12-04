@@ -1999,6 +1999,84 @@ An event's FX song on the wire:
 
 ---
 
+## `routers/dj_songs.py` — DJ song lists
+
+ADR-0016. Each DJ and event manager at an event keeps a list of the songs they plan to play, by division, and sees which of them another person at the event also has. Matching is across the whole event (`mini_app_polis.music.match_level`: `exact`, `likely` or `possible`) and is worked out when a list is read.
+
+**Auth:** `deejaytools.dj-songs.write` on the event (its DJs and event managers, admins through their role) for one's own list; `deejaytools.dj-songs.read` on the event (its event managers, admins) for `GET /v1/events/:id/dj-songs`. Every route answers 404 `Event not found` for an unknown event, after authorization.
+
+### POST /v1/events/:id/dj-songs/parse
+
+```typescript
+const parseBody = z.object({
+  text: z.string().trim().min(1).max(2000000),
+  filename: z.string().trim().max(300).nullable().optional(),
+  format: z.string().trim().max(20).nullable().optional(), // vdj_m3u | m3u | csv | tsv | text
+});
+```
+
+Reads a song list exported or copied from DJ software (`mini_app_polis.music.parse_playlist`): a VirtualDJ `.m3u` or `.csv` export, another `.m3u`, a CSV with title and artist columns, rows pasted from DJ software, or plain `Artist - Title` / `Title by Artist` lines. The format is detected from the text and `filename` unless `format` names one. Saves nothing.
+
+**Response:** `{ format, entries: [{ line, raw, title, artist, remix, path }], unreadable: [{ line, text, reason }], skipped, notes }`. `skipped` counts placeholders (silence, dash-only rows); `notes` says when a column order was guessed.
+
+**Errors:** 400 `VALIDATION_ERROR` for an invalid body or an unknown `format`.
+
+### GET /v1/events/:id/dj-songs/mine
+
+The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, position, title, artist, remix, matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path.
+
+### POST /v1/events/:id/dj-songs/import/preview, PUT /v1/events/:id/dj-songs/import
+
+```typescript
+const importBody = z.object({
+  division: z.string().trim().min(1).max(200),
+  level: z.string().trim().max(100).nullable().optional(),
+  contest_type: z.string().trim().max(100).nullable().optional(),
+  entries: z.array(z.object({
+    title: z.string().trim().min(1).max(300),
+    artist: z.string().trim().max(300).optional(),
+    remix: z.string().trim().max(200).optional(),
+    raw: z.string().trim().max(4000).optional(),
+    path: z.string().trim().max(1000).optional(),
+  })).max(2000),
+  fingerprint: z.string().trim().max(128).nullable().optional(),
+  split: z.array(z.string().trim().min(1).max(64)).max(2000).optional(),
+});
+```
+
+`entries` is the caller's **whole** list for `division` (compared ignoring case), in order. The import reconciles it with the caller's entries for that division only (the shared reconcile engine), as the preview shows:
+
+- **Kept:** an entry whose identity matches (its file path when the list carries one, else its normalized title and artist as imported) keeps its id and its hand edits, as long as its line is unchanged.
+- **Renamed:** the same file whose line changed (retitled in the DJ software), or, among what is left, a likely match on title and artist: it keeps its id and takes the imported values.
+- **Added** and **removed:** the rest. Every entry takes the import's `level` and `contest_type` (empty is null).
+
+The preview answers `{ fingerprint, counts: { kept, renamed, added, removed }, renamed: [{ id, position, from: { title, artist, remix }, to, ambiguous }], added: [{ position, title, artist, remix }], removed: [{ id, title, artist, remix }] }` and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when the list changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
+
+### POST /v1/events/:id/dj-songs
+
+```typescript
+const addBody = z.object({
+  division: z.string().trim().min(1).max(200),
+  level: z.string().trim().max(100).nullable().optional(),
+  contest_type: z.string().trim().max(100).nullable().optional(),
+  title: z.string().trim().min(1).max(300),
+  artist: z.string().trim().max(300).optional(),
+  remix: z.string().trim().max(200).optional(),
+});
+```
+
+Adds one song by hand at the end of the caller's list for the division. **Response:** `201`, the entry as `GET .../mine` lists it.
+
+### PATCH /v1/events/:id/dj-songs/:entry_id, DELETE /v1/events/:id/dj-songs/:entry_id
+
+Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type` clears it) or removes one of the caller's own songs. Anyone else's song is 403 `Only its owner can change this song`, event managers' and admins' included; an unknown entry is 404 `Song not found`. A hand edit keeps the entry's identity across re-imports. PATCH answers the entry as `GET .../mine` lists it; DELETE answers `{ deleted: true }`.
+
+### GET /v1/events/:id/dj-songs
+
+For the event's managers: `{ entries: [{ id, dj: { id, name }, division, level, contest_type, position, title, artist, remix, updated_at }], matches: [{ level, a, b }] }`. `entries` are every list at the event, by person, division and position; `matches` every pair of entries by different people that may be the same song, strongest first. `name` is the person's display name, else their first and last name.
+
+---
+
 ## `routers/event_song_submissions.py` — `/v1/event-song-submissions`
 
 Schema:

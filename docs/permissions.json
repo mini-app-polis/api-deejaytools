@@ -24,6 +24,11 @@
       "event-manager",
       "admin"
     ],
+    "DELETE /v1/events/{id}/dj-songs/{entry_id}": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "DELETE /v1/events/{id}/fx/categories/{category_id}": [
       "event-manager",
       "admin"
@@ -129,6 +134,15 @@
       "dj",
       "event-manager",
       "other-event-staff",
+      "admin"
+    ],
+    "GET /v1/events/{id}/dj-songs": [
+      "event-manager",
+      "admin"
+    ],
+    "GET /v1/events/{id}/dj-songs/mine": [
+      "dj",
+      "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/drive-folder": [
@@ -330,6 +344,11 @@
       "event-manager",
       "admin"
     ],
+    "PATCH /v1/events/{id}/dj-songs/{entry_id}": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "PATCH /v1/events/{id}/fx/categories/{category_id}": [
       "event-manager",
       "admin"
@@ -416,6 +435,21 @@
       "admin"
     ],
     "POST /v1/events": [
+      "admin"
+    ],
+    "POST /v1/events/{id}/dj-songs": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
+    "POST /v1/events/{id}/dj-songs/import/preview": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
+    "POST /v1/events/{id}/dj-songs/parse": [
+      "dj",
+      "event-manager",
       "admin"
     ],
     "POST /v1/events/{id}/fx": [
@@ -547,6 +581,11 @@
       "admin"
     ],
     "PUT /v1/admin/events/{id}/registrations": [
+      "admin"
+    ],
+    "PUT /v1/events/{id}/dj-songs/import": [
+      "dj",
+      "event-manager",
       "admin"
     ],
     "PUT /v1/events/{id}/registrations": [
