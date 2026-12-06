@@ -14,7 +14,7 @@ dependencies = [
   # multipart/form-data parsing for POST /v1/songs/upload/chunk.
   "python-multipart>=0.0.18,<1.0",
   "boto3>=1.34,<2",
-  "sentry-sdk[fastapi]>=2.0,<3.0",
+  "sentry-sdk[fastapi]>=2.0,<4.0",
   # testing: the shared route ledger (tests/integration/conftest.py).
   "miniapppolis-common-utils[testing,google]>=9.16.0,<10",
   "miniapppolis-identity[store]>=2.1.6,<3",
