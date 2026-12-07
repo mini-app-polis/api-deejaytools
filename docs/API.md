@@ -2023,16 +2023,20 @@ Reads a song list exported or copied from DJ software (`mini_app_polis.music.par
 
 ### GET /v1/events/:id/dj-songs/mine
 
-The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, position, title, artist, remix, matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path.
+The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, heat, position, title, artist, remix, matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path.
 
 ### POST /v1/events/:id/dj-songs/import/preview, PUT /v1/events/:id/dj-songs/import
 
 ```typescript
 const importBody = z.object({
-  division: z.string().trim().min(1).max(200),
+  division: z.string().trim().min(1).max(200).optional(), // of every song that names none
   level: z.string().trim().max(100).nullable().optional(),
   contest_type: z.string().trim().max(100).nullable().optional(),
   entries: z.array(z.object({
+    division: z.string().trim().min(1).max(200).optional(),
+    level: z.string().trim().max(100).optional(), // read with division
+    contest_type: z.string().trim().max(100).optional(),
+    heat: z.number().int().min(1).max(999).nullable().optional(),
     title: z.string().trim().min(1).max(300),
     artist: z.string().trim().max(300).optional(),
     remix: z.string().trim().max(200).optional(),
@@ -2044,13 +2048,13 @@ const importBody = z.object({
 });
 ```
 
-`entries` is the caller's **whole** list for `division` (compared ignoring case), in order. The import reconciles it with the caller's entries for that division only (the shared reconcile engine), as the preview shows:
+Each song says the division and heat it is for, so one import may cover several; a song that names no division takes the import's, and one or the other is required (400). `entries` is the caller's **whole** list, in order, for each division it names (compared ignoring case); the import's own `division` with no songs empties that list, and divisions not named are left alone. Each division's songs are reconciled with the caller's entries for it (the shared reconcile engine), as the preview shows:
 
-- **Kept:** an entry whose identity matches (its file path when the list carries one, else its normalized title and artist as imported) keeps its id and its hand edits, as long as its line is unchanged.
+- **Kept:** an entry whose identity matches (its file path when the list carries one, else its normalized title and artist as imported) keeps its id and its hand edits, as long as its line is unchanged. It takes the song's `heat`: one given another heat is counted as **moved** rather than kept, `null` clears it, and a song sent without `heat` leaves it as it is.
 - **Renamed:** the same file whose line changed (retitled in the DJ software), or, among what is left, a likely match on title and artist: it keeps its id and takes the imported values.
-- **Added** and **removed:** the rest. Every entry takes the import's `level` and `contest_type` (empty is null).
+- **Added** and **removed:** the rest. Every entry takes the `level` and `contest_type` its division was first named with (empty is null).
 
-The preview answers `{ fingerprint, counts: { kept, renamed, added, removed }, renamed: [{ id, position, from: { title, artist, remix }, to, ambiguous }], added: [{ position, title, artist, remix }], removed: [{ id, title, artist, remix }] }` and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when the list changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
+The preview answers `{ fingerprint, counts: { kept, moved, renamed, added, removed }, moved: [{ id, from_heat, ...song }], renamed: [{ id, position, from: song, to: song, ambiguous }], added: [{ position, ...song }], removed: [{ id, ...song }] }`, where `song` is `{ title, artist, remix, division, heat }` and `position` the song's place in `entries`, and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when any list it covers changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
 
 ### POST /v1/events/:id/dj-songs
 
@@ -2059,6 +2063,7 @@ const addBody = z.object({
   division: z.string().trim().min(1).max(200),
   level: z.string().trim().max(100).nullable().optional(),
   contest_type: z.string().trim().max(100).nullable().optional(),
+  heat: z.number().int().min(1).max(999).nullable().optional(),
   title: z.string().trim().min(1).max(300),
   artist: z.string().trim().max(300).optional(),
   remix: z.string().trim().max(200).optional(),
@@ -2069,11 +2074,11 @@ Adds one song by hand at the end of the caller's list for the division. **Respon
 
 ### PATCH /v1/events/:id/dj-songs/:entry_id, DELETE /v1/events/:id/dj-songs/:entry_id
 
-Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type` clears it) or removes one of the caller's own songs. Anyone else's song is 403 `Only its owner can change this song`, event managers' and admins' included; an unknown entry is 404 `Song not found`. A hand edit keeps the entry's identity across re-imports. PATCH answers the entry as `GET .../mine` lists it; DELETE answers `{ deleted: true }`.
+Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type`, or a null `heat`, clears it; another `division` puts the song at the end of that list) or removes one of the caller's own songs. Anyone else's song is 403 `Only its owner can change this song`, event managers' and admins' included; an unknown entry is 404 `Song not found`. A hand edit keeps the entry's identity across re-imports. PATCH answers the entry as `GET .../mine` lists it; DELETE answers `{ deleted: true }`.
 
 ### GET /v1/events/:id/dj-songs
 
-For the event's managers: `{ entries: [{ id, dj: { id, name }, division, level, contest_type, position, title, artist, remix, updated_at }], matches: [{ level, a, b }] }`. `entries` are every list at the event, by person, division and position; `matches` every pair of entries by different people that may be the same song, strongest first. `name` is the person's display name, else their first and last name.
+For the event's managers: `{ entries: [{ id, dj: { id, name }, division, level, contest_type, heat, position, title, artist, remix, updated_at }], matches: [{ level, a, b }] }`. `entries` are every list at the event, by person, division and position; `matches` every pair of entries by different people that may be the same song, strongest first. `name` is the person's display name, else their first and last name.
 
 ---
 

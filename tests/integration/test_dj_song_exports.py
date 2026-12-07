@@ -178,7 +178,13 @@ async def test_reimporting_an_edited_export_reconciles(
     )
     assert preview.status_code == 200, preview.text
     plan = preview.json()["data"]
-    assert plan["counts"] == {"kept": 10, "renamed": 1, "added": 1, "removed": 1}
+    assert plan["counts"] == {
+        "kept": 10,
+        "moved": 0,
+        "renamed": 1,
+        "added": 1,
+        "removed": 1,
+    }
     assert plan["renamed"][0]["id"] == ids["Applause"]
     assert plan["renamed"][0]["to"]["title"] == "Applause (Bow)"
     assert plan["removed"][0]["id"] == ids["Beast Mode"]
@@ -200,6 +206,7 @@ async def test_reimporting_an_edited_export_reconciles(
     )
     assert preview.json()["data"]["counts"] == {
         "kept": 12,
+        "moved": 0,
         "renamed": 0,
         "added": 0,
         "removed": 0,
@@ -232,7 +239,13 @@ async def test_a_djay_pro_set_imports_and_reimports_by_file(
     )
     assert preview.status_code == 200, preview.text
     plan = preview.json()["data"]
-    assert plan["counts"] == {"kept": 15, "renamed": 1, "added": 0, "removed": 0}
+    assert plan["counts"] == {
+        "kept": 15,
+        "moved": 0,
+        "renamed": 1,
+        "added": 0,
+        "removed": 0,
+    }
     assert plan["renamed"][0]["id"] == ids["Torn - Bonus Track"]
     rows = await _import(client, dj, event, "Routines", again)
     assert {r["id"] for r in rows if r["title"] == "Torn"} == {

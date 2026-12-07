@@ -450,7 +450,8 @@ async def _dj_songs(e: Entry, look: Lookups) -> str | None:
     return (
         f"🎧 imported their {division} songs for {event}: "
         f"{f.get('added', 0)} added, {f.get('renamed', 0)} renamed, "
-        f"{f.get('removed', 0)} removed, {f.get('kept', 0)} unchanged"
+        f"{f.get('removed', 0)} removed, "
+        f"{f.get('kept', 0) + f.get('moved', 0)} unchanged"
     )
 
 

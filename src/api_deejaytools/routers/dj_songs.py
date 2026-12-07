@@ -15,8 +15,10 @@ see every list and every match.
 A list comes in from the person's DJ software: ``POST .../dj-songs/parse``
 reads an export or a paste (``mini_app_polis.music.parse_playlist``) without
 saving anything; the person reviews and fixes the rows; then
-``POST .../dj-songs/import/preview`` plans what importing them as that
-division's whole list would do, and ``PUT .../dj-songs/import`` applies it,
+``POST .../dj-songs/import/preview`` plans what importing them would do, and
+``PUT .../dj-songs/import`` applies it. Each song says the division and heat
+it is for, so one import may cover several divisions; it is the whole list
+for each division it names, and leaves the others alone. Each division goes
 through the shared reconcile engine (``reconcile.py``): kept entries keep
 their hand edits, a renamed song (the same file, or a likely match) is the
 same entry with its new name, the rest are added or removed.
@@ -24,15 +26,18 @@ same entry with its new name, the rest are added or removed.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
-from typing import Annotated, Any
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Annotated, Any, ClassVar
 
 import sentry_sdk
 from fastapi import APIRouter, Depends, Path
 from fastapi.responses import JSONResponse
 from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
 from mini_app_polis.music import PLAYLIST_FORMATS, match_key, parse_playlist
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,7 +66,7 @@ from ..errors import (
     success_list,
 )
 from ..models import DjSongEntry, Event, User
-from ..reconcile import Incoming, Plan, Rename, Stored, is_stale, plan
+from ..reconcile import Incoming, Plan, Rename, Stored, plan
 from ..services import change_feed
 from ..validation import ZodModel
 from ..zod_types import trimmed, zod_body
@@ -77,12 +82,12 @@ MAX_ENTRIES = 2000
 MAX_TEXT = 2_000_000
 
 STALE_PLAN_MESSAGE = (
-    "Your list for this division changed since this import was previewed; "
-    "preview it again."
+    "Your list changed since this import was previewed; preview it again."
 )
 
 Division = Annotated[str, trimmed(min_length=1, max_length=200)]
 Tag = Annotated[str, trimmed(max_length=100)]
+Heat = Annotated[int, Field(ge=1, le=999)]
 Title = Annotated[str, trimmed(min_length=1, max_length=300)]
 Artist = Annotated[str, trimmed(max_length=300)]
 Remix = Annotated[str, trimmed(max_length=200)]
@@ -163,8 +168,24 @@ class ParsedListResponse(Envelope[ParsedListData]):
 
 
 class ImportSong(ZodModel):
-    """One song of an import, as the person reviewed it."""
+    """One song of an import, as the person reviewed it, and what it is for."""
 
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+
+    division: Division | None = Field(
+        None, description="The division it is for. Absent: the import's."
+    )
+    level: Tag | None = Field(
+        None, description="Level, as the event names it. Read with division."
+    )
+    contest_type: Tag | None = Field(
+        None,
+        description="Contest type, as the event names it. Read with division.",
+    )
+    heat: Heat | None = Field(
+        None,
+        description="Heat number; null for none. Absent: a kept song keeps its heat.",
+    )
     title: Title = Field(..., description="Title.")
     artist: Artist = Field("", description="Artist.")
     remix: Remix = Field("", description="Remix or version.")
@@ -177,10 +198,16 @@ class ImportSong(ZodModel):
 
 
 class ImportBody(ZodModel):
-    """Body of ``PUT .../dj-songs/import`` and of its preview: the whole list
-    for one division, in order."""
+    """Body of ``PUT .../dj-songs/import`` and of its preview: the whole list,
+    in order, for each division it names."""
 
-    division: Division = Field(..., description="The division the songs are for.")
+    division: Division | None = Field(
+        None,
+        description=(
+            "The division of every song that names none. With no songs for it, "
+            "its list is emptied."
+        ),
+    )
     level: Tag | None = Field(None, description="Level, as the event names it.")
     contest_type: Tag | None = Field(
         None, description="Contest type, as the event names it (e.g. Jack & Jill)."
@@ -198,13 +225,24 @@ class ImportBody(ZodModel):
         description="Entries the preview proposed as renamed to remove and add instead.",
     )
 
+    @model_validator(mode="after")
+    def _every_song_has_a_division(self) -> ImportBody:
+        if self.division is None and (
+            not self.entries or any(song.division is None for song in self.entries)
+        ):
+            raise ValueError("division: required, on the import or on every song")
+        return self
+
 
 class AddBody(ZodModel):
     """Body of ``POST .../dj-songs``: one song added by hand."""
 
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+
     division: Division = Field(..., description="Division.")
     level: Tag | None = Field(None, description="Level.")
     contest_type: Tag | None = Field(None, description="Contest type.")
+    heat: Heat | None = Field(None, description="Heat number; null for none.")
     title: Title = Field(..., description="Title.")
     artist: Artist = Field("", description="Artist.")
     remix: Remix = Field("", description="Remix or version.")
@@ -213,9 +251,12 @@ class AddBody(ZodModel):
 class PatchBody(ZodModel):
     """Body of ``PATCH .../dj-songs/{entry_id}``: fields not sent stay."""
 
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+
     division: Division | None = Field(None, description="Division.")
     level: Tag | None = Field(None, description="Level; empty clears it.")
     contest_type: Tag | None = Field(None, description="Contest type; empty clears it.")
+    heat: Heat | None = Field(None, description="Heat number; null clears it.")
     title: Title | None = Field(None, description="Title.")
     artist: Artist | None = Field(None, description="Artist.")
     remix: Remix | None = Field(None, description="Remix or version.")
@@ -236,6 +277,7 @@ class MySongData(BaseModel):
     division: str = Field(..., description="Division.")
     level: str | None = Field(None, description="Level.")
     contest_type: str | None = Field(None, description="Contest type.")
+    heat: int | None = Field(None, description="Heat number; null for none.")
     position: int = Field(..., description="Order within the division's list, from 0.")
     title: str = Field(..., description="Title.")
     artist: str = Field(..., description="Artist.")
@@ -275,6 +317,7 @@ class EventSongData(BaseModel):
     division: str = Field(..., description="Division.")
     level: str | None = Field(None, description="Level.")
     contest_type: str | None = Field(None, description="Contest type.")
+    heat: int | None = Field(None, description="Heat number; null for none.")
     position: int = Field(..., description="Order within that list's division.")
     title: str = Field(..., description="Title.")
     artist: str = Field(..., description="Artist.")
@@ -311,6 +354,15 @@ class PlanSong(BaseModel):
     title: str = Field(..., description="Title.")
     artist: str = Field(..., description="Artist.")
     remix: str = Field(..., description="Remix.")
+    division: str = Field(..., description="The division it is for.")
+    heat: int | None = Field(None, description="Heat number; null for none.")
+
+
+class PlanMove(PlanSong):
+    """An entry the import leaves as it is but for its heat."""
+
+    id: str = Field(..., description="Entry id.")
+    from_heat: int | None = Field(None, description="Its heat now; null for none.")
 
 
 class PlanRename(BaseModel):
@@ -339,16 +391,18 @@ class PlanCounts(BaseModel):
     """How many of each kind."""
 
     kept: int = Field(..., description="Unchanged.")
+    moved: int = Field(..., description="Unchanged but for their heat.")
     renamed: int = Field(..., description="Renamed.")
     added: int = Field(..., description="New.")
     removed: int = Field(..., description="Removed.")
 
 
 class ImportPlanData(BaseModel):
-    """What importing a division's list would do."""
+    """What an import would do, across every division it names."""
 
     fingerprint: str = Field(..., description="Send back with the import.")
     counts: PlanCounts = Field(..., description="How many of each kind.")
+    moved: list[PlanMove] = Field(..., description="Entries given another heat.")
     renamed: list[PlanRename] = Field(..., description="Renamed entries.")
     added: list[PlanAdd] = Field(..., description="New entries.")
     removed: list[PlanRemove] = Field(..., description="Removed entries.")
@@ -437,6 +491,7 @@ def _my_song(row: DjSongEntry, matches: list[dict[str, str]]) -> dict[str, Any]:
         "division": row.division,
         "level": row.level,
         "contest_type": row.contest_type,
+        "heat": row.heat,
         "position": row.position,
         "title": row.title,
         "artist": row.artist,
@@ -488,13 +543,6 @@ def _stored(rows: list[DjSongEntry]) -> list[Stored[DjSongEntry]]:
     ]
 
 
-def _incoming(body: ImportBody) -> list[Incoming[ImportSong]]:
-    return [
-        Incoming(key=import_key(song.title, song.artist, song.path), item=song)
-        for song in body.entries
-    ]
-
-
 def _rename(row: DjSongEntry, song: ImportSong) -> float | None:
     return rename_score(
         SongRef(row.title, row.artist, row.source_path),
@@ -520,10 +568,6 @@ async def _division_list(
         .scalars()
         .all()
     )
-
-
-def _plan_song(title: str, artist: str, remix: str) -> dict[str, str]:
-    return {"title": title, "artist": artist, "remix": remix}
 
 
 def _changed_at_source(row: DjSongEntry, song: ImportSong) -> bool:
@@ -552,6 +596,195 @@ def _classify(
             kept.append((stored_id, index))
     renamed.sort(key=lambda rename: rename.index)
     return kept, renamed
+
+
+@dataclass
+class _ListPlan:
+    """What an import does to one division's list."""
+
+    division: str
+    level: str | None
+    contest_type: str | None
+    songs: list[ImportSong] = field(default_factory=list)
+    """The songs for it, in order."""
+    positions: list[int] = field(default_factory=list)
+    """Each song's position in the whole import."""
+    rows: dict[str, DjSongEntry] = field(default_factory=dict)
+    kept: list[tuple[str, int]] = field(default_factory=list)
+    renamed: list[Rename] = field(default_factory=list)
+    result: Plan = field(default_factory=Plan)
+
+    def key(self, index: int) -> str:
+        """The identity across re-imports of the song at ``index``."""
+        song = self.songs[index]
+        return import_key(song.title, song.artist, song.path)
+
+    def heat(self, row: DjSongEntry, index: int) -> int | None:
+        """The heat ``row`` has once it takes the song at ``index``."""
+        song = self.songs[index]
+        return song.heat if "heat" in song.model_fields_set else row.heat
+
+    def moves(self, stored_id: str, index: int) -> bool:
+        """Whether a kept entry is given another heat."""
+        row = self.rows[stored_id]
+        return self.heat(row, index) != row.heat
+
+
+def _lists(body: ImportBody) -> list[_ListPlan]:
+    """The import's songs by division (compared ignoring case), in the order
+    the divisions first appear. A division is spelled, and has the level and
+    contest type, as its first song says."""
+    lists: dict[str, _ListPlan] = {}
+    for position, song in enumerate(body.entries):
+        own = song if song.division is not None else body
+        # _every_song_has_a_division: one of the two names it.
+        division = own.division or ""
+        target = lists.setdefault(
+            division.casefold(),
+            _ListPlan(
+                division,
+                _blank_to_none(own.level),
+                _blank_to_none(own.contest_type),
+            ),
+        )
+        target.songs.append(song)
+        target.positions.append(position)
+    if body.division is not None:
+        lists.setdefault(
+            body.division.casefold(),
+            _ListPlan(
+                body.division,
+                _blank_to_none(body.level),
+                _blank_to_none(body.contest_type),
+            ),
+        )
+    return list(lists.values())
+
+
+async def _plan_import(
+    session: AsyncSession, event_id: str, user_id: str, body: ImportBody
+) -> list[_ListPlan]:
+    """Plan each division's list on its own: the same song may be planned for
+    two contests, and each is its own entry."""
+    lists = _lists(body)
+    for target in lists:
+        rows = await _division_list(session, event_id, user_id, target.division)
+        incoming = [
+            Incoming(key=target.key(index), item=song)
+            for index, song in enumerate(target.songs)
+        ]
+        target.rows = {row.id: row for row in rows}
+        target.result = plan(_stored(rows), incoming, _rename, split=body.split)
+        target.kept, target.renamed = _classify(target.result, target.rows, incoming)
+    return lists
+
+
+def _import_fingerprint(lists: list[_ListPlan]) -> str:
+    """One fingerprint for every list an import touches, whatever order its
+    songs name them in."""
+    digest = hashlib.sha256()
+    for target in sorted(lists, key=lambda target: target.division.casefold()):
+        digest.update(
+            f"{target.division.casefold()}\x1f{target.result.fingerprint}\x1e".encode()
+        )
+    return digest.hexdigest()
+
+
+def _import_counts(lists: Iterable[_ListPlan]) -> dict[str, int]:
+    counts = {"kept": 0, "moved": 0, "renamed": 0, "added": 0, "removed": 0}
+    for target in lists:
+        moved = sum(target.moves(*kept) for kept in target.kept)
+        counts["kept"] += len(target.kept) - moved
+        counts["moved"] += moved
+        counts["renamed"] += len(target.renamed)
+        counts["added"] += len(target.result.added)
+        counts["removed"] += len(target.result.removed)
+    return counts
+
+
+def _plan_song(
+    song: DjSongEntry | ImportSong, division: str, heat: int | None
+) -> dict[str, Any]:
+    return {
+        "title": song.title,
+        "artist": song.artist,
+        "remix": song.remix,
+        "division": division,
+        "heat": heat,
+    }
+
+
+async def _apply_list(
+    session: AsyncSession, event_id: str, user_id: str, target: _ListPlan, now: int
+) -> None:
+    """Make one division's list what its plan says, in the import's order."""
+    for stored_id, index in target.kept:
+        row = target.rows[stored_id]
+        row.heat = target.heat(row, index)
+        row.position = index
+        row.division = target.division
+        row.level = target.level
+        row.contest_type = target.contest_type
+        row.updated_at = now
+    for rename in target.renamed:
+        song = target.songs[rename.index]
+        row = target.rows[rename.stored_id]
+        row.heat = target.heat(row, rename.index)
+        row.position = rename.index
+        row.division = target.division
+        row.level = target.level
+        row.contest_type = target.contest_type
+        row.title = song.title
+        row.artist = song.artist
+        row.remix = song.remix
+        row.raw_text = song.raw
+        row.source_path = song.path or None
+        row.import_key = target.key(rename.index)
+        row.match_key = match_key(song.title, song.artist)
+        row.updated_at = now
+    for index in target.result.added:
+        song = target.songs[index]
+        session.add(
+            DjSongEntry(
+                id=str(uuid.uuid4()),
+                event_id=event_id,
+                user_id=user_id,
+                division=target.division,
+                level=target.level,
+                contest_type=target.contest_type,
+                heat=song.heat,
+                position=index,
+                title=song.title,
+                artist=song.artist,
+                remix=song.remix,
+                raw_text=song.raw,
+                source_path=song.path or None,
+                import_key=target.key(index),
+                match_key=match_key(song.title, song.artist),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    if target.result.removed:
+        await session.execute(
+            delete(DjSongEntry).where(DjSongEntry.id.in_(target.result.removed))
+        )
+
+
+async def _next_position(
+    session: AsyncSession, event_id: str, user_id: str, division: str
+) -> int:
+    """The end of a division's list."""
+    last = (
+        await session.execute(
+            select(func.max(DjSongEntry.position)).where(
+                DjSongEntry.event_id == event_id,
+                DjSongEntry.user_id == user_id,
+                _division_key(division),
+            )
+        )
+    ).scalar_one_or_none()
+    return last + 1 if last is not None else 0
 
 
 # ---------------------------------------------------------------------------
@@ -648,12 +881,12 @@ async def my_dj_songs(
     "/{id}/dj-songs/import/preview",
     response_model=ImportPlanResponse,
     response_model_by_alias=True,
-    summary="Preview importing the caller's list for one division",
+    summary="Preview importing the caller's songs",
     description=(
         "What PUT .../dj-songs/import would do with the same body, changing "
-        "nothing: the caller's entries for the division kept, renamed (the "
-        "same file, or a likely match on title and artist), added and "
-        "removed, and the fingerprint to send with the import. Requires "
+        "nothing: the caller's entries for each division the import names "
+        "kept, given another heat, renamed (the same file, or a likely match "
+        "on title and artist), added and removed, and the fingerprint to send with the import. Requires "
         "deejaytools.dj-songs.write on the event."
     ),
     responses={**AUTH, **BODY},
@@ -669,60 +902,59 @@ async def preview_dj_songs_import(
     """Preview an import."""
     await _require_event(session, id)
     try:
-        rows = await _division_list(session, id, caller.user_id, body.division)
-        incoming = _incoming(body)
-        result = plan(_stored(rows), incoming, _rename, split=body.split)
-        by_id = {row.id: row for row in rows}
-        kept, renamed = _classify(result, by_id, incoming)
-        ambiguous = set(result.ambiguous)
-        return success(
-            {
-                "fingerprint": result.fingerprint,
-                "counts": {
-                    **result.counts(),
-                    "kept": len(kept),
-                    "renamed": len(renamed),
-                },
-                "renamed": [
+        lists = await _plan_import(session, id, caller.user_id, body)
+        moved: list[dict[str, Any]] = []
+        renamed: list[dict[str, Any]] = []
+        added: list[dict[str, Any]] = []
+        removed: list[dict[str, Any]] = []
+        for target in lists:
+            ambiguous = set(target.result.ambiguous)
+            for stored_id, index in target.kept:
+                row = target.rows[stored_id]
+                if target.moves(stored_id, index):
+                    moved.append(
+                        {
+                            "id": stored_id,
+                            "from_heat": row.heat,
+                            **_plan_song(row, target.division, target.heat(row, index)),
+                        }
+                    )
+            for r in target.renamed:
+                row = target.rows[r.stored_id]
+                renamed.append(
                     {
                         "id": r.stored_id,
-                        "position": r.index,
-                        "from": _plan_song(
-                            by_id[r.stored_id].title,
-                            by_id[r.stored_id].artist,
-                            by_id[r.stored_id].remix,
-                        ),
+                        "position": target.positions[r.index],
+                        "from": _plan_song(row, row.division, row.heat),
                         "to": _plan_song(
-                            incoming[r.index].item.title,
-                            incoming[r.index].item.artist,
-                            incoming[r.index].item.remix,
+                            target.songs[r.index],
+                            target.division,
+                            target.heat(row, r.index),
                         ),
                         "ambiguous": r.stored_id in ambiguous,
                     }
-                    for r in renamed
-                ],
-                "added": [
+                )
+            for index in target.result.added:
+                song = target.songs[index]
+                added.append(
                     {
-                        "position": index,
-                        **_plan_song(
-                            incoming[index].item.title,
-                            incoming[index].item.artist,
-                            incoming[index].item.remix,
-                        ),
+                        "position": target.positions[index],
+                        **_plan_song(song, target.division, song.heat),
                     }
-                    for index in result.added
-                ],
-                "removed": [
-                    {
-                        "id": stored_id,
-                        **_plan_song(
-                            by_id[stored_id].title,
-                            by_id[stored_id].artist,
-                            by_id[stored_id].remix,
-                        ),
-                    }
-                    for stored_id in result.removed
-                ],
+                )
+            for stored_id in target.result.removed:
+                row = target.rows[stored_id]
+                removed.append(
+                    {"id": stored_id, **_plan_song(row, row.division, row.heat)}
+                )
+        return success(
+            {
+                "fingerprint": _import_fingerprint(lists),
+                "counts": _import_counts(lists),
+                "moved": moved,
+                "renamed": renamed,
+                "added": added,
+                "removed": removed,
             }
         )
     except SQLAlchemyError as exc:
@@ -732,12 +964,13 @@ async def preview_dj_songs_import(
 @router.put(
     "/{id}/dj-songs/import",
     response_model=MySongListResponse,
-    summary="Import the caller's list for one division",
+    summary="Import the caller's songs",
     description=(
-        "Replaces the caller's list for the division with entries, in order, "
-        "as the preview plans it: kept entries keep their hand edits, renamed "
+        "Each song names the division and heat it is for (or takes the "
+        "import's division). Replaces the caller's list for each division "
+        "named with its songs, in order, as the preview plans it: kept entries keep their hand edits, renamed "
         "ones take the imported name, the rest are added or removed. Only the "
-        "caller's own entries for that division are touched. With the "
+        "caller's own entries for those divisions are touched. With the "
         "preview's fingerprint, a list changed since is refused (409); split "
         "turns proposed renames into a remove and an add. Answers the "
         "caller's whole list at the event, as GET .../dj-songs/mine. Requires "
@@ -757,69 +990,16 @@ async def import_dj_songs(
     body: ImportBody = Depends(zod_body(ImportBody)),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
-    """Import one division's list."""
+    """Import the caller's songs."""
     await _require_event(session, id)
     now = now_ms()
     try:
-        rows = await _division_list(session, id, caller.user_id, body.division)
-        stored = _stored(rows)
-        if body.fingerprint and is_stale(body.fingerprint, stored):
+        lists = await _plan_import(session, id, caller.user_id, body)
+        if body.fingerprint and body.fingerprint != _import_fingerprint(lists):
             raise conflict(STALE_PLAN_MESSAGE)
-        incoming = _incoming(body)
-        result = plan(stored, incoming, _rename, split=body.split)
-        by_id = {row.id: row for row in rows}
-        kept, renamed = _classify(result, by_id, incoming)
-        level = _blank_to_none(body.level)
-        contest_type = _blank_to_none(body.contest_type)
-
-        for stored_id, index in kept:
-            row = by_id[stored_id]
-            row.position = index
-            row.division = body.division
-            row.level = level
-            row.contest_type = contest_type
-            row.updated_at = now
-        for rename in renamed:
-            song = incoming[rename.index].item
-            row = by_id[rename.stored_id]
-            row.position = rename.index
-            row.division = body.division
-            row.level = level
-            row.contest_type = contest_type
-            row.title = song.title
-            row.artist = song.artist
-            row.remix = song.remix
-            row.raw_text = song.raw
-            row.source_path = song.path or None
-            row.import_key = incoming[rename.index].key
-            row.match_key = match_key(song.title, song.artist)
-            row.updated_at = now
-        for index in result.added:
-            song = incoming[index].item
-            session.add(
-                DjSongEntry(
-                    id=str(uuid.uuid4()),
-                    event_id=id,
-                    user_id=caller.user_id,
-                    division=body.division,
-                    level=level,
-                    contest_type=contest_type,
-                    position=index,
-                    title=song.title,
-                    artist=song.artist,
-                    remix=song.remix,
-                    raw_text=song.raw,
-                    source_path=song.path or None,
-                    import_key=incoming[index].key,
-                    match_key=match_key(song.title, song.artist),
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        if result.removed:
-            await session.execute(
-                delete(DjSongEntry).where(DjSongEntry.id.in_(result.removed))
-            )
+        counts = _import_counts(lists)
+        for target in lists:
+            await _apply_list(session, id, caller.user_id, target, now)
         change_feed.record(
             session,
             "dj_song_entries",
@@ -827,10 +1007,8 @@ async def import_dj_songs(
             {
                 "event_id": id,
                 "kind": "import",
-                "division": body.division,
-                **result.counts(),
-                "kept": len(kept),
-                "renamed": len(renamed),
+                "division": ", ".join(target.division for target in lists),
+                **counts,
             },
             covers=["dj_song_entries"],
         )
@@ -866,15 +1044,6 @@ async def add_dj_song(
     await _require_event(session, id)
     now = now_ms()
     try:
-        last = (
-            await session.execute(
-                select(func.max(DjSongEntry.position)).where(
-                    DjSongEntry.event_id == id,
-                    DjSongEntry.user_id == caller.user_id,
-                    _division_key(body.division),
-                )
-            )
-        ).scalar_one_or_none()
         row = DjSongEntry(
             id=str(uuid.uuid4()),
             event_id=id,
@@ -882,7 +1051,8 @@ async def add_dj_song(
             division=body.division,
             level=_blank_to_none(body.level),
             contest_type=_blank_to_none(body.contest_type),
-            position=(last + 1) if last is not None else 0,
+            heat=body.heat,
+            position=await _next_position(session, id, caller.user_id, body.division),
             title=body.title,
             artist=body.artist,
             remix=body.remix,
@@ -908,7 +1078,8 @@ async def add_dj_song(
     summary="Edit one of the caller's songs",
     description=(
         "Changes the fields sent; the rest stay. An empty level or contest "
-        "type clears it. Only the song's owner may change it (403 for "
+        "type, or a null heat, clears it; another division puts it at the "
+        "end of that list. Only the song's owner may change it (403 for "
         "anyone else's). Its identity across re-imports is unchanged, so a "
         "hand edit survives importing the list again. Requires "
         "deejaytools.dj-songs.write on the event."
@@ -930,11 +1101,17 @@ async def patch_dj_song(
     sent = body.model_fields_set
     try:
         if "division" in sent and body.division is not None:
+            if body.division.casefold() != row.division.casefold():
+                row.position = await _next_position(
+                    session, id, caller.user_id, body.division
+                )
             row.division = body.division
         if "level" in sent:
             row.level = _blank_to_none(body.level)
         if "contest_type" in sent:
             row.contest_type = _blank_to_none(body.contest_type)
+        if "heat" in sent:
+            row.heat = body.heat
         if "title" in sent and body.title is not None:
             row.title = body.title
         if "artist" in sent and body.artist is not None:
@@ -1028,6 +1205,7 @@ async def event_dj_songs(
                 "division": row.division,
                 "level": row.level,
                 "contest_type": row.contest_type,
+                "heat": row.heat,
                 "position": row.position,
                 "title": row.title,
                 "artist": row.artist,

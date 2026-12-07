@@ -36,6 +36,7 @@ already there, as the registration list import does (`reconcile.py`).
 - `dj_song_entries`: one row per song, on one person's list for one event and
   division, in order. `level` and `contest_type` are free text as entered:
   their values vary from event to event, so there is no fixed list yet.
+  `heat` is the heat's number within the division, if it has heats.
 - `title`, `artist` and `remix` are what the person sees and edits.
   `raw_text` is the line the song came from, `source_path` the song file's
   path when the list carried one.
@@ -48,10 +49,13 @@ already there, as the registration list import does (`reconcile.py`).
   lines. `POST .../dj-songs/parse` saves nothing; the person reviews and
   fixes the rows first. Formats from other DJ tools are added as samples of
   their exports arrive.
-- An import is the person's **whole** list for one division. It goes
-  through the shared reconcile engine: a preview shows what is kept,
-  renamed, added and removed, and the import refuses (409) a list that
-  changed since that preview.
+- A DJ plans several contests and heats in one playlist, so each song of an
+  import says its own division and heat. The import is the person's
+  **whole** list for each division it names, and leaves the others alone.
+  Each division goes through the shared reconcile engine on its own, so a
+  song planned for two contests is two entries. One preview shows what is
+  kept, given another heat, renamed, added and removed across them, and the
+  import refuses (409) when any of those lists changed since that preview.
 - An entry's identity across imports (`import_key`) is its file path when
   the list carries one, else its normalized title and artist as imported. A
   hand edit does not change it, so an edited song stays the same entry when
