@@ -195,6 +195,23 @@ def _e(
             ),
             "🎟️ removed Dee Jay as judge at The Open",
         ),
+        (
+            _e(
+                "dj_song_entries",
+                SUMMARY,
+                event_id="e1",
+                kind="import",
+                division="Novice JnJ",
+                added=2,
+                renamed=0,
+                removed=1,
+                kept=3,
+                moved=1,
+                for_user_id="u2",
+            ),
+            "🎧 imported Dee Jay's Novice JnJ songs for The Open: "
+            "2 added, 0 renamed, 1 removed, 4 unchanged",
+        ),
         (_e("drive_jobs", UPDATED), "⚙️ Drive jobs · 1 updated"),
         (_e("songs", BULK), "⚙️ songs · 1 bulk write"),
     ],

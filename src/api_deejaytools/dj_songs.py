@@ -11,7 +11,7 @@ database or HTTP code.
 - :func:`rename_score`: the re-import rename rule for the reconcile engine
   (:mod:`.reconcile`): the same file, or a likely match on title and artist.
 - :func:`find_matches`: every pair of entries by different people at an
-  event that look like the same song, with how sure the match is
+  event (or, with ``own``, by the same person) that look like the same song, with how sure the match is
   (:func:`mini_app_polis.music.match_level`). Matching is across the whole
   event for now; :data:`MATCH_SCOPE` is the one place that changes when it
   is limited to the same level or contest type.
@@ -99,7 +99,7 @@ class MatchEntry:
 
 @dataclass(frozen=True)
 class Match:
-    """Two entries by different people that look like the same song."""
+    """Two entries that look like the same song."""
 
     a: str
     b: str
@@ -119,10 +119,14 @@ def _block_words(title: str) -> set[str]:
 
 
 def find_matches(
-    entries: Sequence[MatchEntry], *, scope: MatchScope = MATCH_SCOPE
+    entries: Sequence[MatchEntry],
+    *,
+    scope: MatchScope = MATCH_SCOPE,
+    own: bool = False,
 ) -> list[Match]:
     """Every pair of entries by different people that may be the same song,
-    strongest first.
+    strongest first. With ``own``, every pair by the same person instead: a
+    song they planned twice.
 
     Only pairs that share an exact key, or a title word few entries have, are
     compared, so an event's few thousand entries are not compared every one
@@ -149,7 +153,7 @@ def find_matches(
                     continue
                 compared.add(pair)
                 a, b = group[pair[0]], group[pair[1]]
-                if a.user_id == b.user_id:
+                if (a.user_id == b.user_id) != own:
                     continue
                 level = match_level((a.title, a.artist), (b.title, b.artist))
                 if level is MatchLevel.NONE:
