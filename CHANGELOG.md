@@ -1,3 +1,15 @@
+## [1.57.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.57.0...v1.57.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.16.1 ([f2bbf9d](https://github.com/mini-app-polis/api-deejaytools/commit/f2bbf9d120b2651823e798616aed66b778c94a7e))
+* **deps:** bump miniapppolis-identity to 2.5.2 ([3c0f29c](https://github.com/mini-app-polis/api-deejaytools/commit/3c0f29cef0ccd8c99cbdda5000091a49787ee980))
+* **deps:** bump the minor-and-patch group with 2 updates ([1b447d3](https://github.com/mini-app-polis/api-deejaytools/commit/1b447d3cd9461026770530fbb4938bd3994438f6))
+* **deps:** patch vulnerable dependencies (filelock) ([e01c8cf](https://github.com/mini-app-polis/api-deejaytools/commit/e01c8cf465148db29e6a9de0c0a147b24a36230e))
+* **deps:** update sentry-sdk[fastapi] requirement ([499abb3](https://github.com/mini-app-polis/api-deejaytools/commit/499abb3e287c88d8873addc9dad3f17bbc40d506))
+* **railway:** declare SOURCE_COMMIT, which the deploy stage sets on the service ([0b37587](https://github.com/mini-app-polis/api-deejaytools/commit/0b37587c7ba8c9b0dc1e07e0ae66e1a21f6ffe73))
+
 # [1.57.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.56.1...v1.57.0) (2026-12-04)
 
 
