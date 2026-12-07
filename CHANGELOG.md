@@ -1,3 +1,10 @@
+# [1.58.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.57.1...v1.58.0) (2026-12-07)
+
+
+### Features
+
+* **dj-songs:** import songs for several divisions and heats at once ([07048a2](https://github.com/mini-app-polis/api-deejaytools/commit/07048a2dc1c0bf029e9e1bf0fa554fd8cfedb771))
+
 ## [1.57.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.57.0...v1.57.1) (2026-12-07)
 
 
