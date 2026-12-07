@@ -1,3 +1,10 @@
+# [1.59.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.58.0...v1.59.0) (2026-12-07)
+
+
+### Features
+
+* **dj-songs:** flag a person's own repeats, and let admins keep a DJ's list for them ([f40a345](https://github.com/mini-app-polis/api-deejaytools/commit/f40a345b00ef0fcd74864a2dd4d0a045a09fb8c8))
+
 # [1.58.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.57.1...v1.58.0) (2026-12-07)
 
 
