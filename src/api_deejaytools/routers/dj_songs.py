@@ -8,7 +8,8 @@ see every list and every match.
 
 - Keeping one's own list takes event-scoped ``deejaytools.dj-songs.write``:
   the event's DJs and event managers, and admins. A person changes only their
-  own entries.
+  own entries, but an admin may keep the list of one of the event's DJs or
+  event managers for them, by naming them (``on_behalf_of_user_id``).
 - Reading every list takes event-scoped ``deejaytools.dj-songs.read``: the
   event's managers, and admins.
 
@@ -33,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, ClassVar
 
 import sentry_sdk
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse
 from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
 from mini_app_polis.music import PLAYLIST_FORMATS, match_key, parse_playlist
@@ -42,7 +43,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import Caller, EventRef, require_event_scope
+from ..auth import Caller, EventRef, authorize_delegation, require_event_scope
 from ..clock import now_ms
 from ..database import get_db_session
 from ..dj_songs import (
@@ -65,7 +66,7 @@ from ..errors import (
     success,
     success_list,
 )
-from ..models import DjSongEntry, Event, User
+from ..models import DjSongEntry, Event, EventStaffGrant, User
 from ..reconcile import Incoming, Plan, Rename, Stored, plan
 from ..services import change_feed
 from ..validation import ZodModel
@@ -93,6 +94,23 @@ Artist = Annotated[str, trimmed(max_length=300)]
 Remix = Annotated[str, trimmed(max_length=200)]
 EventId = Annotated[str, Path(description="Event id.")]
 EntryId = Annotated[str, Path(description="DJ song entry id.")]
+OnBehalfOf = Annotated[
+    str | None,
+    Query(
+        description=(
+            "Admins only: whose list it is, one of the event's DJs or event "
+            "managers. Absent: the caller's own."
+        )
+    ),
+]
+
+#: The staff roles that keep a list: those that carry dj-songs.write.
+LIST_ROLES = ("dj", "event-manager")
+
+ON_BEHALF = (
+    " An admin may send on_behalf_of_user_id to do this on the list of one of "
+    "the event's DJs or event managers (404 for anyone else)."
+)
 
 AUTH: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse, "description": "Missing or invalid token."},
@@ -269,6 +287,16 @@ class OtherMatch(BaseModel):
     text: str = Field(..., description="The other entry's song text, as entered.")
 
 
+class OwnMatch(BaseModel):
+    """Another of the caller's own entries that may be the same song."""
+
+    level: str = Field(..., description="exact, likely or possible.")
+    id: str = Field(..., description="The other entry's id.")
+    text: str = Field(..., description="The other entry's song text.")
+    division: str = Field(..., description="The division it is for.")
+    heat: int | None = Field(None, description="Heat number; null for none.")
+
+
 class MySongData(BaseModel):
     """One of the caller's entries, with what may match it."""
 
@@ -285,6 +313,10 @@ class MySongData(BaseModel):
     matches: list[OtherMatch] = Field(
         ...,
         description="Other people's entries at the event that may be the same song.",
+    )
+    own_matches: list[OwnMatch] = Field(
+        ...,
+        description="The caller's other entries at the event that may be the same song.",
     )
     created_at: int = Field(..., description="Added, epoch ms.")
     updated_at: int = Field(..., description="Last changed, epoch ms.")
@@ -447,6 +479,38 @@ async def _require_event(session: AsyncSession, event_id: str) -> None:
         raise api_error(404, ErrorCode.NOT_FOUND, "Event not found")
 
 
+async def _list_owner(
+    session: AsyncSession,
+    request: Request,
+    caller: Caller,
+    event_id: str,
+    on_behalf_of: str | None,
+) -> str:
+    """Whose list the request is about: the caller's own, or the one an admin
+    names."""
+    if not on_behalf_of or on_behalf_of == caller.user_id:
+        return caller.user_id
+    # With no event, only the delegation scope held through a role allows:
+    # admins, and not the event's own staff.
+    await authorize_delegation(caller, on_behalf_of, session, request)
+    found = (
+        await session.execute(
+            select(EventStaffGrant.user_id)
+            .where(
+                EventStaffGrant.event_id == event_id,
+                EventStaffGrant.user_id == on_behalf_of,
+                EventStaffGrant.role.in_(LIST_ROLES),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise api_error(
+            404, ErrorCode.NOT_FOUND, "Not a DJ or event manager at this event"
+        )
+    return on_behalf_of
+
+
 def _blank_to_none(value: str | None) -> str | None:
     return value if value else None
 
@@ -484,7 +548,11 @@ def _match_entry(row: DjSongEntry) -> MatchEntry:
     )
 
 
-def _my_song(row: DjSongEntry, matches: list[dict[str, str]]) -> dict[str, Any]:
+def _my_song(
+    row: DjSongEntry,
+    matches: list[dict[str, str]],
+    own_matches: list[dict[str, Any]],
+) -> dict[str, Any]:
     return {
         "id": row.id,
         "event_id": row.event_id,
@@ -497,6 +565,7 @@ def _my_song(row: DjSongEntry, matches: list[dict[str, str]]) -> dict[str, Any]:
         "artist": row.artist,
         "remix": row.remix,
         "matches": matches,
+        "own_matches": own_matches,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
@@ -505,11 +574,15 @@ def _my_song(row: DjSongEntry, matches: list[dict[str, str]]) -> dict[str, Any]:
 async def _my_songs(
     session: AsyncSession, event_id: str, user_id: str
 ) -> list[dict[str, Any]]:
-    """The caller's entries with their matches: only the other entries' text."""
+    """The caller's entries with their matches: only the text of other
+    people's, and where each is for the caller's own."""
     rows = await _event_entries(session, event_id)
     by_id = {row.id: row for row in rows}
     found = matches_by_entry(find_matches([_match_entry(row) for row in rows]))
     mine = [row for row in rows if row.user_id == user_id]
+    repeated = matches_by_entry(
+        find_matches([_match_entry(row) for row in mine], own=True)
+    )
     mine.sort(key=lambda row: (row.division.casefold(), row.position))
     out = []
     for row in mine:
@@ -521,17 +594,28 @@ async def _my_songs(
             for other_id, level in found.get(row.id, [])
             if (other := by_id[other_id]).user_id != user_id
         ]
-        out.append(_my_song(row, matches))
+        own_matches = [
+            {
+                "level": level.value,
+                "id": other.id,
+                "text": song_text(other.title, other.artist, other.remix),
+                "division": other.division,
+                "heat": other.heat,
+            }
+            for other_id, level in repeated.get(row.id, [])
+            if (other := by_id[other_id])
+        ]
+        out.append(_my_song(row, matches, own_matches))
     return out
 
 
 async def _own_entry(
-    session: AsyncSession, event_id: str, entry_id: str, caller: Caller
+    session: AsyncSession, event_id: str, entry_id: str, owner: str
 ) -> DjSongEntry:
     row = await session.get(DjSongEntry, entry_id)
     if row is None or row.event_id != event_id:
         raise api_error(404, ErrorCode.NOT_FOUND, "Song not found")
-    if row.user_id != caller.user_id:
+    if row.user_id != owner:
         raise api_error(403, ErrorCode.FORBIDDEN, "Only its owner can change this song")
     return row
 
@@ -857,22 +941,27 @@ async def parse_dj_songs(
         "The caller's entries at the event, by division then position, each "
         "with the other people's entries at the event that may be the same "
         "song: only that entry's song text and the match level (exact, likely "
-        "or possible), never whose it is or its division. Requires "
-        "deejaytools.dj-songs.write on the event."
+        "or possible), never whose it is or its division. own_matches are "
+        "the caller's own other entries that may be the same song, with the "
+        "division and heat of each. Requires "
+        "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses=AUTH,
 )
 async def my_dj_songs(
     id: EventId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """List the caller's songs at the event."""
     await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
     try:
-        return success_list(await _my_songs(session, id, caller.user_id))
+        return success_list(await _my_songs(session, id, owner))
     except SQLAlchemyError as exc:
         return _internal(f"dj_songs_mine_failed event={id}", exc)
 
@@ -887,22 +976,25 @@ async def my_dj_songs(
         "nothing: the caller's entries for each division the import names "
         "kept, given another heat, renamed (the same file, or a likely match "
         "on title and artist), added and removed, and the fingerprint to send with the import. Requires "
-        "deejaytools.dj-songs.write on the event."
+        "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses={**AUTH, **BODY},
 )
 async def preview_dj_songs_import(
     id: EventId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
     body: ImportBody = Depends(zod_body(ImportBody)),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Preview an import."""
     await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
     try:
-        lists = await _plan_import(session, id, caller.user_id, body)
+        lists = await _plan_import(session, id, owner, body)
         moved: list[dict[str, Any]] = []
         renamed: list[dict[str, Any]] = []
         added: list[dict[str, Any]] = []
@@ -974,7 +1066,7 @@ async def preview_dj_songs_import(
         "preview's fingerprint, a list changed since is refused (409); split "
         "turns proposed renames into a remove and an add. Answers the "
         "caller's whole list at the event, as GET .../dj-songs/mine. Requires "
-        "deejaytools.dj-songs.write on the event."
+        "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses={
         **AUTH,
@@ -984,22 +1076,25 @@ async def preview_dj_songs_import(
 )
 async def import_dj_songs(
     id: EventId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
     body: ImportBody = Depends(zod_body(ImportBody)),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Import the caller's songs."""
     await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
     now = now_ms()
     try:
-        lists = await _plan_import(session, id, caller.user_id, body)
+        lists = await _plan_import(session, id, owner, body)
         if body.fingerprint and body.fingerprint != _import_fingerprint(lists):
             raise conflict(STALE_PLAN_MESSAGE)
         counts = _import_counts(lists)
         for target in lists:
-            await _apply_list(session, id, caller.user_id, target, now)
+            await _apply_list(session, id, owner, target, now)
         change_feed.record(
             session,
             "dj_song_entries",
@@ -1009,16 +1104,15 @@ async def import_dj_songs(
                 "kind": "import",
                 "division": ", ".join(target.division for target in lists),
                 **counts,
+                **({"for_user_id": owner} if owner != caller.user_id else {}),
             },
             covers=["dj_song_entries"],
         )
         await session.commit()
-        return success_list(await _my_songs(session, id, caller.user_id))
+        return success_list(await _my_songs(session, id, owner))
     except SQLAlchemyError as exc:
         await session.rollback()
-        return _internal(
-            f"dj_songs_import_failed event={id} user={caller.user_id}", exc
-        )
+        return _internal(f"dj_songs_import_failed event={id} user={owner}", exc)
 
 
 @router.post(
@@ -1028,31 +1122,34 @@ async def import_dj_songs(
     summary="Add one song to the caller's list by hand",
     description=(
         "Adds a song at the end of the caller's list for the division. "
-        "Requires deejaytools.dj-songs.write on the event."
+        "Requires deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses={**AUTH, **BODY},
 )
 async def add_dj_song(
     id: EventId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
     body: AddBody = Depends(zod_body(AddBody)),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Add a song by hand."""
     await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
     now = now_ms()
     try:
         row = DjSongEntry(
             id=str(uuid.uuid4()),
             event_id=id,
-            user_id=caller.user_id,
+            user_id=owner,
             division=body.division,
             level=_blank_to_none(body.level),
             contest_type=_blank_to_none(body.contest_type),
             heat=body.heat,
-            position=await _next_position(session, id, caller.user_id, body.division),
+            position=await _next_position(session, id, owner, body.division),
             title=body.title,
             artist=body.artist,
             remix=body.remix,
@@ -1065,7 +1162,7 @@ async def add_dj_song(
         )
         session.add(row)
         await session.commit()
-        mine = await _my_songs(session, id, caller.user_id)
+        mine = await _my_songs(session, id, owner)
         return success(next(song for song in mine if song["id"] == row.id))
     except SQLAlchemyError as exc:
         await session.rollback()
@@ -1082,29 +1179,30 @@ async def add_dj_song(
         "end of that list. Only the song's owner may change it (403 for "
         "anyone else's). Its identity across re-imports is unchanged, so a "
         "hand edit survives importing the list again. Requires "
-        "deejaytools.dj-songs.write on the event."
+        "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses={**AUTH, **BODY},
 )
 async def patch_dj_song(
     id: EventId,
     entry_id: EntryId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
     body: PatchBody = Depends(zod_body(PatchBody)),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Edit one of the caller's songs."""
     await _require_event(session, id)
-    row = await _own_entry(session, id, entry_id, caller)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
+    row = await _own_entry(session, id, entry_id, owner)
     sent = body.model_fields_set
     try:
         if "division" in sent and body.division is not None:
             if body.division.casefold() != row.division.casefold():
-                row.position = await _next_position(
-                    session, id, caller.user_id, body.division
-                )
+                row.position = await _next_position(session, id, owner, body.division)
             row.division = body.division
         if "level" in sent:
             row.level = _blank_to_none(body.level)
@@ -1121,7 +1219,7 @@ async def patch_dj_song(
         row.match_key = match_key(row.title, row.artist)
         row.updated_at = now_ms()
         await session.commit()
-        mine = await _my_songs(session, id, caller.user_id)
+        mine = await _my_songs(session, id, owner)
         return success(next(song for song in mine if song["id"] == row.id))
     except SQLAlchemyError as exc:
         await session.rollback()
@@ -1134,21 +1232,24 @@ async def patch_dj_song(
     summary="Remove one of the caller's songs",
     description=(
         "Only the song's owner may remove it (403 for anyone else's). "
-        "Requires deejaytools.dj-songs.write on the event."
+        "Requires deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses=AUTH,
 )
 async def delete_dj_song(
     id: EventId,
     entry_id: EntryId,
+    request: Request,
     caller: Caller = Depends(
         require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
     ),
+    on_behalf_of_user_id: OnBehalfOf = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Remove one of the caller's songs."""
     await _require_event(session, id)
-    row = await _own_entry(session, id, entry_id, caller)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
+    row = await _own_entry(session, id, entry_id, owner)
     try:
         await session.delete(row)
         await session.commit()

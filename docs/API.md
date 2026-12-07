@@ -2005,6 +2005,8 @@ ADR-0016. Each DJ and event manager at an event keeps a list of the songs they p
 
 **Auth:** `deejaytools.dj-songs.write` on the event (its DJs and event managers, admins through their role) for one's own list; `deejaytools.dj-songs.read` on the event (its event managers, admins) for `GET /v1/events/:id/dj-songs`. Every route answers 404 `Event not found` for an unknown event, after authorization.
 
+**On behalf of a DJ:** every route about one's own list but `parse` takes the query parameter `on_behalf_of_user_id`, for admins only (`deejaytools.delegation.act` held through a role; 403 for anyone else, the event's managers included). It names whose list the request is about, one of the event's DJs or event managers (404 `Not a DJ or event manager at this event` otherwise), and "the caller's" below then means theirs. The activity feed says whose list an admin imported.
+
 ### POST /v1/events/:id/dj-songs/parse
 
 ```typescript
@@ -2023,7 +2025,7 @@ Reads a song list exported or copied from DJ software (`mini_app_polis.music.par
 
 ### GET /v1/events/:id/dj-songs/mine
 
-The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, heat, position, title, artist, remix, matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path.
+The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, heat, position, title, artist, remix, matches, own_matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, heat }`: a song planned twice, in the same list or another.
 
 ### POST /v1/events/:id/dj-songs/import/preview, PUT /v1/events/:id/dj-songs/import
 
@@ -2074,7 +2076,7 @@ Adds one song by hand at the end of the caller's list for the division. **Respon
 
 ### PATCH /v1/events/:id/dj-songs/:entry_id, DELETE /v1/events/:id/dj-songs/:entry_id
 
-Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type`, or a null `heat`, clears it; another `division` puts the song at the end of that list) or removes one of the caller's own songs. Anyone else's song is 403 `Only its owner can change this song`, event managers' and admins' included; an unknown entry is 404 `Song not found`. A hand edit keeps the entry's identity across re-imports. PATCH answers the entry as `GET .../mine` lists it; DELETE answers `{ deleted: true }`.
+Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type`, or a null `heat`, clears it; another `division` puts the song at the end of that list) or removes one of the caller's own songs. Anyone else's song is 403 `Only its owner can change this song`, event managers' included, and an admin's unless `on_behalf_of_user_id` names its owner; an unknown entry is 404 `Song not found`. A hand edit keeps the entry's identity across re-imports. PATCH answers the entry as `GET .../mine` lists it; DELETE answers `{ deleted: true }`.
 
 ### GET /v1/events/:id/dj-songs
 

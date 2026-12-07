@@ -447,8 +447,10 @@ async def _dj_songs(e: Entry, look: Lookups) -> str | None:
         return None
     event = await look.event(f.get("event_id"))
     division = _md(f.get("division") or "a division")
+    for_user = f.get("for_user_id")
+    whose = f"{await look.user(for_user)}'s" if for_user else "their"
     return (
-        f"🎧 imported their {division} songs for {event}: "
+        f"🎧 imported {whose} {division} songs for {event}: "
         f"{f.get('added', 0)} added, {f.get('renamed', 0)} renamed, "
         f"{f.get('removed', 0)} removed, "
         f"{f.get('kept', 0) + f.get('moved', 0)} unchanged"

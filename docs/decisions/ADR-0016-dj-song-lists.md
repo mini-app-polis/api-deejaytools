@@ -28,6 +28,12 @@ already there, as the registration list import does (`reconcile.py`).
   (`deejaytools.dj-songs.write` on the event; admins through their role).
   Everyone adds songs and edits or removes only their own: no one changes
   another person's entries, managers included.
+- The one exception is an admin, who may keep the list of one of the event's
+  DJs or event managers for them (a DJ who sends their playlist instead of
+  importing it). They name whose list it is on each request
+  (`on_behalf_of_user_id`), so they never change someone's by accident; the
+  entries are that person's, and the decision is audited like every other
+  delegation.
 - The event's managers (and admins) see every list
   (`deejaytools.dj-songs.read` on the event). Coordinators have neither.
 
@@ -76,6 +82,9 @@ already there, as the registration list import does (`reconcile.py`).
 - A DJ sees, for each of their songs, the match level and the other entry's
   song text (`Artist - Title (Remix)`): never who has it, which division it
   is for, or its file path, which can name the person.
+- A person also sees which of their own songs they have planned twice, with
+  the division and heat of the other. It is theirs alone: managers' matches
+  are between people only.
 - Managers see every entry with whose list it is on, and every matching
   pair.
 

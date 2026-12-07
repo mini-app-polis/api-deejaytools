@@ -412,6 +412,49 @@ async def test_a_dj_sees_matches_as_text_only(
     assert "/Users/other" not in body
 
 
+async def test_a_person_sees_the_songs_they_planned_twice(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, other, manager, event = await _setup(client, person)
+    res = await client.put(
+        _url(event, "/import"),
+        json={
+            "entries": [
+                _for("Advanced JnJ", 1, "Espresso"),
+                _for("Advanced JnJ", 2, "Cry To Me"),
+                _for("Intermediate JnJ", 3, "espresso", remix="Club Mix"),
+            ]
+        },
+        headers=dj.headers,
+    )
+    assert res.status_code == 200, res.text
+    first, unrepeated, second = res.json()["data"]
+    assert first["own_matches"] == [
+        {
+            "level": "exact",
+            "id": second["id"],
+            "text": "X - espresso (Club Mix)",
+            "division": "Intermediate JnJ",
+            "heat": 3,
+        }
+    ]
+    assert [m["id"] for m in second["own_matches"]] == [first["id"]]
+    assert unrepeated["own_matches"] == []
+    assert first["matches"] == []
+
+    # Another DJ's copy is a match with each, and never one of their own.
+    await _import(client, other, event, [{"title": "Espresso", "artist": "X"}])
+    theirs = (await client.get(_url(event, "/mine"), headers=other.headers)).json()
+    (row,) = theirs["data"]
+    assert len(row["matches"]) == 2 and row["own_matches"] == []
+    # The managers' matches are between people only.
+    res = await client.get(_url(event), headers=manager.headers)
+    data = res.json()["data"]
+    by_id = {e["id"]: e["dj"]["id"] for e in data["entries"]}
+    assert len(data["matches"]) == 2
+    assert all(by_id[m["a"]] != by_id[m["b"]] for m in data["matches"])
+
+
 async def test_add_edit_delete_own_songs_only(
     client: httpx.AsyncClient, person: Callable[..., Any]
 ) -> None:
@@ -474,6 +517,92 @@ async def test_add_edit_delete_own_songs_only(
     res = await client.delete(_url(event, f"/{song['id']}"), headers=dj.headers)
     assert res.status_code == 200
     assert res.json()["data"] == {"deleted": True}
+
+
+async def test_an_admin_keeps_a_djs_list_for_them(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    admin, dj, other, manager, event = await _setup(client, person)
+    coordinator = await person("coord")
+    await _grant(client, admin, event, coordinator.id, "coordinator")
+    await _import(client, admin, event, [{"title": "The Admins Own"}])
+    for_dj = {"on_behalf_of_user_id": dj.id}
+    body = {"entries": [_for("Novice JnJ", 1, "Alpha")]}
+
+    res = await client.post(
+        _url(event, "/import/preview"), params=for_dj, json=body, headers=admin.headers
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["counts"]["removed"] == 0
+    res = await client.put(
+        _url(event, "/import"), params=for_dj, json=body, headers=admin.headers
+    )
+    assert [r["title"] for r in res.json()["data"]] == ["Alpha"]
+    facts = await db.fetchval(
+        "SELECT facts::text FROM activity_feed WHERE table_name = 'dj_song_entries' "
+        "AND op = 'summary' ORDER BY id DESC LIMIT 1"
+    )
+    assert f'"for_user_id": "{dj.id}"' in facts
+    res = await client.post(
+        _url(event),
+        params=for_dj,
+        json={"division": "Novice JnJ", "title": "Bravo"},
+        headers=admin.headers,
+    )
+    assert res.status_code == 201, res.text
+    bravo = res.json()["data"]
+
+    # They are the DJ's own songs, which the DJ goes on to change.
+    mine = await client.get(_url(event, "/mine"), headers=dj.headers)
+    assert [r["title"] for r in mine.json()["data"]] == ["Alpha", "Bravo"]
+    res = await client.patch(
+        _url(event, f"/{bravo['id']}"), json={"heat": 2}, headers=dj.headers
+    )
+    assert res.status_code == 200
+    seen = await client.get(_url(event, "/mine"), params=for_dj, headers=admin.headers)
+    assert [r["title"] for r in seen.json()["data"]] == ["Alpha", "Bravo"]
+    own = await client.get(_url(event, "/mine"), headers=admin.headers)
+    assert [r["title"] for r in own.json()["data"]] == ["The Admins Own"]
+
+    # An admin edits and removes only by naming whose song it is.
+    song = _url(event, f"/{bravo['id']}")
+    edit = {"title": "Bravo!"}
+    for params, status in (
+        ({}, 403),
+        ({"on_behalf_of_user_id": other.id}, 403),
+        (for_dj, 200),
+    ):
+        res = await client.patch(song, params=params, json=edit, headers=admin.headers)
+        assert res.status_code == status, res.text
+    assert (await client.delete(song, headers=admin.headers)).status_code == 403
+    res = await client.delete(song, params=for_dj, headers=admin.headers)
+    assert res.status_code == 200, res.text
+
+    # Admins only, and only for the event's DJs and event managers.
+    for caller in (manager, other):
+        for res in (
+            await client.get(
+                _url(event, "/mine"), params=for_dj, headers=caller.headers
+            ),
+            await client.put(
+                _url(event, "/import"), params=for_dj, json=body, headers=caller.headers
+            ),
+        ):
+            assert res.status_code == 403, res.text
+    for target in (coordinator.id, "nobody"):
+        res = await client.put(
+            _url(event, "/import"),
+            params={"on_behalf_of_user_id": target},
+            json=body,
+            headers=admin.headers,
+        )
+        assert res.status_code == 404, res.text
+    res = await client.get(
+        _url(event, "/mine"),
+        params={"on_behalf_of_user_id": manager.id},
+        headers=admin.headers,
+    )
+    assert res.status_code == 200
 
 
 async def test_managers_see_every_list_and_the_matches(

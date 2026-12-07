@@ -79,6 +79,17 @@ def test_find_matches_across_people_only() -> None:
     assert levels == sorted(levels, key=["exact", "likely", "possible"].index)
 
 
+def test_find_matches_within_one_persons_songs() -> None:
+    entries = [
+        _entry("a1", "ann", "Neon Harbor", "Juno Park"),
+        _entry("a2", "ann", "neon harbor", "Juno Park"),
+        _entry("a3", "ann", "Danger", "Blake Hart"),
+        _entry("b1", "bob", "Neon Harbor", "Juno Park"),
+    ]
+    (match,) = find_matches(entries, own=True)
+    assert ((match.a, match.b), match.level) == (("a1", "a2"), MatchLevel.EXACT)
+
+
 def test_find_matches_scope_can_be_narrowed() -> None:
     entries = [
         _entry("a", "ann", "Neon Harbor", "Juno Park", level="Novice"),
