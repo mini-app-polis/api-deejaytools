@@ -509,6 +509,7 @@ class DjSongEntry(Base):
     division: Mapped[str] = mapped_column(Text)
     level: Mapped[str | None] = mapped_column(Text)
     contest_type: Mapped[str | None] = mapped_column(Text)
+    heat: Mapped[int | None] = mapped_column(Integer)  # migration 027
     position: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(Text)
     artist: Mapped[str] = mapped_column(Text, server_default="")

@@ -154,7 +154,13 @@ async def test_import_then_reimport_reconciles(
     )
     assert preview.status_code == 200, preview.text
     plan = preview.json()["data"]
-    assert plan["counts"] == {"kept": 1, "renamed": 1, "added": 1, "removed": 1}
+    assert plan["counts"] == {
+        "kept": 1,
+        "moved": 0,
+        "renamed": 1,
+        "added": 1,
+        "removed": 1,
+    }
     assert plan["renamed"][0]["id"] == ids["Neon Harbor"]
     assert plan["renamed"][0]["from"]["title"] == "Neon Harbor"
     assert plan["renamed"][0]["to"]["title"] == "Neon Harbour"
@@ -205,6 +211,172 @@ async def test_a_reimport_touches_only_its_division_and_its_owner(
     assert [r["title"] for r in res.json()["data"]] == ["B Song"]
     mine = await client.get(_url(event, "/mine"), headers=other.headers)
     assert [r["title"] for r in mine.json()["data"]] == ["C Song"]
+
+
+def _for(division: str, heat: int | None, title: str, **extra: Any) -> dict[str, Any]:
+    level, contest_type = division.rsplit(" ", 1)
+    return {
+        "division": division,
+        "level": level,
+        "contest_type": contest_type,
+        "heat": heat,
+        "title": title,
+        "artist": "X",
+        **extra,
+    }
+
+
+async def test_one_import_covers_several_divisions_and_heats(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+
+    async def send(entries: list[dict[str, Any]], **extra: Any) -> httpx.Response:
+        return await client.put(
+            _url(event, "/import"),
+            json={"entries": entries, **extra},
+            headers=dj.headers,
+        )
+
+    await _import(client, dj, event, [{"title": "Left Alone"}], division="Masters")
+    batch = [
+        _for("Novice JnJ", 1, "Alpha"),
+        _for("Novice JnJ", 2, "Bravo"),
+        # The same song in another contest is an entry of its own.
+        _for("Advanced Strictly", None, "Alpha"),
+        _for("novice jnj", 2, "Charlie"),
+    ]
+    res = await send(batch)
+    assert res.status_code == 200, res.text
+    rows = res.json()["data"]
+    assert [
+        (r["division"], r["level"], r["heat"], r["position"], r["title"]) for r in rows
+    ] == [
+        ("Advanced Strictly", "Advanced", None, 0, "Alpha"),
+        ("Masters", None, None, 0, "Left Alone"),
+        ("Novice JnJ", "Novice", 1, 0, "Alpha"),
+        ("Novice JnJ", "Novice", 2, 1, "Bravo"),
+        ("Novice JnJ", "Novice", 2, 2, "Charlie"),
+    ]
+    ids = {(r["division"], r["title"]): r["id"] for r in rows}
+    facts = await db.fetchval(
+        "SELECT facts::text FROM activity_feed WHERE table_name = 'dj_song_entries' "
+        "AND op = 'summary' ORDER BY id DESC LIMIT 1"
+    )
+    assert '"division": "Novice JnJ, Advanced Strictly"' in facts
+
+    # Bravo to heat 1, Charlie dropped, one new; the order of the divisions
+    # in the batch does not matter.
+    again = [
+        _for("Advanced Strictly", None, "Alpha"),
+        _for("Novice JnJ", 1, "Alpha"),
+        _for("Novice JnJ", 1, "Bravo"),
+        _for("Advanced Strictly", 3, "Delta"),
+    ]
+    preview = await client.post(
+        _url(event, "/import/preview"), json={"entries": again}, headers=dj.headers
+    )
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()["data"]
+    assert plan["counts"] == {
+        "kept": 2,
+        "moved": 1,
+        "renamed": 0,
+        "added": 1,
+        "removed": 1,
+    }
+    (moved,) = plan["moved"]
+    assert (moved["id"], moved["from_heat"], moved["heat"]) == (
+        ids[("Novice JnJ", "Bravo")],
+        2,
+        1,
+    )
+    (added,) = plan["added"]
+    assert (added["title"], added["division"], added["heat"], added["position"]) == (
+        "Delta",
+        "Advanced Strictly",
+        3,
+        3,
+    )
+    (removed,) = plan["removed"]
+    assert (removed["title"], removed["division"], removed["heat"]) == (
+        "Charlie",
+        "Novice JnJ",
+        2,
+    )
+
+    # A change to any list it covers makes the plan stale; to another, not.
+    left_alone = ids[("Masters", "Left Alone")]
+    await client.patch(
+        _url(event, f"/{left_alone}"), json={"heat": 4}, headers=dj.headers
+    )
+    res = await send(again, fingerprint=plan["fingerprint"])
+    assert res.status_code == 200, res.text
+    rows = {r["id"]: r for r in res.json()["data"]}
+    assert rows[ids[("Novice JnJ", "Bravo")]]["heat"] == 1
+    assert ids[("Advanced Strictly", "Alpha")] in rows
+    assert rows[left_alone]["heat"] == 4
+    assert len(rows) == 5
+    res = await send(again, fingerprint=plan["fingerprint"])
+    assert res.status_code == 409
+
+
+async def test_a_heat_is_kept_when_not_sent_and_cleared_by_null(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, manager, event = await _setup(client, person)
+    res = await client.post(
+        _url(event),
+        json={"division": "Novice JnJ", "title": "Alpha", "heat": 2},
+        headers=dj.headers,
+    )
+    assert res.status_code == 201, res.text
+    song = res.json()["data"]
+    assert song["heat"] == 2
+    res = await _import(client, dj, event, [{"title": "Alpha"}])
+    assert [(r["id"], r["heat"]) for r in res.json()["data"]] == [(song["id"], 2)]
+    res = await client.get(_url(event), headers=manager.headers)
+    assert [e["heat"] for e in res.json()["data"]["entries"]] == [2]
+    res = await _import(client, dj, event, [{"title": "Alpha", "heat": None}])
+    assert [(r["id"], r["heat"]) for r in res.json()["data"]] == [(song["id"], None)]
+
+    for heat in (0, 1000, "2", 1.5):
+        res = await client.patch(
+            _url(event, f"/{song['id']}"), json={"heat": heat}, headers=dj.headers
+        )
+        assert res.status_code == 400, (heat, res.text)
+
+
+async def test_a_song_given_another_division_goes_to_the_end_of_that_list(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    await _import(client, dj, event, [{"title": "A"}, {"title": "B"}])
+    res = await _import(client, dj, event, [{"title": "C"}], division="Masters")
+    moving = next(r for r in res.json()["data"] if r["title"] == "C")
+    res = await client.patch(
+        _url(event, f"/{moving['id']}"),
+        json={"division": "Novice JnJ", "heat": 1},
+        headers=dj.headers,
+    )
+    data = res.json()["data"]
+    assert (data["division"], data["position"], data["heat"]) == ("Novice JnJ", 2, 1)
+
+
+async def test_every_imported_song_needs_a_division(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    for body in (
+        {"entries": []},
+        {"entries": [_for("Novice JnJ", 1, "A"), {"title": "B"}]},
+        {"entries": [{"title": "B", "division": " "}]},
+    ):
+        for method, path in (("POST", "/import/preview"), ("PUT", "/import")):
+            res = await client.request(
+                method, _url(event, path), json=body, headers=dj.headers
+            )
+            assert res.status_code == 400, res.text
 
 
 async def test_a_dj_sees_matches_as_text_only(
