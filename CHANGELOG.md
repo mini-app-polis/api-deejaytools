@@ -1,3 +1,10 @@
+# [1.60.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.59.0...v1.60.0) (2026-12-08)
+
+
+### Features
+
+* **dj-songs:** store the round each song is planned for ([07450e7](https://github.com/mini-app-polis/api-deejaytools/commit/07450e7c4736fdcfe565ab0d19b5b1db23a358b3))
+
 # [1.59.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.58.0...v1.59.0) (2026-12-07)
 
 
