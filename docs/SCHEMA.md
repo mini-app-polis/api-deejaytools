@@ -941,7 +941,7 @@ Migration 026 (ADR-0016). One song on one person's planned list for an event and
 | `contest_type` | `text` | YES | — | Free text as entered (e.g. Jack & Jill) |
 | `round` | `text` | YES | — | Migration 028. `prelims`, `quarterfinals`, `semifinals` or `finals`; null for none |
 | `heat` | `integer` | YES | — | Migration 027. The heat's number within the round; null for none |
-| `position` | `integer` | NO | — | Order within the person's list for the division, from 0 |
+| `position` | `integer` | NO | — | Order within the person's list for the division, across its rounds, from 0 |
 | `title` | `text` | NO | — | As the person sees and edits it |
 | `artist` | `text` | NO | `''` | |
 | `remix` | `text` | NO | `''` | |

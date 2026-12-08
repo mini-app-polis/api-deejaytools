@@ -44,7 +44,8 @@ already there, as the registration list import does (`reconcile.py`).
   their values vary from event to event, so there is no fixed list yet.
   `round` is prelims, quarterfinals, semifinals or finals, and `heat` the
   heat's number within it: each round has its own heat 1. Either may be
-  left out. A round does not make a list of its own.
+  left out. A division is one list, in order, its rounds one after the other
+  once they are imported separately.
 - `title`, `artist` and `remix` are what the person sees and edits.
   `raw_text` is the line the song came from, `source_path` the song file's
   path when the list carried one.
@@ -58,12 +59,23 @@ already there, as the registration list import does (`reconcile.py`).
   fixes the rows first. Formats from other DJ tools are added as samples of
   their exports arrive.
 - A DJ plans several contests, rounds and heats in one playlist, so each song of an
-  import says its own division, round and heat. The import is the person's
-  **whole** list for each division it names, and leaves the others alone.
-  Each division goes through the shared reconcile engine on its own, so a
+  import says its own division, round and heat. The rounds are planned and
+  imported at different times, so the import is the person's **whole** list
+  for each round of a division it names, and leaves that division's other
+  rounds, and other divisions, alone. Each division goes through the shared reconcile engine on its own, so a
   song planned for two contests is two entries. One preview shows what is
   kept, given another round or heat, renamed, added and removed across them, and the
   import refuses (409) when any of those lists changed since that preview.
+- Songs with no round are a group like a round: importing the finals leaves
+  them alone. The exception is the same song (by its identity, below)
+  imported for a round that has no entry for it: the entry with no round is
+  given that round, rather than the song being planned twice.
+- A song that changes round between two rounds that are both imported is one
+  entry given another round. When only its new round is imported, the old one
+  still has it, and it shows as planned twice.
+- A song that does not say its round at all (the field left out, not null)
+  makes the import its division's whole list, and a kept entry keeps its
+  round. An import that names a division and has no songs for it empties it.
 - An entry's identity across imports (`import_key`) is its file path when
   the list carries one, else its normalized title and artist as imported. A
   hand edit does not change it, so an edited song stays the same entry when

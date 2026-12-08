@@ -7,7 +7,8 @@ what that means for what is stored:
 
 - **kept**: an incoming item whose key equals a stored item's key. The
   stored item keeps its id and everything attached to it. When a key repeats,
-  stored items are matched to incoming ones in order.
+  stored items are matched to incoming ones in order, those the import says
+  belong together (``prefer``) first.
 - **renamed**: what is left on both sides, paired by the import's own rename
   rule (``rename_score``): a stored item that was edited in the person's
   tool rather than removed and added. It keeps its id and attachments and
@@ -109,6 +110,7 @@ def plan(
     rename_score: Callable[[S, I], float | None],
     *,
     split: Collection[str] = (),
+    prefer: Callable[[S, I], bool] | None = None,
 ) -> Plan:
     """The plan for replacing ``stored`` with ``incoming``.
 
@@ -116,17 +118,28 @@ def plan(
     the same item renamed: a positive number, higher meaning surer, or None
     when they are not. ``split`` names stored ids whose rename the person
     turned into a remove plus an add; such an item is not paired again.
+    ``prefer`` says which of several stored items with an incoming item's key
+    is the one to keep for it; without one that it holds for, the first is.
     """
     result = Plan(fingerprint=fingerprint(stored))
 
-    # Exact keys, reused in order when a key repeats.
+    # Exact keys: the preferred pairs, then in order when a key repeats.
     by_key: dict[str, list[Stored[S]]] = defaultdict(list)
     for stored_item in stored:
         by_key[stored_item.key].append(stored_item)
+    preferred: dict[int, str] = {}
+    if prefer is not None:
+        for index, incoming_item in enumerate(incoming):
+            candidates = by_key.get(incoming_item.key, [])
+            for place, stored_item in enumerate(candidates):
+                if prefer(stored_item.item, incoming_item.item):
+                    preferred[index] = candidates.pop(place).id
+                    break
     unmatched_incoming: list[int] = []
     for index, incoming_item in enumerate(incoming):
-        candidates = by_key.get(incoming_item.key)
-        if candidates:
+        if index in preferred:
+            result.kept.append((preferred[index], index))
+        elif candidates := by_key.get(incoming_item.key, []):
             result.kept.append((candidates.pop(0).id, index))
         else:
             unmatched_incoming.append(index)
