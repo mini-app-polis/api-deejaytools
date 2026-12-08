@@ -1,3 +1,10 @@
+# [1.62.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.61.0...v1.62.0) (2026-12-08)
+
+
+### Features
+
+* **dj-songs:** check a song against every list before planning it ([19aa648](https://github.com/mini-app-polis/api-deejaytools/commit/19aa648d9a01e3fd0f7b45b1cced7326100e5019))
+
 # [1.61.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.60.1...v1.61.0) (2026-12-08)
 
 
