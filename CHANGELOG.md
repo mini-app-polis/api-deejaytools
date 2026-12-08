@@ -1,3 +1,10 @@
+## [1.60.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.60.0...v1.60.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** update filelock to 4.3.3 ([8ec47d1](https://github.com/mini-app-polis/api-deejaytools/commit/8ec47d18b0af3a4b2094b3c2d9e304336ed94f88))
+
 # [1.60.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.59.0...v1.60.0) (2026-12-08)
 
 
