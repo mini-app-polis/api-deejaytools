@@ -54,8 +54,8 @@ already there, as the registration list import does (`reconcile.py`).
 
 - Parsing is `mini_app_polis.music.parse_playlist` (common-python-utils): a
   VirtualDJ `.m3u` or `.csv` export, another `.m3u`, a CSV with title and
-  artist columns, rows pasted from DJ software, or plain `Artist - Title`
-  lines. `POST .../dj-songs/parse` saves nothing; the person reviews and
+  artist columns, rows pasted from DJ software, or plain `Title - Artist`
+  lines (nothing labels the two there; the person can swap them). `POST .../dj-songs/parse` saves nothing; the person reviews and
   fixes the rows first. Formats from other DJ tools are added as samples of
   their exports arrive.
 - A DJ plans several contests, rounds and heats in one playlist, so each song of an
@@ -94,13 +94,13 @@ already there, as the registration list import does (`reconcile.py`).
   matching can later be limited to the same level or contest type (e.g.
   Jack & Jill only); `dj_songs.MATCH_SCOPE` is the one switch.
 - A DJ sees, for each of their songs, the match level and the other entry's
-  song text (`Artist - Title (Remix)`): never who has it, which division it
+  song text (`Title (Remix) - Artist`): never who has it, which division it
   is for, or its file path, which can name the person.
 - A person also sees which of their own songs they have planned twice, with
-  the division, round and heat of the other. It is theirs alone: managers' matches
-  are between people only.
-- Managers see every entry with whose list it is on, and every matching
-  pair.
+  the division, round and heat of the other. Other DJs never see it.
+- Managers see every entry with whose list it is on, every matching pair
+  between people, and, apart from those, the songs one person has planned
+  twice: each at every level, possible matches included.
 
 ## Consequences
 

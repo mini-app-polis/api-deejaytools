@@ -108,7 +108,8 @@ def test_matches_by_entry_and_song_text() -> None:
     by_entry = matches_by_entry(find_matches(entries))
     assert by_entry["a"] == [("b", MatchLevel.EXACT)]
     assert by_entry["b"] == [("a", MatchLevel.EXACT)]
-    assert song_text("Neon", "Juno") == "Juno - Neon"
+    assert song_text("Neon", "Juno") == "Neon - Juno"
+    assert song_text("Neon", "Juno", "Club Mix") == "Neon (Club Mix) - Juno"
     assert song_text("Neon", "", "Club Mix") == "Neon (Club Mix)"
 
 

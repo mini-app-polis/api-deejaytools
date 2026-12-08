@@ -89,9 +89,12 @@ async def test_parse_reads_a_list_and_saves_nothing(
     ]
     res = await client.post(
         _url(event, "/parse"),
-        json={"text": "Juno Park - Neon Harbor\njust words", "format": "text"},
+        json={"text": "Neon Harbor - Juno Park\njust words", "format": "text"},
         headers=dj.headers,
     )
+    (read,) = res.json()["data"]["entries"]
+    assert (read["title"], read["artist"]) == ("Neon Harbor", "Juno Park")
+    assert "title, then artist" in res.json()["data"]["notes"][0]
     assert res.json()["data"]["unreadable"][0]["line"] == 2
     res = await client.post(
         _url(event, "/parse"), json={"text": "x", "format": "xml"}, headers=dj.headers
@@ -677,7 +680,7 @@ async def test_a_dj_sees_matches_as_text_only(
     assert res.status_code == 200, res.text
     (row,) = res.json()["data"]
     assert row["matches"] == [
-        {"level": "exact", "text": "JUNO PARK - neon harbor (Club Mix)"}
+        {"level": "exact", "text": "neon harbor (Club Mix) - JUNO PARK"}
     ]
     # Never who, which division, or the other entry's file path.
     body = res.text
@@ -707,7 +710,7 @@ async def test_a_person_sees_the_songs_they_planned_twice(
         {
             "level": "exact",
             "id": second["id"],
-            "text": "X - espresso (Club Mix)",
+            "text": "espresso (Club Mix) - X",
             "division": "Intermediate JnJ",
             "round": None,
             "heat": 3,
@@ -722,12 +725,22 @@ async def test_a_person_sees_the_songs_they_planned_twice(
     theirs = (await client.get(_url(event, "/mine"), headers=other.headers)).json()
     (row,) = theirs["data"]
     assert len(row["matches"]) == 2 and row["own_matches"] == []
-    # The managers' matches are between people only.
+    # Managers see both kinds, apart.
     res = await client.get(_url(event), headers=manager.headers)
     data = res.json()["data"]
     by_id = {e["id"]: e["dj"]["id"] for e in data["entries"]}
     assert len(data["matches"]) == 2
     assert all(by_id[m["a"]] != by_id[m["b"]] for m in data["matches"])
+    (repeat,) = data["own_matches"]
+    assert repeat["level"] == "exact"
+    assert {repeat["a"], repeat["b"]} == {first["id"], second["id"]}
+
+    # A possible repeat is one too.
+    await _import(
+        client, other, event, [{"title": "Espresso", "artist": "Y"}], division="Masters"
+    )
+    data = (await client.get(_url(event), headers=manager.headers)).json()["data"]
+    assert [m["level"] for m in data["own_matches"]] == ["exact", "possible"]
 
 
 async def test_add_edit_delete_own_songs_only(

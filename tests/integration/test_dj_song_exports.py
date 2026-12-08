@@ -124,7 +124,7 @@ async def test_two_exports_import_and_match_across_djs(
     assert matched["Neil Marsh & Lena Tsang"] == [
         {
             "level": "exact",
-            "text": "ProAm FollowerAm - 2026 - Be A Man - Neil Marsh & Lena Tsang",
+            "text": "Neil Marsh & Lena Tsang - ProAm FollowerAm - 2026 - Be A Man",
         }
     ]
     assert other.id not in res.text

@@ -2017,15 +2017,15 @@ const parseBody = z.object({
 });
 ```
 
-Reads a song list exported or copied from DJ software (`mini_app_polis.music.parse_playlist`): a VirtualDJ `.m3u` or `.csv` export, another `.m3u`, a CSV with title and artist columns, rows pasted from DJ software, or plain `Artist - Title` / `Title by Artist` lines. The format is detected from the text and `filename` unless `format` names one. Saves nothing.
+Reads a song list exported or copied from DJ software (`mini_app_polis.music.parse_playlist`): a VirtualDJ `.m3u` or `.csv` export, another `.m3u`, a CSV with title and artist columns, rows pasted from DJ software, or plain `Title - Artist` / `Title by Artist` lines. The format is detected from the text and `filename` unless `format` names one. Saves nothing.
 
-**Response:** `{ format, entries: [{ line, raw, title, artist, remix, path }], unreadable: [{ line, text, reason }], skipped, notes }`. `skipped` counts placeholders (silence, dash-only rows); `notes` says when a column order was guessed.
+**Response:** `{ format, entries: [{ line, raw, title, artist, remix, path }], unreadable: [{ line, text, reason }], skipped, notes }`. `skipped` counts placeholders (silence, dash-only rows); `notes` says when the order of title and artist was assumed.
 
 **Errors:** 400 `VALIDATION_ERROR` for an invalid body or an unknown `format`.
 
 ### GET /v1/events/:id/dj-songs/mine
 
-The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, round, heat, position, title, artist, remix, matches, own_matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Artist - Title (Remix)`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, round, heat }`: a song planned twice, in the same list or another.
+The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, round, heat, position, title, artist, remix, matches, own_matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Title (Remix) - Artist`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, round, heat }`: a song planned twice, in the same list or another.
 
 ### POST /v1/events/:id/dj-songs/import/preview, PUT /v1/events/:id/dj-songs/import
 
@@ -2088,7 +2088,7 @@ Edits (the fields of `addBody`, all optional; an empty `level` or `contest_type`
 
 ### GET /v1/events/:id/dj-songs
 
-For the event's managers: `{ entries: [{ id, dj: { id, name }, division, level, contest_type, round, heat, position, title, artist, remix, updated_at }], matches: [{ level, a, b }] }`. `entries` are every list at the event, by person, division and position; `matches` every pair of entries by different people that may be the same song, strongest first. `name` is the person's display name, else their first and last name.
+For the event's managers: `{ entries: [{ id, dj: { id, name }, division, level, contest_type, round, heat, position, title, artist, remix, updated_at }], matches: [{ level, a, b }], own_matches: [{ level, a, b }] }`. `entries` are every list at the event, by person, division and position; `matches` every pair of entries by different people that may be the same song, strongest first; `own_matches` the same for pairs on one person's own lists, a song planned twice. `name` is the person's display name, else their first and last name.
 
 ---
 

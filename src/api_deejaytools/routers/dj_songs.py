@@ -4,7 +4,7 @@ Each DJ, and each event manager, keeps a list of the songs they plan to play
 at an event, by division, and sees which of them another person at the same
 event also has: only the other entry's song text and how sure the match is,
 never who has it or for which division. The event's managers (and admins)
-see every list and every match.
+see every list, every match, and the songs one person planned twice.
 
 - Keeping one's own list takes event-scoped ``deejaytools.dj-songs.write``:
   the event's DJs and event managers, and admins. A person changes only their
@@ -381,7 +381,7 @@ class EventSongData(BaseModel):
 
 
 class EventMatchData(BaseModel):
-    """Two entries by different people that may be the same song."""
+    """Two entries that may be the same song."""
 
     level: str = Field(..., description="exact, likely or possible.")
     a: str = Field(..., description="One entry's id.")
@@ -394,7 +394,13 @@ class EventSongsData(BaseModel):
     entries: list[EventSongData] = Field(
         ..., description="Every entry, by DJ, division, position."
     )
-    matches: list[EventMatchData] = Field(..., description="Matches, strongest first.")
+    matches: list[EventMatchData] = Field(
+        ..., description="Matches between different people, strongest first."
+    )
+    own_matches: list[EventMatchData] = Field(
+        ...,
+        description="Songs one person may have planned twice, strongest first.",
+    )
 
 
 class EventSongsResponse(Envelope[EventSongsData]):
@@ -975,7 +981,7 @@ async def _next_position(
     description=(
         "Reads a VirtualDJ .m3u or .csv export, another .m3u, a CSV with title "
         "and artist columns, rows pasted from DJ software or plain "
-        "'Artist - Title' lines into songs, and lists the lines it could not "
+        "'Title - Artist' lines into songs, and lists the lines it could not "
         "read. Saves nothing. Requires deejaytools.dj-songs.write on the event."
     ),
     responses={**AUTH, **BODY},
@@ -1374,7 +1380,8 @@ async def delete_dj_song(
         "Every entry at the event, with whose list it is on, by person, "
         "division and position, and every pair of entries by different "
         "people that may be the same song (exact, likely or possible), "
-        "strongest first. Matching is across the whole event. Requires "
+        "strongest first. own_matches are the pairs on one person's own "
+        "lists. Matching is across the whole event. Requires "
         "deejaytools.dj-songs.read on the event: its event managers and "
         "admins."
     ),
@@ -1418,10 +1425,16 @@ async def event_dj_songs(
             }
             for row in rows
         ]
-        matches = [
-            {"level": m.level.value, "a": m.a, "b": m.b}
-            for m in find_matches([_match_entry(row) for row in rows])
-        ]
-        return success({"entries": entries, "matches": matches})
+        compared = [_match_entry(row) for row in rows]
+        matches, own_matches = (
+            [
+                {"level": m.level.value, "a": m.a, "b": m.b}
+                for m in find_matches(compared, own=own)
+            ]
+            for own in (False, True)
+        )
+        return success(
+            {"entries": entries, "matches": matches, "own_matches": own_matches}
+        )
     except SQLAlchemyError as exc:
         return _internal(f"dj_songs_event_failed event={id}", exc)
