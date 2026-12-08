@@ -11,6 +11,7 @@ from api_deejaytools.dj_songs import (
     find_matches,
     import_key,
     matches_by_entry,
+    matches_of,
     rename_score,
     song_text,
 )
@@ -111,6 +112,30 @@ def test_matches_by_entry_and_song_text() -> None:
     assert song_text("Neon", "Juno") == "Neon - Juno"
     assert song_text("Neon", "Juno", "Club Mix") == "Neon (Club Mix) - Juno"
     assert song_text("Neon", "", "Club Mix") == "Neon (Club Mix)"
+
+
+def test_matches_of_one_song_strongest_first() -> None:
+    entries = [
+        _entry("cover", "ann", "Neon Harbor", "Someone Else"),
+        _entry("mix", "bob", "Neon Harbor (Club Mix)", "Juno Park"),
+        _entry("same", "bob", "neon harbor", "JUNO PARK"),
+        _entry("none", "ann", "Fade", "Kit Marlowe"),
+    ]
+    assert matches_of("Neon Harbor", "Juno Park", entries) == [
+        ("same", MatchLevel.EXACT),
+        ("mix", MatchLevel.LIKELY),
+        ("cover", MatchLevel.POSSIBLE),
+    ]
+    # With no artist the title alone makes it possible, a typo in it included.
+    for title in ("Neon Harbor", "Neon Harbr"):
+        assert matches_of(title, "", entries) == [
+            ("cover", MatchLevel.POSSIBLE),
+            ("mix", MatchLevel.POSSIBLE),
+            ("same", MatchLevel.POSSIBLE),
+        ]
+    no_artist = [_entry("bare", "ann", "Neon Harbor", "")]
+    assert matches_of("Neon Harbor", "", no_artist) == [("bare", MatchLevel.EXACT)]
+    assert matches_of("Danger", "Blake Hart", entries) == []
 
 
 def test_many_entries_compare_few_pairs(monkeypatch: pytest.MonkeyPatch) -> None:

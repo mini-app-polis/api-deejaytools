@@ -140,6 +140,11 @@
       "event-manager",
       "admin"
     ],
+    "GET /v1/events/{id}/dj-songs/check": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "GET /v1/events/{id}/dj-songs/mine": [
       "dj",
       "event-manager",

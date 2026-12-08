@@ -41,8 +41,13 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse
 from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
-from mini_app_polis.music import PLAYLIST_FORMATS, match_key, parse_playlist
-from pydantic import BaseModel, Field, model_validator
+from mini_app_polis.music import (
+    PLAYLIST_FORMATS,
+    MatchLevel,
+    match_key,
+    parse_playlist,
+)
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,6 +62,7 @@ from ..dj_songs import (
     find_matches,
     import_key,
     matches_by_entry,
+    matches_of,
     rename_score,
     song_text,
 )
@@ -508,6 +514,23 @@ class RoundSharedResponse(Envelope[RoundSharedData]):
     data: RoundSharedData = Field(..., description="The answer.")
 
 
+class SongCheckData(BaseModel):
+    """Who may already have a song at the event."""
+
+    matches: list[OtherMatch] = Field(
+        ..., description="Other people's entries that may be it, strongest first."
+    )
+    own_matches: list[OwnMatch] = Field(
+        ..., description="The caller's own entries that may be it, strongest first."
+    )
+
+
+class SongCheckResponse(Envelope[SongCheckData]):
+    """A song check."""
+
+    data: SongCheckData = Field(..., description="What may match.")
+
+
 class DeletedData(BaseModel):
     """A delete's answer."""
 
@@ -657,6 +680,26 @@ def _my_song(
     }
 
 
+def _other_match(row: DjSongEntry, level: MatchLevel) -> dict[str, str]:
+    """Another person's entry as the caller may see it: its text only."""
+    return {
+        "level": level.value,
+        "text": song_text(row.title, row.artist, row.remix),
+    }
+
+
+def _own_match(row: DjSongEntry, level: MatchLevel) -> dict[str, Any]:
+    """One of the caller's own entries, with what it is for."""
+    return {
+        "level": level.value,
+        "id": row.id,
+        "text": song_text(row.title, row.artist, row.remix),
+        "division": row.division,
+        "round": row.round,
+        "heat": row.heat,
+    }
+
+
 async def _my_songs(
     session: AsyncSession, event_id: str, user_id: str
 ) -> list[dict[str, Any]]:
@@ -677,22 +720,12 @@ async def _my_songs(
     out = []
     for row in mine:
         matches = [
-            {
-                "level": level.value,
-                "text": song_text(other.title, other.artist, other.remix),
-            }
+            _other_match(other, level)
             for other_id, level in found.get(row.id, [])
             if (other := by_id[other_id]).user_id != user_id
         ]
         own_matches = [
-            {
-                "level": level.value,
-                "id": other.id,
-                "text": song_text(other.title, other.artist, other.remix),
-                "division": other.division,
-                "round": other.round,
-                "heat": other.heat,
-            }
+            _own_match(other, level)
             for other_id, level in repeated.get(row.id, [])
             if (other := by_id[other_id])
         ]
@@ -1129,6 +1162,70 @@ async def my_dj_songs(
         return success_list(await _my_songs(session, id, owner))
     except SQLAlchemyError as exc:
         return _internal(f"dj_songs_mine_failed event={id}", exc)
+
+
+@router.get(
+    "/{id}/dj-songs/check",
+    response_model=SongCheckResponse,
+    summary="Whether a song is already on a list at the event",
+    description=(
+        "For the caller to know before planning a song; saves nothing. matches "
+        "are other people's entries at the event that may be the song: only "
+        "the entry's song text and the match level (exact, likely or "
+        "possible), never whose it is or its division. own_matches are the "
+        "caller's own, with the division, round and heat of each. Without an "
+        "artist, a song with the same or nearly the same title is a possible "
+        "match. Requires "
+        "deejaytools.dj-songs.write on the event." + ON_BEHALF
+    ),
+    responses={**AUTH, **BODY},
+)
+async def check_dj_song(
+    id: EventId,
+    request: Request,
+    title: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=300),
+        Query(description="Title."),
+    ],
+    artist: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, max_length=300),
+        Query(description="Artist; may be left out."),
+    ] = "",
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    on_behalf_of_user_id: OnBehalfOf = None,
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Check one song against every list at the event."""
+    await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
+    try:
+        by_id = {row.id: row for row in await _event_entries(session, id)}
+        found = [
+            (by_id[entry_id], level)
+            for entry_id, level in matches_of(
+                title, artist, map(_match_entry, by_id.values())
+            )
+        ]
+        return success(
+            {
+                "matches": [
+                    _other_match(row, level)
+                    for row, level in found
+                    if row.user_id != owner
+                ],
+                "own_matches": [
+                    _own_match(row, level)
+                    for row, level in found
+                    if row.user_id == owner
+                ],
+            }
+        )
+    except SQLAlchemyError as exc:
+        return _internal(f"dj_song_check_failed event={id}", exc)
 
 
 @router.get(
