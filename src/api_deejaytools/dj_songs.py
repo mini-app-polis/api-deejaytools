@@ -179,6 +179,6 @@ def matches_by_entry(
 
 
 def song_text(title: str, artist: str, remix: str = "") -> str:
-    """An entry as one line of text: ``Artist - Title (Remix)``."""
-    text = f"{artist} - {title}" if artist else title
-    return f"{text} ({remix})" if remix else text
+    """An entry as one line of text: ``Title (Remix) - Artist``."""
+    text = f"{title} ({remix})" if remix else title
+    return f"{text} - {artist}" if artist else text

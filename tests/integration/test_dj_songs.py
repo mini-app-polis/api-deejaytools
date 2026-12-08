@@ -89,9 +89,12 @@ async def test_parse_reads_a_list_and_saves_nothing(
     ]
     res = await client.post(
         _url(event, "/parse"),
-        json={"text": "Juno Park - Neon Harbor\njust words", "format": "text"},
+        json={"text": "Neon Harbor - Juno Park\njust words", "format": "text"},
         headers=dj.headers,
     )
+    (read,) = res.json()["data"]["entries"]
+    assert (read["title"], read["artist"]) == ("Neon Harbor", "Juno Park")
+    assert "title, then artist" in res.json()["data"]["notes"][0]
     assert res.json()["data"]["unreadable"][0]["line"] == 2
     res = await client.post(
         _url(event, "/parse"), json={"text": "x", "format": "xml"}, headers=dj.headers
@@ -677,7 +680,7 @@ async def test_a_dj_sees_matches_as_text_only(
     assert res.status_code == 200, res.text
     (row,) = res.json()["data"]
     assert row["matches"] == [
-        {"level": "exact", "text": "JUNO PARK - neon harbor (Club Mix)"}
+        {"level": "exact", "text": "neon harbor (Club Mix) - JUNO PARK"}
     ]
     # Never who, which division, or the other entry's file path.
     body = res.text
@@ -707,7 +710,7 @@ async def test_a_person_sees_the_songs_they_planned_twice(
         {
             "level": "exact",
             "id": second["id"],
-            "text": "X - espresso (Club Mix)",
+            "text": "espresso (Club Mix) - X",
             "division": "Intermediate JnJ",
             "round": None,
             "heat": 3,
@@ -722,12 +725,112 @@ async def test_a_person_sees_the_songs_they_planned_twice(
     theirs = (await client.get(_url(event, "/mine"), headers=other.headers)).json()
     (row,) = theirs["data"]
     assert len(row["matches"]) == 2 and row["own_matches"] == []
-    # The managers' matches are between people only.
+    # Managers see both kinds, apart.
     res = await client.get(_url(event), headers=manager.headers)
     data = res.json()["data"]
     by_id = {e["id"]: e["dj"]["id"] for e in data["entries"]}
     assert len(data["matches"]) == 2
     assert all(by_id[m["a"]] != by_id[m["b"]] for m in data["matches"])
+    (repeat,) = data["own_matches"]
+    assert repeat["level"] == "exact"
+    assert {repeat["a"], repeat["b"]} == {first["id"], second["id"]}
+
+    # A possible repeat is one too.
+    await _import(
+        client, other, event, [{"title": "Espresso", "artist": "Y"}], division="Masters"
+    )
+    data = (await client.get(_url(event), headers=manager.headers)).json()["data"]
+    assert [m["level"] for m in data["own_matches"]] == ["exact", "possible"]
+
+
+async def test_a_round_someone_else_has_songs_for_is_flagged_and_stops_nothing(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    admin, dj, other, manager, event = await _setup(client, person)
+    novice = "Novice JnJ"
+
+    async def shared(caller: Any, **params: str) -> bool:
+        res = await client.get(
+            _url(event, "/round-shared"), params=params, headers=caller.headers
+        )
+        assert res.status_code == 200, res.text
+        assert set(res.json()["data"]) == {"shared"}
+        answer: bool = res.json()["data"]["shared"]
+        return answer
+
+    _, theirs = await _put(
+        client,
+        other,
+        event,
+        [
+            _for(novice, 1, "Alpha", round="prelims"),
+            _for("Novice Strictly", None, "Bravo", round="finals"),
+            _for(novice, None, "Charlie", round=None),
+        ],
+    )
+    # Alone there, whatever is their own.
+    assert [r["round_shared"] for r in theirs] == [False, False, False]
+    assert not await shared(other, division=novice, round="prelims")
+
+    # Known before anything is saved, by division and round, not by heat.
+    assert await shared(dj, division="novice jnj", round="prelims")
+    assert await shared(dj, division=novice)
+    assert not await shared(dj, division=novice, round="finals")
+    assert not await shared(dj, division="Novice Strictly", round="prelims")
+
+    plan, rows = await _put(
+        client,
+        dj,
+        event,
+        [
+            _for(novice, None, "Echo", round="finals"),
+            _for(novice, 2, "Delta", round="prelims"),
+        ],
+    )
+    assert plan["shared_rounds"] == [{"division": novice, "round": "prelims"}]
+    assert {r["title"]: r["round_shared"] for r in rows} == {
+        "Echo": False,
+        "Delta": True,
+    }
+    mine = await client.get(_url(event, "/mine"), headers=dj.headers)
+    assert other.id not in mine.text and "Alpha" not in mine.text
+    # The other DJ sees it too.
+    res = await client.get(_url(event, "/mine"), headers=other.headers)
+    assert [r["title"] for r in res.json()["data"] if r["round_shared"]] == ["Alpha"]
+
+    # A round the import leaves out is kept, and is not the import's to flag.
+    plan, _ = await _put(
+        client, dj, event, [_for(novice, None, "Echo", round="finals")]
+    )
+    assert plan["shared_rounds"] == []
+    # A kept song's round counts when the import does not say it.
+    preview = await client.post(
+        _url(event, "/import/preview"),
+        json={"division": novice, "entries": [{"title": "Delta", "artist": "X"}]},
+        headers=dj.headers,
+    )
+    assert preview.json()["data"]["shared_rounds"] == [
+        {"division": novice, "round": "prelims"}
+    ]
+
+    # An admin asks for the DJ whose list it is.
+    assert not await shared(
+        admin, division=novice, round="finals", on_behalf_of_user_id=dj.id
+    )
+    assert await shared(admin, division=novice, round="finals")
+    assert await shared(manager, division=novice, round="prelims")
+
+    # Gone once only one person has songs there.
+    alpha = next(r["id"] for r in theirs if r["title"] == "Alpha")
+    await client.delete(_url(event, f"/{alpha}"), headers=other.headers)
+    res = await client.get(_url(event, "/mine"), headers=dj.headers)
+    assert not any(r["round_shared"] for r in res.json()["data"])
+
+    for params in ({}, {"division": ""}, {"division": novice, "round": "final"}):
+        res = await client.get(
+            _url(event, "/round-shared"), params=params, headers=dj.headers
+        )
+        assert res.status_code == 400, res.text
 
 
 async def test_add_edit_delete_own_songs_only(
@@ -931,6 +1034,9 @@ async def test_authorization(
     for caller, event_id in ((dancer, event), (coordinator, event), (dj, other_event)):
         for res in (
             await client.get(_url(event_id, "/mine"), headers=caller.headers),
+            await client.get(
+                _url(event_id, "/round-shared?division=x"), headers=caller.headers
+            ),
             await client.post(
                 _url(event_id, "/parse"), json={"text": "a - b"}, headers=caller.headers
             ),
@@ -950,6 +1056,9 @@ async def test_authorization(
             assert res.status_code == 403, (caller.id, res.request.url, res.text)
     for res in (
         await client.get(_url("nope", "/mine"), headers=admin.headers),
+        await client.get(
+            _url("nope", "/round-shared?division=x"), headers=admin.headers
+        ),
         await client.get(_url("nope"), headers=admin.headers),
         await client.post(
             _url("nope", "/parse"), json={"text": "a"}, headers=admin.headers
