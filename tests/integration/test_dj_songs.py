@@ -347,6 +347,78 @@ async def test_a_heat_is_kept_when_not_sent_and_cleared_by_null(
         assert res.status_code == 400, (heat, res.text)
 
 
+async def test_each_round_has_its_own_heats(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, manager, event = await _setup(client, person)
+    intermediate = "Intermediate JnJ"
+    batch = [
+        _for(intermediate, 1, "Alpha", round="prelims"),
+        _for(intermediate, 1, "Bravo", round="semifinals"),
+        # Planned again for the finals: an entry of its own in the same list.
+        _for(intermediate, None, "Alpha", round="finals"),
+    ]
+    res = await client.put(
+        _url(event, "/import"), json={"entries": batch}, headers=dj.headers
+    )
+    assert res.status_code == 200, res.text
+    rows = res.json()["data"]
+    assert [(r["round"], r["heat"], r["title"]) for r in rows] == [
+        ("prelims", 1, "Alpha"),
+        ("semifinals", 1, "Bravo"),
+        ("finals", None, "Alpha"),
+    ]
+    assert [(m["round"], m["heat"]) for m in rows[0]["own_matches"]] == [
+        ("finals", None)
+    ]
+    res = await client.get(_url(event), headers=manager.headers)
+    assert [e["round"] for e in res.json()["data"]["entries"]] == [
+        "prelims",
+        "semifinals",
+        "finals",
+    ]
+
+    # The same heat of another round is a move; a round not sent stays.
+    batch[1] = {**batch[1], "round": "quarterfinals"}
+    del batch[0]["round"]
+    preview = await client.post(
+        _url(event, "/import/preview"), json={"entries": batch}, headers=dj.headers
+    )
+    plan = preview.json()["data"]
+    assert (plan["counts"]["kept"], plan["counts"]["moved"]) == (2, 1)
+    (moved,) = plan["moved"]
+    assert [moved[k] for k in ("id", "from_round", "from_heat", "round", "heat")] == [
+        rows[1]["id"],
+        "semifinals",
+        1,
+        "quarterfinals",
+        1,
+    ]
+    res = await client.put(
+        _url(event, "/import"), json={"entries": batch}, headers=dj.headers
+    )
+    assert [(r["id"], r["round"]) for r in res.json()["data"]] == [
+        (rows[0]["id"], "prelims"),
+        (rows[1]["id"], "quarterfinals"),
+        (rows[2]["id"], "finals"),
+    ]
+
+    url = _url(event, f"/{rows[1]['id']}")
+    res = await client.patch(url, json={"round": "finals"}, headers=dj.headers)
+    assert (res.json()["data"]["round"], res.json()["data"]["heat"]) == ("finals", 1)
+    res = await client.patch(url, json={"round": None}, headers=dj.headers)
+    assert res.json()["data"]["round"] is None
+    for bad in ("Finals", "final", "", 1):
+        res = await client.patch(url, json={"round": bad}, headers=dj.headers)
+        assert res.status_code == 400, (bad, res.text)
+    res = await client.post(
+        _url(event),
+        json={"division": intermediate, "title": "Charlie", "round": "semifinals"},
+        headers=dj.headers,
+    )
+    assert (res.status_code, res.json()["data"]["round"]) == (201, "semifinals")
+
+
 async def test_a_song_given_another_division_goes_to_the_end_of_that_list(
     client: httpx.AsyncClient, person: Callable[..., Any]
 ) -> None:
@@ -435,6 +507,7 @@ async def test_a_person_sees_the_songs_they_planned_twice(
             "id": second["id"],
             "text": "X - espresso (Club Mix)",
             "division": "Intermediate JnJ",
+            "round": None,
             "heat": 3,
         }
     ]
