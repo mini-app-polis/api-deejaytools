@@ -3,7 +3,9 @@
 Each DJ, and each event manager, keeps a list of the songs they plan to play
 at an event, by division, and sees which of them another person at the same
 event also has: only the other entry's song text and how sure the match is,
-never who has it or for which division. The event's managers (and admins)
+never who has it or for which division. They also see when someone else has
+songs for the same round of a division (:func:`_rounds_of_others`), which stops
+nothing. The event's managers (and admins)
 see every list, every match, and the songs one person planned twice.
 
 - Keeping one's own list takes event-scoped ``deejaytools.dj-songs.write``:
@@ -340,6 +342,10 @@ class MySongData(BaseModel):
         ...,
         description="The caller's other entries at the event that may be the same song.",
     )
+    round_shared: bool = Field(
+        ...,
+        description="Whether someone else has songs for its division and round.",
+    )
     created_at: int = Field(..., description="Added, epoch ms.")
     updated_at: int = Field(..., description="Last changed, epoch ms.")
 
@@ -450,6 +456,13 @@ class PlanRemove(PlanSong):
     id: str = Field(..., description="Entry id.")
 
 
+class PlanRound(BaseModel):
+    """A round of a division."""
+
+    division: str = Field(..., description="Division.")
+    round: Round | None = Field(None, description="Round; null for none.")
+
+
 class PlanCounts(BaseModel):
     """How many of each kind."""
 
@@ -471,12 +484,28 @@ class ImportPlanData(BaseModel):
     renamed: list[PlanRename] = Field(..., description="Renamed entries.")
     added: list[PlanAdd] = Field(..., description="New entries.")
     removed: list[PlanRemove] = Field(..., description="Removed entries.")
+    shared_rounds: list[PlanRound] = Field(
+        ...,
+        description="The rounds the import's songs go to that someone else has songs for.",
+    )
 
 
 class ImportPlanResponse(Envelope[ImportPlanData]):
     """An import plan."""
 
     data: ImportPlanData = Field(..., description="The plan.")
+
+
+class RoundSharedData(BaseModel):
+    """Whether someone else has songs for a division and round."""
+
+    shared: bool = Field(..., description="True when another person has some.")
+
+
+class RoundSharedResponse(Envelope[RoundSharedData]):
+    """Whether a round is shared."""
+
+    data: RoundSharedData = Field(..., description="The answer.")
 
 
 class DeletedData(BaseModel):
@@ -581,10 +610,32 @@ def _match_entry(row: DjSongEntry) -> MatchEntry:
     )
 
 
+#: A division, compared ignoring case, and a round (None: songs with none).
+_RoundKey = tuple[str, str | None]
+
+
+def _round_key(division: str, round_: str | None) -> _RoundKey:
+    return division.casefold(), round_
+
+
+async def _rounds_of_others(
+    session: AsyncSession, event_id: str, user_id: str
+) -> set[_RoundKey]:
+    """The rounds anyone but ``user_id`` has songs for at the event. Songs with
+    no round are a group of their own, and heats are not told apart."""
+    found = await session.execute(
+        select(DjSongEntry.division, DjSongEntry.round)
+        .where(DjSongEntry.event_id == event_id, DjSongEntry.user_id != user_id)
+        .distinct()
+    )
+    return {_round_key(division, round_) for division, round_ in found}
+
+
 def _my_song(
     row: DjSongEntry,
     matches: list[dict[str, str]],
     own_matches: list[dict[str, Any]],
+    round_shared: bool,
 ) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -600,6 +651,7 @@ def _my_song(
         "remix": row.remix,
         "matches": matches,
         "own_matches": own_matches,
+        "round_shared": round_shared,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
@@ -608,12 +660,16 @@ def _my_song(
 async def _my_songs(
     session: AsyncSession, event_id: str, user_id: str
 ) -> list[dict[str, Any]]:
-    """The caller's entries with their matches: only the text of other
-    people's, and where each is for the caller's own."""
+    """The caller's entries with their matches (only the text of other
+    people's, and where each is for the caller's own) and whether someone else
+    has songs for the same round."""
     rows = await _event_entries(session, event_id)
     by_id = {row.id: row for row in rows}
     found = matches_by_entry(find_matches([_match_entry(row) for row in rows]))
     mine = [row for row in rows if row.user_id == user_id]
+    others = {
+        _round_key(row.division, row.round) for row in rows if row.user_id != user_id
+    }
     repeated = matches_by_entry(
         find_matches([_match_entry(row) for row in mine], own=True)
     )
@@ -640,7 +696,8 @@ async def _my_songs(
             for other_id, level in repeated.get(row.id, [])
             if (other := by_id[other_id])
         ]
-        out.append(_my_song(row, matches, own_matches))
+        shared = _round_key(row.division, row.round) in others
+        out.append(_my_song(row, matches, own_matches, shared))
     return out
 
 
@@ -796,6 +853,15 @@ class _ListPlan:
             song.round if "round" in sent else row.round,
             song.heat if "heat" in sent else row.heat,
         )
+
+    def rounds(self) -> list[str | None]:
+        """The rounds its songs go to, in order."""
+        rounds: set[str | None] = {
+            self.songs[index].round for index in self.result.added
+        }
+        rounds |= {self.slot(self.rows[id_], index)[0] for id_, index in self.kept}
+        rounds |= {self.slot(self.rows[r.stored_id], r.index)[0] for r in self.renamed}
+        return sorted(rounds, key=lambda name: ROUND_ORDER[name])
 
     def moves(self, stored_id: str, index: int) -> bool:
         """Whether a kept entry is given another round or heat."""
@@ -1041,7 +1107,8 @@ async def parse_dj_songs(
         "song: only that entry's song text and the match level (exact, likely "
         "or possible), never whose it is or its division. own_matches are "
         "the caller's own other entries that may be the same song, with the "
-        "division, round and heat of each. Requires "
+        "division, round and heat of each. round_shared says whether someone "
+        "else has songs for the same division and round, never who. Requires "
         "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses=AUTH,
@@ -1064,6 +1131,43 @@ async def my_dj_songs(
         return _internal(f"dj_songs_mine_failed event={id}", exc)
 
 
+@router.get(
+    "/{id}/dj-songs/round-shared",
+    response_model=RoundSharedResponse,
+    summary="Whether someone else has songs for a division and round",
+    description=(
+        "For the caller to know before adding songs there: whether anyone else "
+        "at the event has songs for the division (compared ignoring case) and "
+        "round, never who or which. Without round, songs with no round. "
+        "Requires deejaytools.dj-songs.write on the event." + ON_BEHALF
+    ),
+    responses={**AUTH, **BODY},
+)
+async def dj_songs_round_shared(
+    id: EventId,
+    request: Request,
+    division: Annotated[
+        str, Query(min_length=1, max_length=200, description="Division.")
+    ],
+    round: Annotated[
+        Round | None, Query(description="Round; absent for songs with none.")
+    ] = None,
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.dj-songs.write", THIS_EVENT)
+    ),
+    on_behalf_of_user_id: OnBehalfOf = None,
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Whether someone else has songs for a round."""
+    await _require_event(session, id)
+    owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
+    try:
+        others = await _rounds_of_others(session, id, owner)
+        return success({"shared": _round_key(division.strip(), round) in others})
+    except SQLAlchemyError as exc:
+        return _internal(f"dj_songs_round_shared_failed event={id}", exc)
+
+
 @router.post(
     "/{id}/dj-songs/import/preview",
     response_model=ImportPlanResponse,
@@ -1073,7 +1177,9 @@ async def my_dj_songs(
         "What PUT .../dj-songs/import would do with the same body, changing "
         "nothing: the caller's entries for each round of a division the import "
         "names kept, given another round or heat, renamed (the same file, or a likely match "
-        "on title and artist), added and removed, and the fingerprint to send with the import. Requires "
+        "on title and artist), added and removed, and the fingerprint to send with the import. shared_rounds are the rounds "
+        "its songs go to that someone else also has songs for, never who: "
+        "they do not stop the import. Requires "
         "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses={**AUTH, **BODY},
@@ -1093,6 +1199,7 @@ async def preview_dj_songs_import(
     owner = await _list_owner(session, request, caller, id, on_behalf_of_user_id)
     try:
         lists = await _plan_import(session, id, owner, body)
+        others = await _rounds_of_others(session, id, owner)
         moved: list[dict[str, Any]] = []
         renamed: list[dict[str, Any]] = []
         added: list[dict[str, Any]] = []
@@ -1149,6 +1256,12 @@ async def preview_dj_songs_import(
                 "renamed": renamed,
                 "added": added,
                 "removed": removed,
+                "shared_rounds": [
+                    {"division": target.division, "round": round_}
+                    for target in lists
+                    for round_ in target.rounds()
+                    if _round_key(target.division, round_) in others
+                ],
             }
         )
     except SQLAlchemyError as exc:

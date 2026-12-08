@@ -145,6 +145,11 @@
       "event-manager",
       "admin"
     ],
+    "GET /v1/events/{id}/dj-songs/round-shared": [
+      "dj",
+      "event-manager",
+      "admin"
+    ],
     "GET /v1/events/{id}/drive-folder": [
       "dj",
       "event-manager",

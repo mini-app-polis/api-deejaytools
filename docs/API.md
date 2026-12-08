@@ -2025,7 +2025,11 @@ Reads a song list exported or copied from DJ software (`mini_app_polis.music.par
 
 ### GET /v1/events/:id/dj-songs/mine
 
-The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, round, heat, position, title, artist, remix, matches, own_matches, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Title (Remix) - Artist`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, round, heat }`: a song planned twice, in the same list or another.
+The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, round, heat, position, title, artist, remix, matches, own_matches, round_shared, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Title (Remix) - Artist`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, round, heat }`: a song planned twice, in the same list or another. `round_shared` is true when someone else at the event has songs for the same division (compared ignoring case) and round, whatever the heat; songs with no round count only against others with none.
+
+### GET /v1/events/:id/dj-songs/round-shared?division=&round=
+
+Whether someone else at the event has songs for a division and round, for the caller to know before adding some: `{ shared }`, as `round_shared` above and nothing about who or which songs. Without `round`, songs with no round. It stops nothing.
 
 ### POST /v1/events/:id/dj-songs/import/preview, PUT /v1/events/:id/dj-songs/import
 
@@ -2063,7 +2067,7 @@ What happens to each entry and song:
 - **Renamed:** the same file whose line changed (retitled in the DJ software), or, among what is left, a likely match on title and artist: it keeps its id and takes the imported values.
 - **Added** and **removed:** the rest. Every entry takes the `level` and `contest_type` its division was first named with (empty is null).
 
-The preview answers `{ fingerprint, counts: { kept, moved, renamed, added, removed }, moved: [{ id, from_round, from_heat, ...song }], renamed: [{ id, position, from: song, to: song, ambiguous }], added: [{ position, ...song }], removed: [{ id, ...song }] }`, where `song` is `{ title, artist, remix, division, round, heat }` and `position` the song's place in `entries`, and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when any round it covers changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
+The preview answers `{ fingerprint, counts: { kept, moved, renamed, added, removed }, moved: [{ id, from_round, from_heat, ...song }], renamed: [{ id, position, from: song, to: song, ambiguous }], added: [{ position, ...song }], removed: [{ id, ...song }], shared_rounds: [{ division, round }] }`, where `song` is `{ title, artist, remix, division, round, heat }` and `position` the song's place in `entries`, and changes nothing. `shared_rounds` are the rounds the import's songs go to that someone else has songs for; they do not stop the import. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when any round it covers changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
 
 ### POST /v1/events/:id/dj-songs
 

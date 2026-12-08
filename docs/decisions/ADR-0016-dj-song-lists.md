@@ -102,6 +102,17 @@ already there, as the registration list import does (`reconcile.py`).
   between people, and, apart from those, the songs one person has planned
   twice: each at every level, possible matches included.
 
+### The same round
+
+- Two people with songs for the same round of a division (contest type
+  included: Novice JnJ is not Novice Strictly) are both told, so they can
+  sort out who plays it. It is a flag and never stops anything: DJs do share
+  a round, by heat for instance, and heats are not compared.
+- Songs with no round count only against others with no round.
+- A DJ learns only that someone else has songs there, never who or which, and
+  only about a round they have songs for, are importing or ask about before
+  adding. Managers have every list, so they see who shares what.
+
 ## Consequences
 
 - Organizers can see duplicates across DJs before the event, and each DJ can
