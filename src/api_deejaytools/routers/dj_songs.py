@@ -761,7 +761,7 @@ def _classify(
     result: Plan, rows: dict[str, DjSongEntry], incoming: list[Incoming[ImportSong]]
 ) -> tuple[list[tuple[str, int]], list[Rename]]:
     """The plan's kept entries split into those left as they are and those
-    whose song was renamed at the source (kept by file path), which take the
+    whose song has a new name at the source (kept by file path), which take the
     imported values like a rename."""
     kept: list[tuple[str, int]] = []
     renamed = list(result.renamed)
