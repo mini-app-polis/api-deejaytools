@@ -318,6 +318,8 @@ Multi-day competition container.
 | `timezone` | `text` | NO | `America/Chicago` | IANA timezone; session timestamps displayed in this zone |
 | `season_year` | `text` | YES | — | Season the event belongs to (e.g. `"2027"`). Set on create from the body or derived from `start_date` (October 1 rollover, [ADR-0011](decisions/ADR-0011-season-year-rolls-over-october-1.md)); **not** recomputed when `start_date` changes. Reads fall back to deriving from `start_date` when null. Decides the Drive year folder for event copies |
 | `series` | `text` | YES | — | Migration 017. The run of events this one is an edition of (e.g. `"The Open"`), set by an admin; stored trimmed, matched case-insensitively. Null = in no series. The submission timeline compares an event with the earlier events of its series |
+| `initial_start_date` | `text` | YES | — | Migration 029. The first day the event was created with, or that an admin last moved it to: what an event manager's date changes are measured from ([ADR-0017](decisions/ADR-0017-buying-an-event.md)). Null: the one it has when an event manager first moves it |
+| `initial_end_date` | `text` | YES | — | Migration 029. The same for the last day |
 | `created_by` | `text` | YES | — | Admin who created the event |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |

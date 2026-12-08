@@ -41,12 +41,18 @@ included. No route asks whether an event was bought.
 So the role no longer means an admin chose the person. Anyone who pays holds
 it, on their event.
 
-A purchase also does not limit what an event can be changed to. A manager can
-move an event's dates, and so could run next year's on the same payment. That
-it is for one edition is in the terms of sale, not enforced: a limit would
-make a bought event behave unlike the others, and get in the way of the
-honest reasons to change a name or a date. An admin can remove an event that
-is misused.
+### An event stays near its dates
+
+An event manager can move an event's first and last day at most 30 days,
+either way, from its initial ones. Otherwise one payment could be moved to
+next year's event, and the year after's.
+
+- It holds for every event and every event manager, bought or not.
+- It is measured from the dates the event was created with, not its current
+  ones, so small moves do not add up.
+- An admin can move an event anywhere, and the dates they set become the
+  initial ones. Past 30 days, a manager asks an admin.
+- The name can be changed freely.
 
 ### Stripe takes the payment
 

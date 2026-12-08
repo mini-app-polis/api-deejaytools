@@ -92,7 +92,7 @@ them global.
   people (the same set `GET /v1/events/:id/people` searches): for anyone
   else the decision is made on roles alone, so only an admin may act.
 - `deejaytools.events.write`: `PATCH` and `DELETE /v1/events/:id` for the
-  event. Creating an event (`POST /v1/events`) names no existing event, so
+  event. An event manager moves its dates at most 30 days (ADR-0017). Creating an event (`POST /v1/events`) names no existing event, so
   it stays admin-only, and an event manager cannot create events. Anyone
   can buy one (ADR-0017).
 - `deejaytools.staff.write` (new): grant and revoke coordinator and DJ on

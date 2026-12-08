@@ -502,6 +502,8 @@ const createEvent = z.object({
 
 **Purpose:** Partially update an event. `season_year` is not recomputed when `start_date` changes. A change that moves the event's Drive folder (`<root>/<season_year>/Events/<name>/`: its name or season) queues a `share_event_folder` Drive job for each of the event's DJs and event managers, so they can read the new folder ([DRIVE.md](./DRIVE.md#job-kinds)).
 
+An event manager may move the first and the last day at most 30 days, either way, from the event's initial ones: the dates it was created with. An admin may move them anywhere, and the dates an admin sets become the initial ones ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)).
+
 **Path params:** `id`
 
 **Query params:** none
@@ -528,6 +530,7 @@ const patchEvent = z.object({
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
 | 400 | `BAD_REQUEST` | start_date must be on or before end_date | Combined dates invalid |
+| 403 | `FORBIDDEN` | An event can move at most 30 days from its initial dates (… to …). Ask an admin to move it further. | An event manager moves a date too far; nothing is saved |
 
 ---
 

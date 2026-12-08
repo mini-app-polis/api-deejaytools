@@ -94,6 +94,9 @@ class Event(Base):
     season_year: Mapped[str | None] = mapped_column(Text)
     # Migration 017: the run of events this one is an edition of; NULL = none.
     series: Mapped[str | None] = mapped_column(Text)
+    # Migration 029: what an event manager's date changes are measured from.
+    initial_start_date: Mapped[str | None] = mapped_column(Text)
+    initial_end_date: Mapped[str | None] = mapped_column(Text)
 
 
 class EventStaffGrant(Base):
