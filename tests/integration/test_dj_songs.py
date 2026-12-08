@@ -419,6 +419,208 @@ async def test_each_round_has_its_own_heats(
     assert (res.status_code, res.json()["data"]["round"]) == (201, "semifinals")
 
 
+async def _put(
+    client: httpx.AsyncClient, dj: Any, event: str, entries: list[dict[str, Any]]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Preview an import, apply that preview, and answer both."""
+    body = {"entries": entries}
+    preview = await client.post(
+        _url(event, "/import/preview"), json=body, headers=dj.headers
+    )
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()["data"]
+    res = await client.put(
+        _url(event, "/import"),
+        json={**body, "fingerprint": plan["fingerprint"]},
+        headers=dj.headers,
+    )
+    assert res.status_code == 200, res.text
+    return plan, res.json()["data"]
+
+
+def _counts(plan: dict[str, Any]) -> tuple[int, ...]:
+    kinds = ("kept", "moved", "renamed", "added", "removed")
+    return tuple(plan["counts"][kind] for kind in kinds)
+
+
+async def test_an_import_replaces_only_the_rounds_it_names(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    novice = "Novice JnJ"
+    _, rows = await _put(
+        client,
+        dj,
+        event,
+        [
+            _for(novice, 1, "Alpha", round="prelims"),
+            _for(novice, 2, "Bravo", round="prelims"),
+            _for(novice, None, "Charlie", round="finals"),
+            _for(novice, None, "Delta", round=None),
+        ],
+    )
+    ids = {r["title"]: r["id"] for r in rows}
+    stamps = {r["title"]: r["updated_at"] for r in rows}
+
+    semis = [_for(novice, None, "Echo", round="semifinals")]
+    plan, rows = await _put(client, dj, event, semis)
+    assert _counts(plan) == (0, 0, 0, 1, 0)
+    assert [(r["position"], r["round"], r["title"]) for r in rows] == [
+        (0, "prelims", "Alpha"),
+        (1, "prelims", "Bravo"),
+        (2, "semifinals", "Echo"),
+        (3, "finals", "Charlie"),
+        (4, None, "Delta"),
+    ]
+    for row in rows:
+        if row["title"] != "Echo":
+            assert row["id"] == ids[row["title"]]
+            assert row["updated_at"] == stamps[row["title"]]
+
+    # Again changes nothing, and keeps a hand edit.
+    echo = next(r["id"] for r in rows if r["title"] == "Echo")
+    res = await client.patch(
+        _url(event, f"/{echo}"), json={"remix": "My Edit"}, headers=dj.headers
+    )
+    assert res.status_code == 200, res.text
+    plan, rows = await _put(client, dj, event, semis)
+    assert _counts(plan) == (1, 0, 0, 0, 0)
+    assert rows[2]["remix"] == "My Edit"
+
+    # Several rounds at once: each is replaced, what is between them stays.
+    plan, rows = await _put(
+        client,
+        dj,
+        event,
+        [
+            _for(novice, None, "Foxtrot", round="finals"),
+            _for(novice, 1, "Alpha", round="prelims"),
+        ],
+    )
+    assert _counts(plan) == (1, 0, 0, 1, 2)
+    assert {r["title"] for r in plan["removed"]} == {"Bravo", "Charlie"}
+    assert [(r["position"], r["title"]) for r in rows] == [
+        (0, "Alpha"),
+        (1, "Echo"),
+        (2, "Foxtrot"),
+        (3, "Delta"),
+    ]
+
+
+async def test_songs_with_no_round_are_a_group_of_their_own(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    novice = "Novice JnJ"
+    _, rows = await _put(
+        client,
+        dj,
+        event,
+        [_for(novice, None, title, round=None) for title in ("Alpha", "Bravo")],
+    )
+    alpha, bravo = (r["id"] for r in rows)
+
+    # The same song imported for a round is that song given its round; the
+    # others with no round stay.
+    finals = [
+        _for(novice, None, "Alpha", round="finals"),
+        _for(novice, None, "Charlie", round="finals"),
+    ]
+    plan, rows = await _put(client, dj, event, finals)
+    assert _counts(plan) == (0, 1, 0, 1, 0)
+    assert (plan["moved"][0]["id"], plan["moved"][0]["from_round"]) == (alpha, None)
+    assert [(r["round"], r["title"]) for r in rows] == [
+        ("finals", "Alpha"),
+        ("finals", "Charlie"),
+        (None, "Bravo"),
+    ]
+    assert (rows[0]["id"], rows[2]["id"]) == (alpha, bravo)
+    plan, _ = await _put(client, dj, event, finals)
+    assert _counts(plan) == (2, 0, 0, 0, 0)
+
+    # Once the round has it, one more with no round is left alone.
+    res = await client.post(
+        _url(event), json={"division": novice, "title": "Alpha"}, headers=dj.headers
+    )
+    assert res.status_code == 201, res.text
+    plan, rows = await _put(client, dj, event, finals)
+    assert _counts(plan) == (2, 0, 0, 0, 0)
+    assert [r["title"] for r in rows if r["round"] is None] == ["Bravo", "Alpha"]
+
+    # Importing songs with no round replaces those, and no round's.
+    plan, rows = await _put(
+        client, dj, event, [_for(novice, None, "Delta", round=None)]
+    )
+    assert _counts(plan) == (0, 0, 0, 1, 2)
+    assert [r["title"] for r in rows] == ["Alpha", "Charlie", "Delta"]
+
+
+async def test_a_song_in_two_rounds_keeps_each_entry_in_its_round(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    novice = "Novice JnJ"
+    prelims = _for(novice, None, "Alpha", round="prelims")
+    finals = _for(novice, None, "Alpha", round="finals")
+    semis = _for(novice, None, "Bravo", round="semifinals")
+    _, rows = await _put(client, dj, event, [prelims, semis])
+    first = rows[0]["id"]
+
+    # Whichever round the list names first.
+    for expected in ((1, 0, 0, 1, 0), (2, 0, 0, 0, 0)):
+        plan, rows = await _put(client, dj, event, [finals, prelims])
+        assert _counts(plan) == expected
+        assert [(r["round"], r["title"]) for r in rows] == [
+            ("prelims", "Alpha"),
+            ("semifinals", "Bravo"),
+            ("finals", "Alpha"),
+        ]
+        assert rows[0]["id"] == first
+
+    # Moved between two rounds that are both imported: the same entry.
+    bravo = rows[1]["id"]
+    plan, rows = await _put(
+        client,
+        dj,
+        event,
+        [
+            prelims,
+            {**semis, "round": "finals"},
+            _for(novice, None, "Charlie", round="semifinals"),
+        ],
+    )
+    assert _counts(plan) == (1, 1, 0, 1, 1)
+    assert plan["moved"][0]["id"] == bravo
+
+
+async def test_a_plan_is_stale_only_when_its_own_rounds_changed(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    _, dj, _, _, event = await _setup(client, person)
+    novice = "Novice JnJ"
+    prelims = [_for(novice, None, "Alpha", round="prelims")]
+    finals = [_for(novice, None, "Bravo", round="finals")]
+    _, rows = await _put(client, dj, event, [*prelims, *finals])
+    ids = {r["title"]: r["id"] for r in rows}
+    preview = await client.post(
+        _url(event, "/import/preview"), json={"entries": finals}, headers=dj.headers
+    )
+    body = {"entries": finals, "fingerprint": preview.json()["data"]["fingerprint"]}
+
+    for title, status in (("Alpha", 200), ("Bravo", 409)):
+        if title == "Bravo":
+            preview = await client.post(
+                _url(event, "/import/preview"), json=body, headers=dj.headers
+            )
+            body["fingerprint"] = preview.json()["data"]["fingerprint"]
+        res = await client.patch(
+            _url(event, f"/{ids[title]}"), json={"remix": "Edit"}, headers=dj.headers
+        )
+        assert res.status_code == 200, res.text
+        res = await client.put(_url(event, "/import"), json=body, headers=dj.headers)
+        assert res.status_code == status, res.text
+
+
 async def test_a_song_given_another_division_goes_to_the_end_of_that_list(
     client: httpx.AsyncClient, person: Callable[..., Any]
 ) -> None:

@@ -18,8 +18,9 @@ reads an export or a paste (``mini_app_polis.music.parse_playlist``) without
 saving anything; the person reviews and fixes the rows; then
 ``POST .../dj-songs/import/preview`` plans what importing them would do, and
 ``PUT .../dj-songs/import`` applies it. Each song says the division, round and
-heat it is for, so one import may cover several divisions; it is the whole list
-for each division it names, and leaves the others alone. Each division goes
+heat it is for, so one import may cover several; it is the whole list for each
+round of a division it names, and leaves the division's other rounds, and other
+divisions, alone. Each division goes
 through the shared reconcile engine (``reconcile.py``): kept entries keep
 their hand edits, a renamed song (the same file, or a likely match) is the
 same entry with its new name, the rest are added or removed.
@@ -29,9 +30,10 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 import sentry_sdk
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -90,6 +92,10 @@ Division = Annotated[str, trimmed(min_length=1, max_length=200)]
 Tag = Annotated[str, trimmed(max_length=100)]
 #: A contest's rounds. Heats are numbered within one.
 Round = Literal["prelims", "quarterfinals", "semifinals", "finals"]
+#: Where each round goes in a division's list; songs with none go last.
+ROUND_ORDER: dict[str | None, int] = {
+    name: place for place, name in enumerate((*get_args(Round), None))
+}
 Heat = Annotated[int, Field(ge=1, le=999)]
 Title = Annotated[str, trimmed(min_length=1, max_length=300)]
 Artist = Annotated[str, trimmed(max_length=300)]
@@ -204,7 +210,11 @@ class ImportSong(ZodModel):
     )
     round: Round | None = Field(
         None,
-        description="Round; null for none. Absent: a kept song keeps its round.",
+        description=(
+            "Round; null for none. The import replaces only the rounds its songs "
+            "name. Absent on any of a division's songs: it replaces the "
+            "division's whole list, and a kept song keeps its round."
+        ),
     )
     heat: Heat | None = Field(
         None,
@@ -223,7 +233,7 @@ class ImportSong(ZodModel):
 
 class ImportBody(ZodModel):
     """Body of ``PUT .../dj-songs/import`` and of its preview: the whole list,
-    in order, for each division it names."""
+    in order, for each round of a division it names."""
 
     division: Division | None = Field(
         None,
@@ -237,7 +247,9 @@ class ImportBody(ZodModel):
         None, description="Contest type, as the event names it (e.g. Jack & Jill)."
     )
     entries: list[ImportSong] = Field(
-        ..., max_length=MAX_ENTRIES, description="The whole list, in order."
+        ...,
+        max_length=MAX_ENTRIES,
+        description="The whole list of each round of a division named, in order.",
     )
     fingerprint: Annotated[str, trimmed(max_length=128)] | None = Field(
         None,
@@ -715,6 +727,9 @@ class _ListPlan:
     positions: list[int] = field(default_factory=list)
     """Each song's position in the whole import."""
     rows: dict[str, DjSongEntry] = field(default_factory=dict)
+    """The entries it reconciles with, by id."""
+    others: list[DjSongEntry] = field(default_factory=list)
+    """The division's entries it leaves alone, in order."""
     kept: list[tuple[str, int]] = field(default_factory=list)
     renamed: list[Rename] = field(default_factory=list)
     result: Plan = field(default_factory=Plan)
@@ -723,6 +738,49 @@ class _ListPlan:
         """The identity across re-imports of the song at ``index``."""
         song = self.songs[index]
         return import_key(song.title, song.artist, song.path)
+
+    def cover(self, rows: list[DjSongEntry]) -> None:
+        """Split the division's entries into those the songs replace, which are
+        the ones in the rounds they name, and the others.
+
+        Songs with no round are a group like a round, except that one of them
+        is taken into a named round that has the same song and lacks an entry
+        for it: it is that song given its round, not a second one. With no
+        songs, or one that does not say its round, the whole list is replaced.
+        """
+        covered = rows
+        if self.songs and all("round" in s.model_fields_set for s in self.songs):
+            rounds = {song.round for song in self.songs}
+            covered = [row for row in rows if row.round in rounds]
+            if None not in rounds:
+                lacking = Counter(self.key(index) for index in range(len(self.songs)))
+                lacking.subtract(row.import_key for row in covered)
+                for row in rows:
+                    if row.round is None and lacking[row.import_key] > 0:
+                        lacking[row.import_key] -= 1
+                        covered.append(row)
+        self.rows = {row.id: row for row in covered}
+        self.others = [row for row in rows if row.id not in self.rows]
+
+    def place(self) -> list[int]:
+        """Each song's position in the division's list, giving the entries left
+        alone theirs: the import's order, or, around other rounds, round by
+        round."""
+        if not self.others:
+            return list(range(len(self.songs)))
+        # cover: with entries left alone, every song says its round.
+        order: list[tuple[int, DjSongEntry | int]] = [
+            *((ROUND_ORDER[row.round], row) for row in self.others),
+            *((ROUND_ORDER[song.round], i) for i, song in enumerate(self.songs)),
+        ]
+        order.sort(key=lambda item: item[0])
+        places = [0] * len(self.songs)
+        for position, (_, item) in enumerate(order):
+            if isinstance(item, int):
+                places[item] = position
+            else:
+                item.position = position
+        return places
 
     def slot(self, row: DjSongEntry, index: int) -> _Slot:
         """The round and heat ``row`` has once it takes the song at ``index``."""
@@ -777,13 +835,18 @@ async def _plan_import(
     two contests, and each is its own entry."""
     lists = _lists(body)
     for target in lists:
-        rows = await _division_list(session, event_id, user_id, target.division)
+        target.cover(await _division_list(session, event_id, user_id, target.division))
         incoming = [
             Incoming(key=target.key(index), item=song)
             for index, song in enumerate(target.songs)
         ]
-        target.rows = {row.id: row for row in rows}
-        target.result = plan(_stored(rows), incoming, _rename, split=body.split)
+        target.result = plan(
+            _stored(list(target.rows.values())),
+            incoming,
+            _rename,
+            split=body.split,
+            prefer=lambda row, song: row.round == song.round,
+        )
         target.kept, target.renamed = _classify(target.result, target.rows, incoming)
     return lists
 
@@ -828,11 +891,12 @@ def _plan_song(
 async def _apply_list(
     session: AsyncSession, event_id: str, user_id: str, target: _ListPlan, now: int
 ) -> None:
-    """Make one division's list what its plan says, in the import's order."""
+    """Make one division's list what its plan says."""
+    places = target.place()
     for stored_id, index in target.kept:
         row = target.rows[stored_id]
         row.round, row.heat = target.slot(row, index)
-        row.position = index
+        row.position = places[index]
         row.division = target.division
         row.level = target.level
         row.contest_type = target.contest_type
@@ -841,7 +905,7 @@ async def _apply_list(
         song = target.songs[rename.index]
         row = target.rows[rename.stored_id]
         row.round, row.heat = target.slot(row, rename.index)
-        row.position = rename.index
+        row.position = places[rename.index]
         row.division = target.division
         row.level = target.level
         row.contest_type = target.contest_type
@@ -865,7 +929,7 @@ async def _apply_list(
                 contest_type=target.contest_type,
                 round=song.round,
                 heat=song.heat,
-                position=index,
+                position=places[index],
                 title=song.title,
                 artist=song.artist,
                 remix=song.remix,
@@ -1001,8 +1065,8 @@ async def my_dj_songs(
     summary="Preview importing the caller's songs",
     description=(
         "What PUT .../dj-songs/import would do with the same body, changing "
-        "nothing: the caller's entries for each division the import names "
-        "kept, given another round or heat, renamed (the same file, or a likely match "
+        "nothing: the caller's entries for each round of a division the import "
+        "names kept, given another round or heat, renamed (the same file, or a likely match "
         "on title and artist), added and removed, and the fingerprint to send with the import. Requires "
         "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
@@ -1091,10 +1155,13 @@ async def preview_dj_songs_import(
     summary="Import the caller's songs",
     description=(
         "Each song names the division, round and heat it is for (or takes the "
-        "import's division). Replaces the caller's list for each division "
-        "named with its songs, in order, as the preview plans it: kept entries keep their hand edits, renamed "
+        "import's division). Replaces the caller's list for each round of a "
+        "division named, and leaves the division's other rounds alone; songs "
+        "with no round are a group of their own, but one that is also in the "
+        "import for a round is given that round. When a song leaves its round "
+        "out, its division's whole list is replaced. As the preview plans it: kept entries keep their hand edits, renamed "
         "ones take the imported name, the rest are added or removed. Only the "
-        "caller's own entries for those divisions are touched. With the "
+        "caller's own entries for those rounds are touched. With the "
         "preview's fingerprint, a list changed since is refused (409); split "
         "turns proposed renames into a remove and an add. Answers the "
         "caller's whole list at the event, as GET .../dj-songs/mine. Requires "

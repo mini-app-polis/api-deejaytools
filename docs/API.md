@@ -2051,13 +2051,19 @@ const importBody = z.object({
 });
 ```
 
-Each song says the division, round and heat it is for (heats are numbered within a round), so one import may cover several; a song that names no division takes the import's, and one or the other is required (400). `entries` is the caller's **whole** list, in order, for each division it names (compared ignoring case); the import's own `division` with no songs empties that list, and divisions not named are left alone. Each division's songs are reconciled with the caller's entries for it (the shared reconcile engine), as the preview shows:
+Each song says the division, round and heat it is for (heats are numbered within a round), so one import may cover several; a song that names no division takes the import's, and one or the other is required (400). `entries` is the caller's **whole** list, in order, for each round of a division it names (divisions are compared ignoring case); the division's other rounds, and divisions not named, are left alone. Those songs are reconciled with the caller's entries for the same rounds (the shared reconcile engine), as the preview shows below.
 
-- **Kept:** an entry whose identity matches (its file path when the list carries one, else its normalized title and artist as imported) keeps its id and its hand edits, as long as its line is unchanged. It takes the song's `round` and `heat`: one given another of either is counted as **moved** rather than kept, `null` clears it, and one not sent stays as it is.
+- **No round:** songs with `round: null` are a group like a round. The exception: an entry with no round whose song is imported for a round that has no entry for it is given that round (**moved**).
+- **`round` left out** of any of a division's songs: the import is the division's whole list, every round of it. So is the import's own `division` with no songs, which empties that list.
+- **Order:** the import's, or, when some of the division's rounds are left alone, round by round (prelims to finals, then songs with no round), each in its own order.
+
+What happens to each entry and song:
+
+- **Kept:** an entry whose identity matches (its file path when the list carries one, else its normalized title and artist as imported) keeps its id and its hand edits, as long as its line is unchanged. It takes the song's `round` and `heat`: one given another of either is counted as **moved** rather than kept, `null` clears it, and one not sent stays as it is. A song in several rounds keeps the entry of each.
 - **Renamed:** the same file whose line changed (retitled in the DJ software), or, among what is left, a likely match on title and artist: it keeps its id and takes the imported values.
 - **Added** and **removed:** the rest. Every entry takes the `level` and `contest_type` its division was first named with (empty is null).
 
-The preview answers `{ fingerprint, counts: { kept, moved, renamed, added, removed }, moved: [{ id, from_round, from_heat, ...song }], renamed: [{ id, position, from: song, to: song, ambiguous }], added: [{ position, ...song }], removed: [{ id, ...song }] }`, where `song` is `{ title, artist, remix, division, round, heat }` and `position` the song's place in `entries`, and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when any list it covers changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
+The preview answers `{ fingerprint, counts: { kept, moved, renamed, added, removed }, moved: [{ id, from_round, from_heat, ...song }], renamed: [{ id, position, from: song, to: song, ambiguous }], added: [{ position, ...song }], removed: [{ id, ...song }] }`, where `song` is `{ title, artist, remix, division, round, heat }` and `position` the song's place in `entries`, and changes nothing. The import answers the caller's whole list at the event, as `GET .../mine`; sent with the preview's `fingerprint`, it is refused when any round it covers changed since (409 `conflict`). `split` names proposed renames to remove and add instead. The activity feed records the import's counts.
 
 ### POST /v1/events/:id/dj-songs
 

@@ -48,6 +48,17 @@ def test_repeated_keys_are_reused_in_order() -> None:
     assert result.removed == ["s2"]
 
 
+def test_repeated_keys_keep_the_preferred_pair_first() -> None:
+    stored = [
+        Stored(id=f"s{i}", key="a", version="1", item=p) for i, p in enumerate("xyz")
+    ]
+    incoming = [Incoming(key="a", item=p) for p in "wzx"]
+    result = plan(stored, incoming, _never, prefer=lambda s, i: s == i)
+    # z and x meet their own; w takes what is left.
+    assert result.kept == [("s1", 0), ("s2", 1), ("s0", 2)]
+    assert (result.added, result.removed) == ([], [])
+
+
 def test_rename_pairs_leftovers_best_score_first() -> None:
     # "apple" was retitled "apples"; "avocado" is new; "banana" was removed.
     result = plan(
