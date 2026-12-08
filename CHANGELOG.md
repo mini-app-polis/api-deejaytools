@@ -1,3 +1,12 @@
+# [1.61.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.60.1...v1.61.0) (2026-12-08)
+
+
+### Features
+
+* **dj-songs:** flag a round another DJ has songs for ([b61c7b2](https://github.com/mini-app-polis/api-deejaytools/commit/b61c7b29c928712d80972ba6a223c12c02d79a3f))
+* **dj-songs:** replace only the rounds an import names ([f2319c5](https://github.com/mini-app-polis/api-deejaytools/commit/f2319c521f09be9ced233511c5ece1d972296651))
+* **dj-songs:** show songs title first, and managers each DJ's repeats ([72f0262](https://github.com/mini-app-polis/api-deejaytools/commit/72f02620addea1d4700d71913ab7eb0697ebd5e2))
+
 ## [1.60.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.60.0...v1.60.1) (2026-12-08)
 
 
