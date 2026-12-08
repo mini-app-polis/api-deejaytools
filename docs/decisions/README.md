@@ -28,3 +28,5 @@ ADR in another repository is cited with that repository's name first, as in
 | [ADR-0013](ADR-0013-event-capacity-target.md) | The event capacity target is thousands of dancers behind one IP |
 | [ADR-0014](ADR-0014-rate-limit-windows-in-postgres.md) | Rate-limit windows are kept in Postgres, shared by every worker |
 | [ADR-0015](ADR-0015-fx-music.md) | FX music: a shared pool for event staff, copied into events |
+| [ADR-0016](ADR-0016-dj-song-lists.md) | DJ song lists: planning coordination across an event's DJs |
+| [ADR-0017](ADR-0017-buying-an-event.md) | Buying an event: paid through Stripe, run by its event manager |

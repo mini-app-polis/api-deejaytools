@@ -6,7 +6,7 @@ files.
 
 The decisions behind it are in [docs/decisions/](docs/decisions/):
 ADR-0007 (the service), ADR-0008 (authorization), ADR-0009 (migrations),
-ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles) and ADR-0016 (DJ song lists).
+ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles), ADR-0016 (DJ song lists) and ADR-0017 (buying an event).
 The behavior spec is ADR-0006 and [docs/API.md](docs/API.md),
 [docs/SCHEMA.md](docs/SCHEMA.md), [docs/DRIVE.md](docs/DRIVE.md) and
 [docs/AUDIO-TAGGING.md](docs/AUDIO-TAGGING.md). See
