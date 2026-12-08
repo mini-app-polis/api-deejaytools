@@ -17,8 +17,8 @@ A list comes in from the person's DJ software: ``POST .../dj-songs/parse``
 reads an export or a paste (``mini_app_polis.music.parse_playlist``) without
 saving anything; the person reviews and fixes the rows; then
 ``POST .../dj-songs/import/preview`` plans what importing them would do, and
-``PUT .../dj-songs/import`` applies it. Each song says the division and heat
-it is for, so one import may cover several divisions; it is the whole list
+``PUT .../dj-songs/import`` applies it. Each song says the division, round and
+heat it is for, so one import may cover several divisions; it is the whole list
 for each division it names, and leaves the others alone. Each division goes
 through the shared reconcile engine (``reconcile.py``): kept entries keep
 their hand edits, a renamed song (the same file, or a likely match) is the
@@ -31,7 +31,7 @@ import hashlib
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Literal
 
 import sentry_sdk
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -88,6 +88,8 @@ STALE_PLAN_MESSAGE = (
 
 Division = Annotated[str, trimmed(min_length=1, max_length=200)]
 Tag = Annotated[str, trimmed(max_length=100)]
+#: A contest's rounds. Heats are numbered within one.
+Round = Literal["prelims", "quarterfinals", "semifinals", "finals"]
 Heat = Annotated[int, Field(ge=1, le=999)]
 Title = Annotated[str, trimmed(min_length=1, max_length=300)]
 Artist = Annotated[str, trimmed(max_length=300)]
@@ -188,7 +190,7 @@ class ParsedListResponse(Envelope[ParsedListData]):
 class ImportSong(ZodModel):
     """One song of an import, as the person reviewed it, and what it is for."""
 
-    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"round", "heat"})
 
     division: Division | None = Field(
         None, description="The division it is for. Absent: the import's."
@@ -199,6 +201,10 @@ class ImportSong(ZodModel):
     contest_type: Tag | None = Field(
         None,
         description="Contest type, as the event names it. Read with division.",
+    )
+    round: Round | None = Field(
+        None,
+        description="Round; null for none. Absent: a kept song keeps its round.",
     )
     heat: Heat | None = Field(
         None,
@@ -255,11 +261,12 @@ class ImportBody(ZodModel):
 class AddBody(ZodModel):
     """Body of ``POST .../dj-songs``: one song added by hand."""
 
-    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"round", "heat"})
 
     division: Division = Field(..., description="Division.")
     level: Tag | None = Field(None, description="Level.")
     contest_type: Tag | None = Field(None, description="Contest type.")
+    round: Round | None = Field(None, description="Round; null for none.")
     heat: Heat | None = Field(None, description="Heat number; null for none.")
     title: Title = Field(..., description="Title.")
     artist: Artist = Field("", description="Artist.")
@@ -269,11 +276,12 @@ class AddBody(ZodModel):
 class PatchBody(ZodModel):
     """Body of ``PATCH .../dj-songs/{entry_id}``: fields not sent stay."""
 
-    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"heat"})
+    _NULLABLE: ClassVar[frozenset[str]] = frozenset({"round", "heat"})
 
     division: Division | None = Field(None, description="Division.")
     level: Tag | None = Field(None, description="Level; empty clears it.")
     contest_type: Tag | None = Field(None, description="Contest type; empty clears it.")
+    round: Round | None = Field(None, description="Round; null clears it.")
     heat: Heat | None = Field(None, description="Heat number; null clears it.")
     title: Title | None = Field(None, description="Title.")
     artist: Artist | None = Field(None, description="Artist.")
@@ -294,6 +302,7 @@ class OwnMatch(BaseModel):
     id: str = Field(..., description="The other entry's id.")
     text: str = Field(..., description="The other entry's song text.")
     division: str = Field(..., description="The division it is for.")
+    round: Round | None = Field(None, description="Round; null for none.")
     heat: int | None = Field(None, description="Heat number; null for none.")
 
 
@@ -305,6 +314,7 @@ class MySongData(BaseModel):
     division: str = Field(..., description="Division.")
     level: str | None = Field(None, description="Level.")
     contest_type: str | None = Field(None, description="Contest type.")
+    round: Round | None = Field(None, description="Round; null for none.")
     heat: int | None = Field(None, description="Heat number; null for none.")
     position: int = Field(..., description="Order within the division's list, from 0.")
     title: str = Field(..., description="Title.")
@@ -349,6 +359,7 @@ class EventSongData(BaseModel):
     division: str = Field(..., description="Division.")
     level: str | None = Field(None, description="Level.")
     contest_type: str | None = Field(None, description="Contest type.")
+    round: Round | None = Field(None, description="Round; null for none.")
     heat: int | None = Field(None, description="Heat number; null for none.")
     position: int = Field(..., description="Order within that list's division.")
     title: str = Field(..., description="Title.")
@@ -387,13 +398,15 @@ class PlanSong(BaseModel):
     artist: str = Field(..., description="Artist.")
     remix: str = Field(..., description="Remix.")
     division: str = Field(..., description="The division it is for.")
+    round: Round | None = Field(None, description="Round; null for none.")
     heat: int | None = Field(None, description="Heat number; null for none.")
 
 
 class PlanMove(PlanSong):
-    """An entry the import leaves as it is but for its heat."""
+    """An entry the import leaves as it is but for its round or heat."""
 
     id: str = Field(..., description="Entry id.")
+    from_round: Round | None = Field(None, description="Its round now; null for none.")
     from_heat: int | None = Field(None, description="Its heat now; null for none.")
 
 
@@ -423,7 +436,7 @@ class PlanCounts(BaseModel):
     """How many of each kind."""
 
     kept: int = Field(..., description="Unchanged.")
-    moved: int = Field(..., description="Unchanged but for their heat.")
+    moved: int = Field(..., description="Unchanged but for their round or heat.")
     renamed: int = Field(..., description="Renamed.")
     added: int = Field(..., description="New.")
     removed: int = Field(..., description="Removed.")
@@ -434,7 +447,9 @@ class ImportPlanData(BaseModel):
 
     fingerprint: str = Field(..., description="Send back with the import.")
     counts: PlanCounts = Field(..., description="How many of each kind.")
-    moved: list[PlanMove] = Field(..., description="Entries given another heat.")
+    moved: list[PlanMove] = Field(
+        ..., description="Entries given another round or heat."
+    )
     renamed: list[PlanRename] = Field(..., description="Renamed entries.")
     added: list[PlanAdd] = Field(..., description="New entries.")
     removed: list[PlanRemove] = Field(..., description="Removed entries.")
@@ -559,6 +574,7 @@ def _my_song(
         "division": row.division,
         "level": row.level,
         "contest_type": row.contest_type,
+        "round": row.round,
         "heat": row.heat,
         "position": row.position,
         "title": row.title,
@@ -600,6 +616,7 @@ async def _my_songs(
                 "id": other.id,
                 "text": song_text(other.title, other.artist, other.remix),
                 "division": other.division,
+                "round": other.round,
                 "heat": other.heat,
             }
             for other_id, level in repeated.get(row.id, [])
@@ -682,6 +699,10 @@ def _classify(
     return kept, renamed
 
 
+#: A song's round and heat.
+_Slot = tuple[str | None, int | None]
+
+
 @dataclass
 class _ListPlan:
     """What an import does to one division's list."""
@@ -703,15 +724,19 @@ class _ListPlan:
         song = self.songs[index]
         return import_key(song.title, song.artist, song.path)
 
-    def heat(self, row: DjSongEntry, index: int) -> int | None:
-        """The heat ``row`` has once it takes the song at ``index``."""
+    def slot(self, row: DjSongEntry, index: int) -> _Slot:
+        """The round and heat ``row`` has once it takes the song at ``index``."""
         song = self.songs[index]
-        return song.heat if "heat" in song.model_fields_set else row.heat
+        sent = song.model_fields_set
+        return (
+            song.round if "round" in sent else row.round,
+            song.heat if "heat" in sent else row.heat,
+        )
 
     def moves(self, stored_id: str, index: int) -> bool:
-        """Whether a kept entry is given another heat."""
+        """Whether a kept entry is given another round or heat."""
         row = self.rows[stored_id]
-        return self.heat(row, index) != row.heat
+        return self.slot(row, index) != (row.round, row.heat)
 
 
 def _lists(body: ImportBody) -> list[_ListPlan]:
@@ -787,13 +812,15 @@ def _import_counts(lists: Iterable[_ListPlan]) -> dict[str, int]:
 
 
 def _plan_song(
-    song: DjSongEntry | ImportSong, division: str, heat: int | None
+    song: DjSongEntry | ImportSong, division: str, slot: _Slot
 ) -> dict[str, Any]:
+    round_, heat = slot
     return {
         "title": song.title,
         "artist": song.artist,
         "remix": song.remix,
         "division": division,
+        "round": round_,
         "heat": heat,
     }
 
@@ -804,7 +831,7 @@ async def _apply_list(
     """Make one division's list what its plan says, in the import's order."""
     for stored_id, index in target.kept:
         row = target.rows[stored_id]
-        row.heat = target.heat(row, index)
+        row.round, row.heat = target.slot(row, index)
         row.position = index
         row.division = target.division
         row.level = target.level
@@ -813,7 +840,7 @@ async def _apply_list(
     for rename in target.renamed:
         song = target.songs[rename.index]
         row = target.rows[rename.stored_id]
-        row.heat = target.heat(row, rename.index)
+        row.round, row.heat = target.slot(row, rename.index)
         row.position = rename.index
         row.division = target.division
         row.level = target.level
@@ -836,6 +863,7 @@ async def _apply_list(
                 division=target.division,
                 level=target.level,
                 contest_type=target.contest_type,
+                round=song.round,
                 heat=song.heat,
                 position=index,
                 title=song.title,
@@ -943,7 +971,7 @@ async def parse_dj_songs(
         "song: only that entry's song text and the match level (exact, likely "
         "or possible), never whose it is or its division. own_matches are "
         "the caller's own other entries that may be the same song, with the "
-        "division and heat of each. Requires "
+        "division, round and heat of each. Requires "
         "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
     responses=AUTH,
@@ -974,7 +1002,7 @@ async def my_dj_songs(
     description=(
         "What PUT .../dj-songs/import would do with the same body, changing "
         "nothing: the caller's entries for each division the import names "
-        "kept, given another heat, renamed (the same file, or a likely match "
+        "kept, given another round or heat, renamed (the same file, or a likely match "
         "on title and artist), added and removed, and the fingerprint to send with the import. Requires "
         "deejaytools.dj-songs.write on the event." + ON_BEHALF
     ),
@@ -1007,8 +1035,9 @@ async def preview_dj_songs_import(
                     moved.append(
                         {
                             "id": stored_id,
+                            "from_round": row.round,
                             "from_heat": row.heat,
-                            **_plan_song(row, target.division, target.heat(row, index)),
+                            **_plan_song(row, target.division, target.slot(row, index)),
                         }
                     )
             for r in target.renamed:
@@ -1017,11 +1046,11 @@ async def preview_dj_songs_import(
                     {
                         "id": r.stored_id,
                         "position": target.positions[r.index],
-                        "from": _plan_song(row, row.division, row.heat),
+                        "from": _plan_song(row, row.division, (row.round, row.heat)),
                         "to": _plan_song(
                             target.songs[r.index],
                             target.division,
-                            target.heat(row, r.index),
+                            target.slot(row, r.index),
                         ),
                         "ambiguous": r.stored_id in ambiguous,
                     }
@@ -1031,13 +1060,16 @@ async def preview_dj_songs_import(
                 added.append(
                     {
                         "position": target.positions[index],
-                        **_plan_song(song, target.division, song.heat),
+                        **_plan_song(song, target.division, (song.round, song.heat)),
                     }
                 )
             for stored_id in target.result.removed:
                 row = target.rows[stored_id]
                 removed.append(
-                    {"id": stored_id, **_plan_song(row, row.division, row.heat)}
+                    {
+                        "id": stored_id,
+                        **_plan_song(row, row.division, (row.round, row.heat)),
+                    }
                 )
         return success(
             {
@@ -1058,7 +1090,7 @@ async def preview_dj_songs_import(
     response_model=MySongListResponse,
     summary="Import the caller's songs",
     description=(
-        "Each song names the division and heat it is for (or takes the "
+        "Each song names the division, round and heat it is for (or takes the "
         "import's division). Replaces the caller's list for each division "
         "named with its songs, in order, as the preview plans it: kept entries keep their hand edits, renamed "
         "ones take the imported name, the rest are added or removed. Only the "
@@ -1148,6 +1180,7 @@ async def add_dj_song(
             division=body.division,
             level=_blank_to_none(body.level),
             contest_type=_blank_to_none(body.contest_type),
+            round=body.round,
             heat=body.heat,
             position=await _next_position(session, id, owner, body.division),
             title=body.title,
@@ -1175,7 +1208,7 @@ async def add_dj_song(
     summary="Edit one of the caller's songs",
     description=(
         "Changes the fields sent; the rest stay. An empty level or contest "
-        "type, or a null heat, clears it; another division puts it at the "
+        "type, or a null round or heat, clears it; another division puts it at the "
         "end of that list. Only the song's owner may change it (403 for "
         "anyone else's). Its identity across re-imports is unchanged, so a "
         "hand edit survives importing the list again. Requires "
@@ -1208,6 +1241,8 @@ async def patch_dj_song(
             row.level = _blank_to_none(body.level)
         if "contest_type" in sent:
             row.contest_type = _blank_to_none(body.contest_type)
+        if "round" in sent:
+            row.round = body.round
         if "heat" in sent:
             row.heat = body.heat
         if "title" in sent and body.title is not None:
@@ -1306,6 +1341,7 @@ async def event_dj_songs(
                 "division": row.division,
                 "level": row.level,
                 "contest_type": row.contest_type,
+                "round": row.round,
                 "heat": row.heat,
                 "position": row.position,
                 "title": row.title,
