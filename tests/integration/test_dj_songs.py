@@ -743,6 +743,61 @@ async def test_a_person_sees_the_songs_they_planned_twice(
     assert [m["level"] for m in data["own_matches"]] == ["exact", "possible"]
 
 
+async def test_a_song_is_checked_before_it_is_on_a_list(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    admin, dj, other, _, event = await _setup(client, person)
+
+    async def check(caller: Any, **params: str) -> Any:
+        res = await client.get(
+            _url(event, "/check"), params=params, headers=caller.headers
+        )
+        assert res.status_code == 200, res.text
+        return res.json()["data"]
+
+    nothing = {"matches": [], "own_matches": []}
+    assert await check(dj, title="Espresso", artist="X") == nothing
+    await _put(
+        client, other, event, [_for("Novice JnJ", 1, "Espresso", round="finals")]
+    )
+    _, (own,) = await _put(
+        client, dj, event, [_for("Masters JnJ", 2, "Danger", round="prelims")]
+    )
+
+    # Someone else's: the song's text and the level, and nothing more.
+    found = await check(dj, title=" espresso ", artist="x")
+    assert found == {
+        "matches": [{"level": "exact", "text": "Espresso - X"}],
+        "own_matches": [],
+    }
+    for title in ("Espresso", "Espreso"):
+        found = await check(dj, title=title)
+        assert [m["level"] for m in found["matches"]] == ["possible"]
+    # One's own, with where it is.
+    assert await check(dj, title="Danger", artist="X") == {
+        "matches": [],
+        "own_matches": [
+            {
+                "level": "exact",
+                "id": own["id"],
+                "text": "Danger - X",
+                "division": "Masters JnJ",
+                "round": "prelims",
+                "heat": 2,
+            }
+        ],
+    }
+    # An admin checks for the DJ whose list it is.
+    theirs = await check(admin, title="Danger", artist="X", on_behalf_of_user_id=dj.id)
+    assert theirs["matches"] == [] and len(theirs["own_matches"]) == 1
+    assert len((await check(admin, title="Danger", artist="X"))["matches"]) == 1
+    assert await db.fetchval("SELECT count(*) FROM dj_song_entries") == 2
+
+    for params in ({}, {"title": "  "}, {"title": "x" * 301}):
+        res = await client.get(_url(event, "/check"), params=params, headers=dj.headers)
+        assert res.status_code == 400, res.text
+
+
 async def test_a_round_someone_else_has_songs_for_is_flagged_and_stops_nothing(
     client: httpx.AsyncClient, person: Callable[..., Any]
 ) -> None:
@@ -1037,6 +1092,7 @@ async def test_authorization(
             await client.get(
                 _url(event_id, "/round-shared?division=x"), headers=caller.headers
             ),
+            await client.get(_url(event_id, "/check?title=x"), headers=caller.headers),
             await client.post(
                 _url(event_id, "/parse"), json={"text": "a - b"}, headers=caller.headers
             ),
@@ -1059,6 +1115,7 @@ async def test_authorization(
         await client.get(
             _url("nope", "/round-shared?division=x"), headers=admin.headers
         ),
+        await client.get(_url("nope", "/check?title=x"), headers=admin.headers),
         await client.get(_url("nope"), headers=admin.headers),
         await client.post(
             _url("nope", "/parse"), json={"text": "a"}, headers=admin.headers

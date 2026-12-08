@@ -15,6 +15,8 @@ database or HTTP code.
   (:func:`mini_app_polis.music.match_level`). Matching is across the whole
   event for now; :data:`MATCH_SCOPE` is the one place that changes when it
   is limited to the same level or contest type.
+- :func:`matches_of`: the entries that look like one song, to check it before
+  it is on anyone's list.
 """
 
 from __future__ import annotations
@@ -83,6 +85,10 @@ def rename_score(stored: SongRef, incoming: SongRef) -> float | None:
     if level is MatchLevel.LIKELY:
         return LIKELY_SCORE
     return None
+
+
+#: Match levels, strongest first.
+_STRENGTH = {MatchLevel.EXACT: 0, MatchLevel.LIKELY: 1, MatchLevel.POSSIBLE: 2}
 
 
 @dataclass(frozen=True)
@@ -160,11 +166,28 @@ def find_matches(
                     continue
                 ids = (a.id, b.id) if a.id < b.id else (b.id, a.id)
                 found[ids] = level
-    order = {MatchLevel.EXACT: 0, MatchLevel.LIKELY: 1, MatchLevel.POSSIBLE: 2}
     return sorted(
         (Match(a, b, level) for (a, b), level in found.items()),
-        key=lambda m: (order[m.level], m.a, m.b),
+        key=lambda m: (_STRENGTH[m.level], m.a, m.b),
     )
+
+
+def matches_of(
+    title: str, artist: str, entries: Iterable[MatchEntry]
+) -> list[tuple[str, MatchLevel]]:
+    """The entries that may be the song ``title`` by ``artist``, strongest
+    first: each one's id and the level. Without an artist, a song with the same
+    or nearly the same title is a possible match, whoever it is by."""
+    found: list[tuple[str, MatchLevel]] = []
+    for entry in entries:
+        any_artist = bool(entry.artist) and not artist
+        level = match_level(
+            (title, entry.artist if any_artist else artist),
+            (entry.title, entry.artist),
+        )
+        if level is not MatchLevel.NONE:
+            found.append((entry.id, MatchLevel.POSSIBLE if any_artist else level))
+    return sorted(found, key=lambda match: _STRENGTH[match[1]])
 
 
 def matches_by_entry(

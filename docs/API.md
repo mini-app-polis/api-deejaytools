@@ -2027,6 +2027,10 @@ Reads a song list exported or copied from DJ software (`mini_app_polis.music.par
 
 The caller's entries at the event, by division then position: `{ id, event_id, division, level, contest_type, round, heat, position, title, artist, remix, matches, own_matches, round_shared, created_at, updated_at }`. `matches` lists other people's entries at the event that may be the same song, as `{ level, text }`: only the match level and the other entry's song text (`Title (Remix) - Artist`), never who has it, its division or its file path. `own_matches` lists the caller's own other entries at the event that may be the same song, as `{ level, id, text, division, round, heat }`: a song planned twice, in the same list or another. `round_shared` is true when someone else at the event has songs for the same division (compared ignoring case) and round, whatever the heat; songs with no round count only against others with none.
 
+### GET /v1/events/:id/dj-songs/check?title=&artist=
+
+Whether a song is already on a list at the event, for the caller to know before planning it; saves nothing. `{ matches, own_matches }`, each as `GET .../mine` lists them, strongest first: other people's entries as `{ level, text }` only, and the caller's own with the division, round and heat. `artist` may be left out; a song with the same or nearly the same title is then a possible match. **Errors:** 400 `VALIDATION_ERROR` for a blank `title`.
+
 ### GET /v1/events/:id/dj-songs/round-shared?division=&round=
 
 Whether someone else at the event has songs for a division and round, for the caller to know before adding some: `{ shared }`, as `round_shared` above and nothing about who or which songs. Without `round`, songs with no round. It stops nothing.

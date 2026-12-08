@@ -96,6 +96,9 @@ already there, as the registration list import does (`reconcile.py`).
 - A DJ sees, for each of their songs, the match level and the other entry's
   song text (`Title (Remix) - Artist`): never who has it, which division it
   is for, or its file path, which can name the person.
+- A song can be checked the same way before it is on a list: by title and, if
+  known, artist. The answer is the same match level and song text, and saves
+  nothing.
 - A person also sees which of their own songs they have planned twice, with
   the division, round and heat of the other. Other DJs never see it.
 - Managers see every entry with whose list it is on, every matching pair
