@@ -2563,7 +2563,7 @@ it.
 
 **Auth:** `deejaytools.songs.read`
 
-**Purpose:** List caller's non-deleted songs, and non-deleted songs shared with the caller as the song's linked partner (`shared_with_me: true`).
+**Purpose:** List caller's non-deleted songs, and non-deleted songs shared with the caller as the song's linked partner (`shared_with_me: true`). Each song carries `audio_check` for the caller's own songs, and for every song when the caller's roles hold `deejaytools.audio-checks.read` (admins); null otherwise, including on a song shared with the caller ([Audio checks](#audio-checks-on-song-reads)).
 
 **Path params:** none
 
@@ -2605,7 +2605,7 @@ it.
 
 **Auth:** `deejaytools.songs.read`
 
-**Purpose:** Fetch one owned song, or one shared with the caller as its linked partner (`shared_with_me: true`).
+**Purpose:** Fetch one owned song, or one shared with the caller as its linked partner (`shared_with_me: true`). Each song carries `audio_check` for the caller's own songs, and for every song when the caller's roles hold `deejaytools.audio-checks.read` (admins); null otherwise, including on a song shared with the caller ([Audio checks](#audio-checks-on-song-reads)).
 
 **Path params:** `id`
 
@@ -2701,6 +2701,7 @@ it.
 | `entity_name` | string | `other` / optional solo | |
 | `team_id` | string | team uploads | Must own team |
 | `submit_to_event` | `"true"` | optional | With `on_behalf_of_user_id` and `event_id`: also submits the song to that event in the same request, the dancer as submitter and the caller as uploader, with the song's own division (no override, unless it is one of the event's own) and `round` if sent. `partner_id`, if sent, must be one of the dancer's partners of kind `partner` (`GET /v1/events/:id/people/:user_id/partners`). Not for portal uploads |
+| `ai_detection_opt_out` | `"true"` \| `"false"` | optional | The AI detection choice ([ADR-0019](decisions/ADR-0019-audio-checks.md)): `"true"` opts this upload out of SH Labs, `"false"` sends it. Left out, the file is never sent, as for songs uploaded before the choice was offered. Anything else: 400 `ai_detection_opt_out must be true or false`. Stored on the song; not changeable later |
 | `round` | `prelims_and_finals` \| `prelims_only` \| `finals_only` | optional | Only with `submit_to_event`: the rounds the entry is for, as `POST /v1/event-song-submissions` takes them. Default `prelims_and_finals`; the others only for `Classic` at The Open. Stored only when sent |
 
 **Response (non-final chunk):**
@@ -3039,13 +3040,29 @@ Bypasses check-in time window.
 
 ---
 
+### Audio checks on song reads
+
+[ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md). `audio_check` is the song's check against the music standard, judged when read, so a new standard applies to every stored song at once. Event staff never see it, and no other song route carries it (null):
+
+| Field | Meaning |
+|-------|---------|
+| `status` | `pending` (not checked yet), `checked`, or `error` (the file could not be measured) |
+| `checked_at`, `error` | When it was checked; why it could not be measured |
+| `standard_version` | The standard the results were judged against |
+| `format_id`, `flagged` | The standard's format, if known; how many rules flag the file |
+| `rules[]` | Each rule that applies: `rule_id`, `label`, `status` (`pass`, `flag`, `unmeasured`), `severity`, `check`, `measured`, and the standard's `value`, `tolerance` and `unit` |
+| `measurements` | What was measured, as measured |
+| `ai` | SH Labs' AI detection as it reported it: `status` (`checked`, `opted_out`, `not_asked`, `not_configured`, `error`), `response`, `error`. Information, never a flag |
+
+---
+
 ## `routers/admin_songs.py` — `/v1/admin/songs`
 
 ### GET /v1/admin/songs
 
 **Auth:** `deejaytools.library.read`
 
-**Purpose:** Searchable directory of all songs.
+**Purpose:** Searchable directory of all songs. With `deejaytools.audio-checks.read` (the admin role's), every song carries `audio_check`; without it, only the caller's own songs do ([Audio checks](#audio-checks-on-song-reads)).
 
 **Path params:** none
 

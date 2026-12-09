@@ -46,6 +46,7 @@ from ..models import (
 )
 from ..services import change_feed
 from ..services.drive_jobs import SHARE_SONG, add_drive_job, enqueue_trash_jobs
+from ..song_audio_checks import attach_audio_checks
 from ..song_records import (
     SongData,
     assert_partner_owned,
@@ -240,35 +241,35 @@ async def list_songs(
             .order_by(Song.created_at.desc())
         )
     ).all()
-    return success_list(
-        [
-            map_song(
-                r[0],
+    songs = [
+        map_song(
+            r[0],
+            partner_first_name=r[1],
+            partner_last_name=r[2],
+            partner_kind=r[3],
+            managed_leader_first_name=r[4],
+            managed_leader_last_name=r[5],
+            managed_follower_first_name=r[6],
+            managed_follower_last_name=r[7],
+            partnership_label=song_partnership_label(
+                division=r[0].division,
+                owner_first_name=r[9],
+                owner_last_name=r[10],
                 partner_first_name=r[1],
                 partner_last_name=r[2],
                 partner_kind=r[3],
+                partner_role=r[8],
                 managed_leader_first_name=r[4],
                 managed_leader_last_name=r[5],
                 managed_follower_first_name=r[6],
                 managed_follower_last_name=r[7],
-                partnership_label=song_partnership_label(
-                    division=r[0].division,
-                    owner_first_name=r[9],
-                    owner_last_name=r[10],
-                    partner_first_name=r[1],
-                    partner_last_name=r[2],
-                    partner_kind=r[3],
-                    partner_role=r[8],
-                    managed_leader_first_name=r[4],
-                    managed_leader_last_name=r[5],
-                    managed_follower_first_name=r[6],
-                    managed_follower_last_name=r[7],
-                ),
-                shared_with_me=r[0].user_id != user_id,
-            )
-            for r in rows
-        ]
-    )
+            ),
+            shared_with_me=r[0].user_id != user_id,
+        )
+        for r in rows
+    ]
+    await attach_audio_checks(session, caller, songs)
+    return success_list(songs)
 
 
 @router.post(
@@ -349,6 +350,7 @@ async def get_song(
     data = await load_song_with_partner(session, id, viewer_id=caller.user_id)
     if data is None:
         raise api_error(404, ErrorCode.NOT_FOUND, "Song not found")
+    await attach_audio_checks(session, caller, [data])
     return success(data)
 
 

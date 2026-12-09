@@ -285,6 +285,7 @@ Uploaded or metadata-only music records tied to a user (and optional partner or 
 | `season_year` | `text` | YES | — | Season year string (e.g. `"2026"`), fixed when the upload is accepted, from its UTC date (rolls over at 00:00 UTC on October 1, [ADR-0011](decisions/ADR-0011-season-year-rolls-over-october-1.md)) |
 | `duration_ms` | `integer` | YES | — | How long the file plays, read from it at upload or by the scheduler ([DRIVE.md "Song lengths"](DRIVE.md#song-lengths)); null until read, or when it cannot be |
 | `duration_checked_at` | `bigint` | YES | — | Epoch ms of the last attempt to read `duration_ms`; null = never tried |
+| `ai_detection_opt_out` | `boolean` | YES | — | Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md)): the AI detection choice made at upload. True: never sent to SH Labs; false: sent; null: uploaded before the choice was offered, never sent |
 | `deleted_at` | `bigint` | YES | — | Soft delete; null = active |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
@@ -431,6 +432,41 @@ One floor-trial time block (check-in window + floor trial window).
 **Relationships:** `session_divisions`, `checkins`, `queue_entries`, `runs`, `queue_events`
 
 **Gotchas:** `status = cancelled` is a manual admin override and is preserved by the scheduler. Non-cancelled status shown to clients is recomputed from timestamps in `derive_status()` (`src/api_deejaytools/routers/sessions.py`).
+
+---
+
+### `song_audio_checks`
+
+Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `song_id` | `text` | NO | — | PK |
+| `extension` | `text` | YES | — | The stored file's extension, lower case |
+| `codec` | `text` | YES | — | ffprobe's codec name |
+| `container` | `text` | YES | — | ffprobe's format name |
+| `sample_rate_hz` | `integer` | YES | — | |
+| `bit_depth` | `integer` | YES | — | Where the stream has one (PCM, FLAC) |
+| `bitrate_bps` | `bigint` | YES | — | |
+| `channels` | `integer` | YES | — | |
+| `duration_s` | `double precision` | YES | — | |
+| `integrated_lufs` | `double precision` | YES | — | Null for silence |
+| `true_peak_dbtp` | `double precision` | YES | — | Null for silence |
+| `max_short_term_lufs` | `double precision` | YES | — | |
+| `loudness_range_lu` | `double precision` | YES | — | |
+| `error` | `text` | YES | — | Why the file could not be measured |
+| `ai_status` | `text` | NO | — | `checked`, `opted_out`, `not_asked`, `not_configured` or `error` |
+| `ai_response` | `jsonb` | YES | — | SH Labs' answer as it gave it; set only when `checked` |
+| `ai_error` | `text` | YES | — | Why there is no AI result, when `error` |
+| `checked_at` | `bigint` | NO | — | Epoch ms |
+
+**Primary key:** `song_id`
+
+**Foreign keys:** `song_id` → `songs.id` (CASCADE)
+
+**Check constraints:** `ck_song_audio_checks_ai_status` on `ai_status`
+
+**Indexes:** `idx_song_audio_checks_checked_at`
 
 ---
 

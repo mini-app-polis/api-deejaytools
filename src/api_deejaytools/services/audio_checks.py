@@ -26,16 +26,25 @@ import asyncio
 import json
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from mini_app_polis.logger import LOG_SUCCESS, LOG_WARNING, get_logger, with_log_prefix
+from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..audio_standard import Measurements
+from ..clock import now_ms
 from ..config import get_settings
-from . import shlabs
+from ..models import Song, SongAudioCheck
+from . import drive, shlabs
+from .audio_format import detect_audio_format, extension_for
 from .audio_links import create_link
 from .shlabs import AiDetection
+
+logger = get_logger()
 
 FFPROBE = "ffprobe"
 FFMPEG = "ffmpeg"
@@ -279,3 +288,133 @@ async def detect_ai(
         db, public_url=public_url, song_id=song_id, file_path=file_path
     )
     return await shlabs.detect(url, api_key)
+
+
+CHECK_BATCH = 1
+"""The most songs one scheduler tick checks. Each is a whole-file download
+(up to ~110 MiB), an FFmpeg pass of a few seconds and an SH Labs call of
+5-10 s, inside the tick, so one at a time keeps queue fills on time."""
+
+RETRY_AFTER_MS = 24 * 60 * 60 * 1000
+"""How long a check that failed, or whose AI result failed or was not
+configured, waits before the song is checked again."""
+
+
+def _extension(song: Song, data: bytes) -> str | None:
+    """The stored file's extension, lower case without the dot."""
+    for name in (song.processed_filename, song.original_filename):
+        if name and "." in name:
+            return name.rsplit(".", 1)[1].lower() or None
+    return extension_for(detect_audio_format(data))
+
+
+def _ai_retry() -> ColumnElement[bool]:
+    return or_(
+        SongAudioCheck.error.is_not(None),
+        SongAudioCheck.ai_status.in_(("error", "not_configured")),
+    )
+
+
+async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
+    """Check up to ``limit`` songs; how many were checked.
+
+    Songs never checked come first, newest upload first, so a new upload is
+    checked within a tick or two and the backlog after it; then songs whose
+    last check failed (the measuring, or the AI result) at least
+    ``RETRY_AFTER_MS`` ago, oldest first. A song with no Drive file yet, or
+    deleted, waits. Never raises for one song: a file that cannot be
+    downloaded or measured is stored with its error.
+    """
+    retry_before = now_ms() - RETRY_AFTER_MS
+    songs = (
+        (
+            await db.execute(
+                select(Song)
+                .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
+                .where(
+                    Song.drive_file_id.is_not(None),
+                    Song.deleted_at.is_(None),
+                    or_(
+                        SongAudioCheck.song_id.is_(None),
+                        and_(
+                            _ai_retry(),
+                            SongAudioCheck.checked_at < retry_before,
+                        ),
+                    ),
+                )
+                .order_by(
+                    SongAudioCheck.song_id.is_not(None),
+                    SongAudioCheck.checked_at.asc().nulls_first(),
+                    Song.created_at.desc(),
+                )
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    checked = 0
+    for song in songs:
+        await _check_song(db, song)
+        checked += 1
+    return checked
+
+
+async def _check_song(db: AsyncSession, song: Song) -> None:
+    extension: str | None = None
+    try:
+        data = await drive.download_file(str(song.drive_file_id))
+    except Exception as exc:  # noqa: BLE001 - one file never stops the batch
+        measured = AudioMeasurement(error=_error("download failed", repr(exc)))
+    else:
+        extension = _extension(song, data)
+        with tempfile.TemporaryDirectory(prefix="audio-check-") as directory:
+            path = Path(directory) / f"song.{extension or 'bin'}"
+            await asyncio.to_thread(path.write_bytes, data)
+            del data
+            measured = await measure(path)
+
+    if song.ai_detection_opt_out is None:
+        ai = shlabs.AiDetection(status="not_asked")
+    else:
+        ai = await detect_ai(db, opted_out=song.ai_detection_opt_out, song_id=song.id)
+
+    values = {
+        "extension": extension,
+        "codec": measured.codec,
+        "container": measured.container,
+        "sample_rate_hz": measured.sample_rate_hz,
+        "bit_depth": measured.bit_depth,
+        "bitrate_bps": measured.bitrate_bps,
+        "channels": measured.channels,
+        "duration_s": measured.duration_s,
+        "integrated_lufs": measured.integrated_lufs,
+        "true_peak_dbtp": measured.true_peak_dbtp,
+        "max_short_term_lufs": measured.max_short_term_lufs,
+        "loudness_range_lu": measured.loudness_range_lu,
+        "error": measured.error,
+        "ai_status": ai.status,
+        "ai_response": ai.response,
+        "ai_error": ai.error,
+        "checked_at": now_ms(),
+    }
+    await db.execute(
+        insert(SongAudioCheck)
+        .values(song_id=song.id, **values)
+        .on_conflict_do_update(index_elements=["song_id"], set_=values)
+    )
+    await db.commit()
+    if measured.error is not None or ai.status == "error":
+        logger.warning(
+            with_log_prefix(
+                LOG_WARNING,
+                f"audio_check_failed song={song.id} error={measured.error!r}"
+                f" ai={ai.status} ai_error={ai.error!r}",
+            )
+        )
+    else:
+        logger.info(
+            with_log_prefix(
+                LOG_SUCCESS, f"audio_check_done song={song.id} ai={ai.status}"
+            )
+        )

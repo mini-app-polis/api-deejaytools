@@ -1055,3 +1055,47 @@ async def test_a_failed_drive_share_is_reported_and_the_build_still_lands(
     row = await db.fetchrow("SELECT drive_file_id FROM songs WHERE id = $1", song["id"])
     assert row["drive_file_id"]
     assert any(str(e) == "drive said no" for e in captured)
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [
+        ({"ai_detection_opt_out": "true"}, True),
+        ({"ai_detection_opt_out": "false"}, False),
+        ({}, None),
+    ],
+)
+async def test_an_upload_keeps_its_ai_detection_choice(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: FakeDrive,
+    sent: dict[str, str],
+    stored: bool | None,
+) -> None:
+    alice = await person("alice")
+
+    song = await _upload(client, alice, **sent)
+
+    assert (
+        await db.fetchval(
+            "SELECT ai_detection_opt_out FROM songs WHERE id = $1", song["id"]
+        )
+        is stored
+    )
+
+
+async def test_an_ai_detection_choice_that_is_not_true_or_false_is_refused(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+
+    res = await _send(
+        client, alice, str(uuid.uuid4()), 0, 1, MP3, ai_detection_opt_out="yes"
+    )
+
+    assert res.status_code == 400
+    assert (
+        res.json()["error"]["message"] == "ai_detection_opt_out must be true or false"
+    )
+    assert await db.fetchval("SELECT count(*) FROM songs") == 0

@@ -219,3 +219,9 @@ async def test_detect_ai_sends_sh_labs_a_link_that_serves_the_file(
 
     assert result.status == "checked"
     assert fetched == [WAV]
+
+
+def test_the_router_serves_the_path_the_links_are_made_for() -> None:
+    from api_deejaytools.routers import audio_check_files
+
+    assert audio_check_files.router.prefix == audio_links.PATH

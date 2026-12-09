@@ -23,6 +23,7 @@ BAD_PARTNER = {
 }
 SONG_KEYS = {
     "id",
+    "audio_check",
     "other_division",
     "user_id",
     "partner_id",
@@ -105,6 +106,7 @@ async def test_create_shape(client: httpx.AsyncClient, person: Callable) -> None
         "managed_leader_first_name": None,
         "partnership_label": None,
         "shared_with_me": False,
+        "audio_check": None,
     }
 
     one = await client.get(f"/v1/songs/{created['id']}", headers=alice.headers)

@@ -18,6 +18,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Double,
     Enum,
     ForeignKey,
     Integer,
@@ -284,6 +285,10 @@ class Song(Base):
     # NULL until read, or when it cannot be.
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     duration_checked_at: Mapped[int | None] = mapped_column(BigInteger)
+    # Migration 035: the AI detection choice made at upload (ADR-0019).
+    # True: never sent to SH Labs; False: sent; None: uploaded before the
+    # choice was offered, never sent.
+    ai_detection_opt_out: Mapped[bool | None] = mapped_column(Boolean)
     # Migration 033: the division typed in when ``division`` is Other
     # (ADR-0018); NULL otherwise.
     other_division: Mapped[str | None] = mapped_column(Text)
@@ -308,6 +313,33 @@ class EventSongSubmission(Base):
     # Migration 033: the division typed in when ``division`` is Other
     # (ADR-0018); NULL otherwise.
     other_division: Mapped[str | None] = mapped_column(Text)
+
+
+class SongAudioCheck(Base):
+    """A song's audio check (migration 035, ADR-0019): the measurements as
+    measured, and SH Labs' AI result apart from them. Judged against the
+    standard when read."""
+
+    __tablename__ = "song_audio_checks"
+
+    song_id: Mapped[str] = mapped_column(Text, ForeignKey("songs.id"), primary_key=True)
+    extension: Mapped[str | None] = mapped_column(Text)
+    codec: Mapped[str | None] = mapped_column(Text)
+    container: Mapped[str | None] = mapped_column(Text)
+    sample_rate_hz: Mapped[int | None] = mapped_column(Integer)
+    bit_depth: Mapped[int | None] = mapped_column(Integer)
+    bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
+    channels: Mapped[int | None] = mapped_column(Integer)
+    duration_s: Mapped[float | None] = mapped_column(Double)
+    integrated_lufs: Mapped[float | None] = mapped_column(Double)
+    true_peak_dbtp: Mapped[float | None] = mapped_column(Double)
+    max_short_term_lufs: Mapped[float | None] = mapped_column(Double)
+    loudness_range_lu: Mapped[float | None] = mapped_column(Double)
+    error: Mapped[str | None] = mapped_column(Text)
+    ai_status: Mapped[str] = mapped_column(Text)
+    ai_response: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    ai_error: Mapped[str | None] = mapped_column(Text)
+    checked_at: Mapped[int] = mapped_column(BigInteger)
 
 
 class AudioCheckLink(Base):

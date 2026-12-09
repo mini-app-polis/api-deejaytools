@@ -5,7 +5,8 @@ of every running floor trial, retries site feedback whose email failed
 (``feedback_delivery``), posts the change feed of everyone quiet for a
 minute (``activity_feed``), finishes event purchases whose webhook never
 came and emails their buyers (``event_purchases``), then drains one batch of the Drive job queue,
-measures a few songs' lengths (``song_lengths``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
+measures a few songs' lengths (``song_lengths``), checks one song's audio
+(``audio_checks``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
 emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
@@ -45,6 +46,7 @@ from ..config import Settings, get_settings
 from ..database import get_sessionmaker
 from . import (
     activity_feed,
+    audio_checks,
     drive,
     drive_jobs,
     event_purchases,
@@ -282,6 +284,22 @@ async def run_tick() -> None:
         )
     else:
         notifications.clear_fault("scheduler.song_lengths")
+
+    try:
+        # After the lengths: one song's audio check (ADR-0019).
+        async with maker() as db:
+            await audio_checks.check_songs(db)
+    except Exception as exc:  # noqa: BLE001 - logged and reported
+        logger.error(with_log_prefix(LOG_FAILURE, f"audio_checks_tick_failed: {exc!r}"))
+        with sentry_sdk.new_scope() as scope:
+            scope.set_level("error")
+            scope.set_tag("subsystem", "audio_checks")
+            event_id = sentry_sdk.capture_exception(exc)
+        notifications.report_fault_once(
+            "scheduler.audio_checks", "scheduler · audio checks", exc, event_id=event_id
+        )
+    else:
+        notifications.clear_fault("scheduler.audio_checks")
 
     if not _event_folder_sweep_due():
         return

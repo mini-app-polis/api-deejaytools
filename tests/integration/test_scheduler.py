@@ -13,6 +13,7 @@ from api_deejaytools import main
 from api_deejaytools.config import Settings, get_settings
 from api_deejaytools.services import (
     activity_feed,
+    audio_checks,
     drive_jobs,
     event_purchases,
     feedback_delivery,
@@ -120,6 +121,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(drive_jobs, "process_drive_jobs", step("drive"))
     monkeypatch.setattr(drive_jobs, "sweep_event_folders", step("sweep"))
     monkeypatch.setattr(song_lengths, "measure_song_lengths", step("lengths"))
+    monkeypatch.setattr(audio_checks, "check_songs", step("audio"))
     monkeypatch.setattr(scheduler, "_event_folder_sweep_at", None)
     monkeypatch.setattr(scheduler, "_session_factory", lambda: state["maker"])
     monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: True)
@@ -147,7 +149,8 @@ async def test_tick_runs_sessions_then_drive_each_in_its_own_session(
         ("builds", 6),
         ("drive", 7),
         ("lengths", 8),
-        ("sweep", 9),
+        ("audio", 9),
+        ("sweep", 10),
     ]
     assert all(s.closed for s in steps["maker"].made)
 
@@ -165,6 +168,7 @@ async def test_session_failure_does_not_stop_drive_work(steps: dict[str, Any]) -
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -189,6 +193,7 @@ async def test_drive_failure_is_logged_and_reported(steps: dict[str, Any]) -> No
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -211,6 +216,7 @@ async def test_build_failure_is_isolated_and_reported(steps: dict[str, Any]) -> 
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -235,6 +241,7 @@ async def test_song_length_failure_is_isolated_and_reported(
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -242,6 +249,31 @@ async def test_song_length_failure_is_isolated_and_reported(
     ((exc, tags),) = steps["sentry"].captured
     assert str(exc) == "lengths broke"
     assert tags == {"level": "error", "subsystem": "song_lengths"}
+
+
+async def test_audio_check_failure_is_isolated_and_reported(
+    steps: dict[str, Any],
+) -> None:
+    steps["raise"].add("audio")
+    await scheduler.run_tick()
+    assert [c[0] for c in steps["calls"]] == [
+        "statuses",
+        "fill",
+        "feedback",
+        "feed",
+        "purchases",
+        "receipts",
+        "builds",
+        "drive",
+        "lengths",
+        "audio",
+        "sweep",
+    ]
+    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
+    assert len(errors) == 1 and "audio_checks_tick_failed" in errors[0]
+    ((exc, tags),) = steps["sentry"].captured
+    assert str(exc) == "audio broke"
+    assert tags == {"level": "error", "subsystem": "audio_checks"}
 
 
 async def test_feedback_failure_is_isolated_and_reported(
@@ -259,6 +291,7 @@ async def test_feedback_failure_is_isolated_and_reported(
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -283,6 +316,7 @@ async def test_activity_feed_failure_is_isolated_and_reported(
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
@@ -294,7 +328,7 @@ async def test_activity_feed_failure_is_isolated_and_reported(
 
 async def test_both_halves_failing_never_raises(steps: dict[str, Any]) -> None:
     steps["raise"].update(
-        {"fill", "feedback", "feed", "builds", "drive", "lengths", "sweep"}
+        {"fill", "feedback", "feed", "builds", "drive", "lengths", "audio", "sweep"}
     )
     await scheduler.run_tick()
     assert [c[0] for c in steps["calls"]] == [
@@ -307,6 +341,7 @@ async def test_both_halves_failing_never_raises(steps: dict[str, Any]) -> None:
         "builds",
         "drive",
         "lengths",
+        "audio",
         "sweep",
     ]
 

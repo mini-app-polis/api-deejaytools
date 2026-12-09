@@ -30,7 +30,7 @@ BACKOFF_S = (2.0, 8.0)
 
 _ERROR_MAX = 500
 
-Status = Literal["checked", "opted_out", "not_configured", "error"]
+Status = Literal["checked", "opted_out", "not_asked", "not_configured", "error"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +38,9 @@ class AiDetection:
     """One file's AI detection.
 
     ``checked``: ``response`` is SH Labs' answer, whole. ``opted_out``: the
-    file was uploaded with the opt-out and was not sent. ``not_configured``:
+    file was uploaded with the opt-out and was not sent. ``not_asked``: the
+    file was uploaded before the choice was offered and is never sent.
+    ``not_configured``:
     the service has no SH Labs key or public address. ``error``: SH Labs
     was called and did not answer with a result; ``error`` says why.
     """

@@ -160,7 +160,7 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools-event-manager",
     }
     assert len(by_role["deejaytools-dancer"]) == 16
-    assert len(by_role["deejaytools-admin"]) == 24
+    assert len(by_role["deejaytools-admin"]) == 25
     assert not by_role["deejaytools-dancer"] & by_role["deejaytools-admin"]
     assert "deejaytools.delegation.act" in by_role["deejaytools-admin"]
     assert {"deejaytools.staff.read", "deejaytools.staff.write"} <= by_role[
@@ -183,6 +183,8 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools.dj-songs.read",
         "deejaytools.dj-songs.write",
     } <= by_role["deejaytools-admin"]
+    # Migration 036: every song's audio check, the admin's only.
+    assert "deejaytools.audio-checks.read" in by_role["deejaytools-admin"]
 
 
 async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:

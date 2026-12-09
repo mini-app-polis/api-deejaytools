@@ -66,6 +66,19 @@ function), and carries the version of the standard it was judged against.
 Changing the standard re-judges every stored song without measuring a file
 again.
 
+## When songs are checked
+
+The scheduler checks one song a tick (`audio_checks.check_songs`): songs
+never checked come first, newest upload first, then the backlog of older
+songs. It downloads the file from Drive to a temporary file, measures it,
+and stores the measurements in `song_audio_checks` (docs/SCHEMA.md). A file
+that cannot be downloaded or measured is stored with its error, and checked
+again a day later; so is one whose AI result failed or was not configured.
+
+The AI detection choice is made per upload (`ai_detection_opt_out` on
+`POST /v1/songs/upload/chunk`). A song uploaded before the choice was
+offered is never sent; its AI result is "not asked".
+
 ## Changing the standard
 
 1. Edit `src/api_deejaytools/audio_standard.json`: the value, and the

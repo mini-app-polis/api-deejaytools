@@ -20,6 +20,7 @@ from ..domain import full_name
 from ..errors import Envelope, ErrorResponse, success_list
 from ..labels import build_structured_song_label, partnership_label
 from ..models import ManagedPartnership, Partner, Song, User
+from ..song_audio_checks import AudioCheckData, attach_audio_checks
 from ..song_records import is_legacy_song
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
@@ -75,6 +76,14 @@ class AdminSongData(BaseModel):
     deleted_at: int | None = Field(None, description="Soft-deleted, epoch ms.")
     owner: AdminSongOwner = Field(..., description="The uploading user.")
     partner: AdminSongPartner | None = Field(None, description="The partner, if any.")
+    audio_check: AudioCheckData | None = Field(
+        None,
+        description=(
+            "The song's audio check (ADR-0019) when the caller holds "
+            "deejaytools.audio-checks.read (admins); otherwise only on the "
+            "caller's own songs, null on the rest."
+        ),
+    )
 
 
 class AdminSongListResponse(Envelope[list[AdminSongData]]):
@@ -98,7 +107,7 @@ class AdminSongListResponse(Envelope[list[AdminSongData]]):
     },
 )
 async def list_songs(
-    _caller: Caller = Depends(require_scope("deejaytools.library.read")),
+    caller: Caller = Depends(require_scope("deejaytools.library.read")),
     query: ListQuery = Depends(zod_query(ListQuery)),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
@@ -220,4 +229,11 @@ async def list_songs(
                 ),
             }
         )
+    # Admin reads carry every song's check when the caller's roles hold
+    # deejaytools.audio-checks.read; otherwise only their own songs'.
+    for song in data:
+        song["user_id"] = song["owner"]["id"]
+    await attach_audio_checks(session, caller, data)
+    for song in data:
+        del song["user_id"]
     return success_list(data)
