@@ -527,6 +527,10 @@ async def test_the_buyer_is_emailed_a_link_to_their_event_once(
     assert email["subject"] == "Your event is ready: Summer Fling"
     link = f"http://localhost:5173/events/{purchase['event_id']}/manage"
     assert link in email["textContent"]
+    # It ends with what to do next; it does not invite renaming or moving the
+    # event.
+    assert email["textContent"].endswith("add your DJs and coordinators.\n")
+    assert "dates" not in email["textContent"].split("Set it up here")[1]
     assert (await _purchase(db))["emailed_at"] is not None
 
 
