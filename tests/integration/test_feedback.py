@@ -20,6 +20,7 @@ import respx
 
 from api_deejaytools.config import get_settings
 from api_deejaytools.database import get_sessionmaker
+from api_deejaytools.services import brevo as brevo_client
 from api_deejaytools.services import feedback_delivery
 
 from .conftest import Clerk, bearer
@@ -357,9 +358,7 @@ async def test_a_brevo_timeout_is_kept_and_reported(
     db: asyncpg.Connection,
 ) -> None:
     captured: list[BaseException] = []
-    monkeypatch.setattr(
-        feedback_delivery.sentry_sdk, "capture_exception", captured.append
-    )
+    monkeypatch.setattr(brevo_client.sentry_sdk, "capture_exception", captured.append)
     _key(monkeypatch, "BREVO_API_KEY", "key")
     brevo.routes["brevo"].mock(side_effect=httpx.ReadTimeout("slow"))
     res = await client.post(URL, json={"type": "bug", "subject": "s", "message": "m"})
@@ -370,7 +369,7 @@ async def test_a_brevo_timeout_is_kept_and_reported(
 
 
 def test_the_brevo_call_is_bounded() -> None:
-    assert 0 < feedback_delivery.BREVO_TIMEOUT_SECONDS <= 30
+    assert 0 < brevo_client.BREVO_TIMEOUT_SECONDS <= 30
 
 
 @pytest.mark.parametrize(

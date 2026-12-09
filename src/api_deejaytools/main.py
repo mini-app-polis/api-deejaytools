@@ -63,6 +63,7 @@ from .routers import (
     song_uploads,
     songs,
     teams,
+    webhooks,
 )
 from .services import cloudwatch, notifications
 from .services.scheduler import start_scheduler
@@ -219,6 +220,7 @@ def _build_app() -> FastAPI:
         queue.router,
         runs.router,
         admin_checkins.router,
+        webhooks.router,
     )
     for router in routers:
         app.include_router(router)

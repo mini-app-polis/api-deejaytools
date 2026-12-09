@@ -2,7 +2,7 @@
 
 A signed-in person enters the event's details and is sent to Stripe's Checkout
 page to pay. The purchase holds the details; there is no event until Stripe
-confirms the payment, which is not done here.
+confirms the payment (services/event_purchases.py).
 
 A person has one unpaid purchase at a time. Starting again returns the same
 Checkout page for the same event, and otherwise closes the old page before it
@@ -37,7 +37,7 @@ from ..errors import (
     success_list,
 )
 from ..models import EventPurchase, User
-from ..services import stripe
+from ..services import event_purchases, stripe
 from ..zod_types import zod_body
 from .events import EventDetailsBody, require_dates_in_order
 
@@ -340,6 +340,7 @@ async def start_purchase(
         checkout_expires_at=page.expires_at,
         created_at=now,
         updated_at=now,
+        next_check_at=now + event_purchases.FIRST_CHECK_MS,
     )
     session.add(row)
     await session.commit()

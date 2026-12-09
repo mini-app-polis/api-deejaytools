@@ -39,6 +39,9 @@ noted:
     GET  /v1/queue/{session_id}/waiting
     POST /v1/feedback
 
+Stripe: ``POST /v1/webhooks/stripe``, gated by Stripe's signature over the body
+(routers/webhooks.py) and failing closed when the Stripe keys are unset.
+
 Operator: ``GET /internal/tick``, gated by TICK_SECRET (or
 TICK_SECRET_PREVIOUS during a rotation) and failing closed when TICK_SECRET is
 unset.

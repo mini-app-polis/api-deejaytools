@@ -85,7 +85,7 @@ Applied in [`src/api_deejaytools/middleware.py`](../src/api_deejaytools/middlewa
 | Rate limit, feedback | `POST /v1/feedback` | **5 requests / minute** per caller, counted as well as the 300 above; **429** `too_many_requests` |
 | Deadline | `/v1/*` only | **30 s** default; **300 s** for paths starting with `/v1/songs/upload/`; **503** `request_timeout` |
 
-**Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned).
+**Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned). `POST /v1/webhooks/stripe` is exempt from rate limiting.
 
 CORS: origins from `DEEJAYTOOLS_CORS_ORIGINS` (comma-separated), default `http://localhost:5173`. Allowed headers: `Authorization`, `Content-Type`, and Sentry's trace headers `sentry-trace` and `baggage`.
 
@@ -180,7 +180,7 @@ Always **200**; there are no error responses.
 
 **Auth:** `x-tick-secret` header equal to `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps), compared in constant time
 
-**Purpose:** Manual trigger for one scheduler pass (`run_tick()` in `services/scheduler.py`): session status advance, active-queue auto-fill, starting due song builds in the background, then one batch of the Drive job queue ([DRIVE.md](./DRIVE.md#processing-process_drive_jobs-once-per-tick)). Responds after the pass finishes; errors inside the pass are logged, not returned.
+**Purpose:** Manual trigger for one scheduler pass (`run_tick()` in `services/scheduler.py`): session status advance, active-queue auto-fill, finishing event purchases whose webhook never came and emailing their buyers, starting due song builds in the background, then one batch of the Drive job queue ([DRIVE.md](./DRIVE.md#processing-process_drive_jobs-once-per-tick)). Responds after the pass finishes; errors inside the pass are logged, not returned.
 
 **Path params / Query params:** none
 
@@ -671,6 +671,40 @@ const startPurchase = z.object({
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Purchase not found | Unknown id, or someone else's (an admin's included) |
+
+---
+
+## `routers/webhooks.py` — `/v1/webhooks`
+
+### POST /v1/webhooks/stripe
+
+**Auth:** Stripe's signature: a `Stripe-Signature` header over the exact body, made with `DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET` at most 5 minutes ago. No other credential is read. Not rate limited
+
+**Purpose:** Stripe says that something happened to a payment ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)). Only the event's type and the id it is about are read; the API then asks Stripe how that payment stands, and brings the purchase in line:
+
+| Stripe event | Purchase |
+|--------------|----------|
+| `checkout.session.completed`, `checkout.session.async_payment_succeeded` | Paid, at the price it was started with: creates the event, makes the buyer its event manager, and is `paid`. Not paid yet: stays `pending` |
+| `checkout.session.async_payment_failed` | `failed` |
+| `checkout.session.expired` | `expired` |
+| `charge.refunded` | `refunded` when refunded in full; the event stays. Refunded in part: unchanged |
+| `charge.dispute.created`, `charge.dispute.closed` | `disputed` until decided, then `paid` (won) or `refunded` (lost); the event stays |
+
+Safe to deliver more than once, at once or out of order: one payment makes one event. Any other event, or one about something else sold on the same Stripe account, is accepted and ignored. Stripe delivers again after any answer but a 2xx.
+
+**Path params / Query params:** none
+
+**Request body:** a Stripe event
+
+**Response:** `{ "received": true }` in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | Invalid signature | Not signed by Stripe with this secret, signed too long ago, or the Stripe keys are unset |
+| 400 | `BAD_REQUEST` | Not a Stripe event | Signed, but not a JSON object |
+| 502 | `INTERNAL` | Stripe did not answer | The payment could not be read; nothing is saved |
 
 ---
 

@@ -1,121 +1,30 @@
 """/v1/event-purchases: what an event costs, starting to buy one, and reading
 one's own purchases.
 
-Stripe is never called for real (TEST-007): every test runs under a respx mock
-that refuses unmocked hosts. The mock keeps its Checkout pages, so a page that
-was closed or paid is found that way on the next call.
+Stripe is mocked (stripe_helpers). The mock keeps its Checkout pages, so a page
+that was closed or paid is found that way on the next call.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
-from urllib.parse import parse_qs
 
 import asyncpg
 import httpx
 import pytest
-import respx
 
-from api_deejaytools.clock import now_ms
 from api_deejaytools.config import get_settings
-from api_deejaytools.services import stripe
 
-from .conftest import Person
-
-URL = "/v1/event-purchases"
-API = "https://api.stripe.com/v1"
-EVENT = {
-    "name": "Summer Fling",
-    "start_date": "2027-06-04",
-    "end_date": "2027-06-06",
-    "timezone": "America/New_York",
-}
-SETTINGS = {
-    "DEEJAYTOOLS_STRIPE_SECRET_KEY": "sk_test_key",
-    "DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET": "whsec_test",
-    "DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID": "price_event",
-}
-
-
-class FakeStripe:
-    """Stripe, as far as this service uses it."""
-
-    def __init__(self, router: respx.Router) -> None:
-        self.router = router
-        self.price: dict[str, Any] = {
-            "id": "price_event",
-            "active": True,
-            "type": "one_time",
-            "unit_amount": 9900,
-            "currency": "usd",
-        }
-        self.pages: dict[str, dict[str, Any]] = {}
-        self.created: list[httpx.Request] = []
-        self.down = False
-        self.paid_while_closing = False
-        self.price_route = router.get(f"{API}/prices/price_event").mock(
-            side_effect=lambda request: self._answer(self.price)
-        )
-        router.post(f"{API}/checkout/sessions").mock(side_effect=self._create)
-        router.get(url__regex=rf"^{API}/checkout/sessions/(?P<sid>\w+)$").mock(
-            side_effect=lambda request, sid: self._answer(self.pages[sid])
-        )
-        router.post(url__regex=rf"^{API}/checkout/sessions/(?P<sid>\w+)/expire$").mock(
-            side_effect=self._expire
-        )
-
-    def _answer(self, body: dict[str, Any]) -> httpx.Response:
-        if self.down:
-            raise httpx.ConnectError("down")
-        return httpx.Response(200, json=body)
-
-    def _create(self, request: httpx.Request) -> httpx.Response:
-        self.created.append(request)
-        sid = f"cs_{len(self.pages) + 1}"
-        self.pages[sid] = {
-            "id": sid,
-            "status": "open",
-            "url": f"https://checkout.stripe.com/c/pay/{sid}",
-            "expires_at": now_ms() // 1000 + 86400,
-        }
-        return self._answer(self.pages[sid])
-
-    def _expire(self, request: httpx.Request, sid: str) -> httpx.Response:
-        page = self.pages[sid]
-        if self.paid_while_closing:
-            self.finish(sid, "complete")
-        if page["status"] != "open":
-            return httpx.Response(
-                400, json={"error": {"type": "invalid_request_error", "message": "no"}}
-            )
-        self.finish(sid, "expired")
-        return self._answer(page)
-
-    def finish(self, sid: str, status: str) -> None:
-        self.pages[sid].update(status=status, url=None)
-
-    def form(self, index: int = -1) -> dict[str, str]:
-        parsed = parse_qs(self.created[index].content.decode(), strict_parsing=True)
-        return {key: value[0] for key, value in parsed.items()}
-
-
-@pytest.fixture
-def shop(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStripe]:
-    """Buying set up, with Stripe mocked and nothing else reachable."""
-    for name, value in SETTINGS.items():
-        monkeypatch.setattr(get_settings(), name, value)
-    stripe._shown.clear()
-    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
-        yield FakeStripe(router)
-    stripe._shown.clear()
-
-
-async def _start(
-    client: httpx.AsyncClient, buyer: Person, **changes: Any
-) -> httpx.Response:
-    return await client.post(URL, json={**EVENT, **changes}, headers=buyer.headers)
+from .stripe_helpers import (
+    EVENT,
+    SETTINGS,
+    URL,
+    FakeStripe,
+    shop,  # noqa: F401 - fixture
+    start,
+)
 
 
 async def _statuses(db: asyncpg.Connection) -> list[tuple[str, str]]:
@@ -129,7 +38,8 @@ async def _statuses(db: asyncpg.Connection) -> list[tuple[str, str]]:
 
 
 async def test_the_offer_is_public_and_shows_stripes_price(
-    client: httpx.AsyncClient, shop: FakeStripe
+    client: httpx.AsyncClient,
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     res = await client.get(f"{URL}/offer")
     assert res.status_code == 200
@@ -140,7 +50,8 @@ async def test_the_offer_is_public_and_shows_stripes_price(
 
 
 async def test_the_offer_is_unavailable_while_stripe_does_not_answer(
-    client: httpx.AsyncClient, shop: FakeStripe
+    client: httpx.AsyncClient,
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     unavailable = {"available": False, "amount": None, "currency": None}
     shop.down = True
@@ -153,7 +64,9 @@ async def test_the_offer_is_unavailable_while_stripe_does_not_answer(
     "wrong", [{"active": False}, {"type": "recurring"}, {"unit_amount": None}]
 )
 async def test_a_price_that_cannot_be_sold_is_unavailable(
-    client: httpx.AsyncClient, shop: FakeStripe, wrong: dict[str, Any]
+    client: httpx.AsyncClient,
+    shop: FakeStripe,  # noqa: F811
+    wrong: dict[str, Any],
 ) -> None:
     shop.price.update(wrong)
     assert (await client.get(f"{URL}/offer")).json()["data"]["available"] is False
@@ -163,7 +76,7 @@ async def test_a_price_that_cannot_be_sold_is_unavailable(
 async def test_without_every_setting_buying_is_unavailable_and_the_rest_works(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     db: asyncpg.Connection,
     missing: str,
@@ -171,7 +84,7 @@ async def test_without_every_setting_buying_is_unavailable_and_the_rest_works(
     monkeypatch.setattr(get_settings(), missing, None)
     buyer = await person()
     assert (await client.get(f"{URL}/offer")).json()["data"]["available"] is False
-    res = await _start(client, buyer)
+    res = await start(client, buyer)
     assert res.status_code == 409
     assert res.json()["error"] == {
         "code": "BAD_REQUEST",
@@ -190,12 +103,12 @@ async def test_without_every_setting_buying_is_unavailable_and_the_rest_works(
 async def test_starting_stores_a_pending_purchase_and_answers_where_to_pay(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     buyer = await person()
     # A price in the request is not read.
-    res = await _start(client, buyer, amount=1, currency="eur")
+    res = await start(client, buyer, amount=1, currency="eur")
     assert res.status_code == 201, res.text
     data = res.json()["data"]
     assert data == {
@@ -235,7 +148,7 @@ async def test_starting_stores_a_pending_purchase_and_answers_where_to_pay(
 async def test_the_buyer_comes_back_to_the_site_they_started_on(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -268,12 +181,12 @@ async def test_the_buyer_comes_back_to_the_site_they_started_on(
 async def test_invalid_details_are_refused_before_stripe_is_asked(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
     changes: dict[str, Any],
     code: str,
 ) -> None:
-    res = await _start(client, await person(), **changes)
+    res = await start(client, await person(), **changes)
     assert (res.status_code, res.json()["error"]["code"]) == (400, code)
     assert shop.router.calls.call_count == 0
     assert await _statuses(db) == []
@@ -282,11 +195,11 @@ async def test_invalid_details_are_refused_before_stripe_is_asked(
 async def test_stripe_not_answering_is_502_and_stores_nothing(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     shop.down = True
-    res = await _start(client, await person())
+    res = await start(client, await person())
     assert res.status_code == 502
     assert res.json()["error"]["message"] == "Stripe did not answer"
     assert await _statuses(db) == []
@@ -296,21 +209,25 @@ async def test_stripe_not_answering_is_502_and_stores_nothing(
 
 
 async def test_starting_again_for_the_same_event_answers_the_same_purchase(
-    client: httpx.AsyncClient, person: Callable[..., Any], shop: FakeStripe
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     buyer = await person()
-    first = (await _start(client, buyer)).json()["data"]
-    again = await _start(client, buyer)
+    first = (await start(client, buyer)).json()["data"]
+    again = await start(client, buyer)
     assert again.status_code == 201
     assert again.json()["data"] == first
     assert len(shop.created) == 1
 
 
 async def test_two_starts_at_once_open_one_page(
-    client: httpx.AsyncClient, person: Callable[..., Any], shop: FakeStripe
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     buyer = await person()
-    both = await asyncio.gather(_start(client, buyer), _start(client, buyer))
+    both = await asyncio.gather(start(client, buyer), start(client, buyer))
     assert [res.status_code for res in both] == [201, 201]
     assert both[0].json()["data"]["id"] == both[1].json()["data"]["id"]
     assert len(shop.created) == 1
@@ -319,13 +236,13 @@ async def test_two_starts_at_once_open_one_page(
 async def test_another_event_closes_the_unpaid_page_first(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     buyer, other = await person(), await person("bob")
-    await _start(client, other, name="Bob's")
-    await _start(client, buyer)
-    res = await _start(client, buyer, name="Autumn Fling")
+    await start(client, other, name="Bob's")
+    await start(client, buyer)
+    res = await start(client, buyer, name="Autumn Fling")
     assert res.status_code == 201
     assert res.json()["data"]["checkout_url"].endswith("cs_3")
     # Only this person's: someone else's page stays open.
@@ -342,25 +259,27 @@ async def test_another_event_closes_the_unpaid_page_first(
 
 
 async def test_a_changed_price_starts_a_new_purchase(
-    client: httpx.AsyncClient, person: Callable[..., Any], shop: FakeStripe
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     buyer = await person()
-    await _start(client, buyer)
+    await start(client, buyer)
     shop.price["unit_amount"] = 12000
-    assert (await _start(client, buyer)).json()["data"]["amount"] == 12000
+    assert (await start(client, buyer)).json()["data"]["amount"] == 12000
     assert shop.pages["cs_1"]["status"] == "expired"
 
 
 async def test_a_page_that_ran_out_is_replaced(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     buyer = await person()
-    await _start(client, buyer)
+    await start(client, buyer)
     shop.finish("cs_1", "expired")
-    assert (await _start(client, buyer)).status_code == 201
+    assert (await start(client, buyer)).status_code == 201
     assert sorted(status for _, status in await _statuses(db)) == ["expired", "pending"]
 
 
@@ -368,17 +287,17 @@ async def test_a_page_that_ran_out_is_replaced(
 async def test_a_payment_being_confirmed_is_not_charged_again(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
     while_closing: bool,
 ) -> None:
     buyer = await person()
-    await _start(client, buyer)
+    await start(client, buyer)
     if while_closing:
         shop.paid_while_closing = True
     else:
         shop.finish("cs_1", "complete")
-    res = await _start(client, buyer, name="Autumn Fling")
+    res = await start(client, buyer, name="Autumn Fling")
     assert res.status_code == 409
     assert "still being confirmed" in res.json()["error"]["message"]
     assert len(shop.created) == 1
@@ -389,12 +308,14 @@ async def test_a_payment_being_confirmed_is_not_charged_again(
 
 
 async def test_people_read_only_their_own_purchases(
-    client: httpx.AsyncClient, person: Callable[..., Any], shop: FakeStripe
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    shop: FakeStripe,  # noqa: F811
 ) -> None:
     buyer, other = await person(), await person("bob")
     admin = await person("admin", admin=True)
-    first = (await _start(client, buyer)).json()["data"]
-    second = (await _start(client, buyer, name="Autumn Fling")).json()["data"]
+    first = (await start(client, buyer)).json()["data"]
+    second = (await start(client, buyer, name="Autumn Fling")).json()["data"]
 
     listed = (await client.get(URL, headers=buyer.headers)).json()["data"]
     assert {row["id"]: row["status"] for row in listed} == {
@@ -416,11 +337,11 @@ async def test_people_read_only_their_own_purchases(
 async def test_a_pending_purchase_past_its_time_shows_no_address(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     buyer = await person()
-    started = (await _start(client, buyer)).json()["data"]
+    started = (await start(client, buyer)).json()["data"]
     await db.execute("UPDATE event_purchases SET checkout_expires_at = 1")
     res = await client.get(f"{URL}/{started['id']}", headers=buyer.headers)
     assert res.json()["data"]["checkout_url"] is None
@@ -429,11 +350,11 @@ async def test_a_pending_purchase_past_its_time_shows_no_address(
 async def test_the_purchase_outlives_its_event(
     client: httpx.AsyncClient,
     person: Callable[..., Any],
-    shop: FakeStripe,
+    shop: FakeStripe,  # noqa: F811
     db: asyncpg.Connection,
 ) -> None:
     buyer, admin = await person(), await person("admin", admin=True)
-    started = (await _start(client, buyer)).json()["data"]
+    started = (await start(client, buyer)).json()["data"]
     event = (await client.post("/v1/events", json=EVENT, headers=admin.headers)).json()[
         "data"
     ]

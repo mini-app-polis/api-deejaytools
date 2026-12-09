@@ -130,6 +130,12 @@ class EventPurchase(Base):
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
     paid_at: Mapped[int | None] = mapped_column(BigInteger)
+    # When the scheduler next asks Stripe about it, while pending.
+    next_check_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # When "your event is ready" is next tried; null: nothing to send.
+    email_next_at: Mapped[int | None] = mapped_column(BigInteger)
+    email_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    emailed_at: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class EventStaffGrant(Base):

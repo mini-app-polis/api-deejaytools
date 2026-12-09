@@ -991,6 +991,10 @@ Migration 030 (ADR-0017). One purchase of one event, paid on Stripe. Holds the e
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
 | `paid_at` | `bigint` | YES | — | Epoch ms |
+| `next_check_at` | `bigint` | NO | `0` | Migration 031. When the scheduler next asks Stripe about it, while `pending`, epoch ms |
+| `email_next_at` | `bigint` | YES | — | Migration 031. When the buyer's email is next tried, epoch ms; null when there is nothing to send: not paid, sent or given up on |
+| `email_attempts` | `integer` | NO | `0` | Migration 031. How often that failed |
+| `emailed_at` | `bigint` | YES | — | Migration 031. When it was sent, epoch ms |
 
 **Foreign keys:**
 

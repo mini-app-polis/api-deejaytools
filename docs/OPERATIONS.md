@@ -44,13 +44,17 @@ production:
 
 | Setting | What it is |
 |---------|------------|
-| `DEEJAYTOOLS_STRIPE_SECRET_KEY` | Secret key, or a restricted one that can read Prices and write Checkout Sessions |
+| `DEEJAYTOOLS_STRIPE_SECRET_KEY` | Secret key, or a restricted one that can write Checkout Sessions and read Prices, PaymentIntents, Charges and Disputes |
 | `DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET` | Signing secret of the webhook endpoint |
 | `DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID` | The price an event is sold at: active, one-time, a fixed amount |
 
 Without all three, buying is unavailable (`GET /v1/event-purchases/offer`
 answers `available: false`) and everything else works. To stop selling, unset
-the price.
+only the price: payments already made are still finished, which needs the two
+keys.
+
+The webhook endpoint in Stripe is `https://api.deejaytools.com/v1/webhooks/stripe`
+in production, subscribed to the events listed in ADR-0017.
 
 To change the price, make a new price in Stripe and change
 `DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID`: a Stripe price's amount cannot be edited.
@@ -58,8 +62,43 @@ A purchase started at the old price can still be paid at it until its page
 runs out, within a day.
 
 When Stripe refuses a call or does not answer, the log has
-`event_offer_failed` or `event_purchase_failed` with Stripe's reason, and
-Sentry has the error.
+`event_offer_failed`, `event_purchase_failed` or `stripe_webhook_failed` with
+Stripe's reason, and Sentry has the error.
+
+### A purchase that is stuck
+
+A purchase normally becomes `paid`, with its event, seconds after the payment.
+If its webhook does not arrive, the scheduler asks Stripe 10 minutes after the
+purchase was started and every 15 minutes from then on. So wait that long first.
+Then look the purchase up, by the id in the Discord message or in the payment's
+metadata in Stripe (`purchase_id`):
+
+```sql
+SELECT status, event_id, amount, currency, stripe_session_id,
+       to_timestamp(next_check_at / 1000) AS next_check
+FROM event_purchases WHERE id = '<purchase id>';
+```
+
+- **`pending`, and Stripe shows it paid.** Look for `event_purchase_mismatch`
+  in the log: it was paid at another price or currency than it was started
+  with, so nothing was made. Refund it in Stripe, and the purchase becomes
+  `refunded`; the buyer can then start again.
+- **`pending`, with no mismatch.** Stripe could not be asked: look for
+  `event_purchases_tick_failed` and `stripe_webhook_failed`, and check the
+  key and its permissions. Once that is fixed the next check finishes it. To
+  have it done now, resend the event from the webhook's page in Stripe.
+- **Every delivery is refused (400, `stripe_webhook_refused`).** The signing
+  secret is not this endpoint's. Set the right one; the scheduled check
+  finishes purchases meanwhile.
+- **`paid`, and the buyer has no email.** `emailed_at` is null: look for
+  `event_purchase_email_failed`. To try again once that is fixed, set
+  `email_next_at` and `email_attempts` to 0.
+
+Never create the event by hand for a purchase that is `pending`: the next check
+would make a second one.
+
+A refund is made in Stripe. It does not remove the event; an admin deletes that
+if it should go.
 
 ## Workers and database connections
 
@@ -186,7 +225,8 @@ its own on the paths in `PATH_RATE_LIMITS` (`POST /v1/feedback`), counted
 per caller as well. The windows are kept in Postgres (`rate_limit_windows`,
 `PostgresWindows`), shared by every worker and replica, so each limit is the
 whole service's ([ADR-0014](decisions/ADR-0014-rate-limit-windows-in-postgres.md)).
-If the database cannot be reached, requests are let through. The key for a
+Paths in `UNLIMITED_PATHS` (Stripe's webhook) are never counted. If the
+database cannot be reached, requests are let through. The key for a
 request is:
 
 1. **A signed-in request** (an `Authorization: Bearer` token that verifies
@@ -434,8 +474,13 @@ logged, and the first drop of an episode is reported to Sentry.
   > Queue froze
   > emailed to the maintainer
 
+- **An event bought**, one per payment confirmed: the event, its dates, the
+  buyer's name, the amount and a link. Never the buyer's email.
+
 **`errors`**
 
+- **An event purchase refunded or disputed**, and a dispute won: the event, the
+  buyer's name and the amount. The event is still there.
 - **Every 5xx and unhandled exception** a request ends with (`fault · 500`,
   `fault · 503` for a deadline), naming the method and path, the caller,
   and the cause: the exception's type and Sentry event id
@@ -454,7 +499,12 @@ logged, and the first drop of an episode is reported to Sentry.
   - `drive job <job id> (<kind>) · gave up after 10 attempts`: a Drive job
     is `failed` for good (retry it with
     `POST /v1/admin/drive-jobs/{id}/retry`). Retries are not posted.
+  - `event purchase · paid, but not its price (purchase <id>)`: no event was
+    made (see "A purchase that is stuck").
+  - `event purchase · buyer's email`: Brevo refused it. Posted once per run of
+    failures, and again if it is given up on after 10 attempts.
   - `scheduler · sessions`, `scheduler · activity feed`,
+    `scheduler · event purchases`, `scheduler · event purchase emails`,
     `scheduler · song builds`,
     `scheduler · drive jobs`, `scheduler · song lengths`,
     `scheduler · event folder sweep`,

@@ -81,6 +81,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `POST /v1/queue/promote`, `/complete`, `/incomplete`, `/move-down`, `/withdraw` | `deejaytools.queue.manage` on the entry's event |
 | `GET /v1/runs` | `deejaytools.runs.read` (on the event named by `event_id`, when given) |
 | `POST /v1/feedback` | public |
+| `POST /v1/webhooks/stripe` | Stripe's signature over the body; `400` without it, or when the Stripe keys are unset |
 | `GET /v1/divisions` | public |
 | `GET /v1/admin/users`, `GET /v1/admin/users/{id}/partners`, `GET /v1/admin/users/{id}/event-song-submissions` | `deejaytools.users.read` |
 | `PATCH /v1/admin/users/{id}/role` | `deejaytools.users.write` |

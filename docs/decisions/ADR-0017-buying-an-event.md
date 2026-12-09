@@ -64,7 +64,8 @@ next year's event, and the year after's.
 - Settings: `DEEJAYTOOLS_STRIPE_SECRET_KEY`,
   `DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET` and
   `DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID`. Without all three, buying is
-  unavailable: the API says so, and everything else works. Development uses
+  unavailable: the API says so, and everything else works. Without only the
+  price, payments already made are still finished. Development uses
   Stripe's test mode and production its live mode.
 
 ### A purchase, then an event
@@ -91,6 +92,9 @@ What makes it safe:
 - The payment counts when Stripe says the session is paid (or needs no
   payment, after a full discount) and its currency and price before discounts
   are the ones the purchase was started with.
+- A delivery only says which payment to look at. How it stands is then read
+  from Stripe, so one that is repeated, late or out of order does no harm, and
+  the scheduled check below does the same work.
 - Stripe may deliver an event more than once, or out of order. The purchase
   row is locked while it is handled and makes at most one event.
 - A scheduled check asks Stripe about purchases still `pending` after a

@@ -11,7 +11,6 @@ no event, so it needs the scope through a role.
 from __future__ import annotations
 
 import re
-import uuid
 from datetime import date
 from typing import Annotated, Any
 
@@ -56,6 +55,7 @@ from ..errors import (
     success,
     success_list,
 )
+from ..event_creation import new_event
 from ..models import (
     Checkin,
     Event,
@@ -510,20 +510,14 @@ async def create_event(
 ) -> dict[str, Any]:
     """Create an event."""
     require_dates_in_order(body.start_date, body.end_date)
-    now = now_ms()
-    row = Event(
-        id=str(uuid.uuid4()),
+    row = new_event(
         name=body.name,
         start_date=body.start_date,
         end_date=body.end_date,
-        initial_start_date=body.start_date,
-        initial_end_date=body.end_date,
         timezone=body.timezone,
-        season_year=body.season_year or season_year_from_date_string(body.start_date),
-        series=body.series or None,
+        season_year=body.season_year,
+        series=body.series,
         created_by=caller.user_id,
-        created_at=now,
-        updated_at=now,
     )
     session.add(row)
     await session.commit()

@@ -12147,6 +12147,48 @@
           }
         }
       }
+    },
+    "/v1/webhooks/stripe": {
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Stripe says something happened to a payment",
+        "description": "Called by Stripe only: refused without a valid Stripe-Signature over the body. Brings the event purchase it is about in line with Stripe: a confirmed payment creates the event and makes the buyer its event manager. Safe to deliver more than once. Not rate limited.",
+        "operationId": "stripe_webhook_v1_webhooks_stripe_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceivedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not signed by Stripe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Stripe did not answer; it delivers again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -16315,6 +16357,38 @@
         ],
         "title": "QueueListResponse",
         "description": "A queue, front first."
+      },
+      "Received": {
+        "properties": {
+          "received": {
+            "type": "boolean",
+            "title": "Received",
+            "description": "Always true: it was dealt with.",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "Received",
+        "description": "What Stripe is told."
+      },
+      "ReceivedResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Received",
+            "description": "The answer."
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta",
+            "description": "Semantic value for meta."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ReceivedResponse",
+        "description": "The success envelope around ``Received``."
       },
       "RegistrationData": {
         "properties": {
