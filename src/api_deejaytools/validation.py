@@ -77,6 +77,43 @@ NonEmptyStr = Annotated[str, AfterValidator(_non_empty)]
 """zod's ``z.string().min(1)``: length checked on the value as sent."""
 
 
+# How long free text people type may be. Every stored text field has a cap,
+# so a form cannot fill rows, filenames, tags or Discord messages with
+# megabytes of text.
+NAME_MAX = 100
+"""A person's or a group's name."""
+TITLE_MAX = 200
+"""An event's or session's name, a routine name or descriptor, a division."""
+FILENAME_MAX = 255
+"""A filename as uploaded."""
+NOTE_MAX = 1000
+"""A note or reason."""
+SHORT_MAX = 50
+"""A short label: a display date, a season year."""
+
+
+def max_chars(limit: int) -> AfterValidator:
+    """zod's ``.max(limit)`` on a string: length checked on the value as sent."""
+
+    def _check(value: str) -> str:
+        if len(value) > limit:
+            raise ValueError(f"Too big: expected string to have <={limit} characters")
+        return value
+
+    return AfterValidator(_check)
+
+
+NonEmptyName = Annotated[str, AfterValidator(_non_empty), max_chars(NAME_MAX)]
+"""A required name: 1 to ``NAME_MAX`` characters."""
+NonEmptyTitle = Annotated[str, AfterValidator(_non_empty), max_chars(TITLE_MAX)]
+"""A required title: 1 to ``TITLE_MAX`` characters."""
+NameText = Annotated[str, max_chars(NAME_MAX)]
+TitleText = Annotated[str, max_chars(TITLE_MAX)]
+FilenameText = Annotated[str, max_chars(FILENAME_MAX)]
+NoteText = Annotated[str, max_chars(NOTE_MAX)]
+ShortText = Annotated[str, max_chars(SHORT_MAX)]
+
+
 def _js_integer(value: float) -> int:
     if value != value or value in (float("inf"), float("-inf")) or value != int(value):
         raise ValueError("Invalid input: expected int, received number")

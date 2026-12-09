@@ -10,7 +10,7 @@ from pydantic import Field
 
 from ...auth import EventRef
 from ...errors import Envelope, ErrorResponse
-from ...validation import NonEmptyStr, ZodModel
+from ...validation import NonEmptyStr, NoteText, ZodModel
 
 # The event an action is decided on (ADR-0012): the body's queue entry's. The
 # scope through a role (an admin's) allows anywhere.
@@ -32,7 +32,7 @@ class EntryActionBody(ZodModel):
     _NULLABLE: ClassVar[frozenset[str]] = frozenset({"reason"})
 
     queueEntryId: NonEmptyStr = Field(..., description="Queue entry id.")
-    reason: str | None = Field(None, description="Recorded on the audit row.")
+    reason: NoteText | None = Field(None, description="Recorded on the audit row.")
 
 
 class ActionResponse(Envelope[dict[str, bool]]):

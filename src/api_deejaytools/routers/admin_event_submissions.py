@@ -76,7 +76,7 @@ from ..submissions import (
     submission_division_label,
     submission_other_division,
 )
-from ..validation import NonEmptyStr, ZodModel
+from ..validation import NonEmptyTitle, ZodModel
 from ..zod_types import QueryStr, zod_body, zod_query
 
 logger = get_logger()
@@ -157,7 +157,7 @@ class AdminSubmissionResponse(Envelope[AdminSubmissionData]):
 class MoveSubmissionBody(ZodModel):
     """Body of ``PATCH /v1/admin/event-song-submissions/{id}``."""
 
-    division: NonEmptyStr = Field(
+    division: NonEmptyTitle = Field(
         ...,
         description=(
             "The division of the same event to move it to: one of the event's "

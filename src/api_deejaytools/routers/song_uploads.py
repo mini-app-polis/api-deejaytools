@@ -71,6 +71,7 @@ from ..submissions import (
     slot_taken_message,
     submission_division_label,
 )
+from ..validation import FILENAME_MAX, NAME_MAX, TITLE_MAX
 from ..zod_coerce import js_number, js_trim
 
 logger = get_logger()
@@ -345,6 +346,16 @@ async def _upload_chunk(
         raise bad_request("Invalid upload_id")
     if not division:
         raise bad_request("division is required")
+    # Free text is capped, as in the JSON bodies (validation.py).
+    for field, value, limit in (
+        ("original_filename", original_name, FILENAME_MAX),
+        ("division", division, TITLE_MAX),
+        ("routine_name", routine_name, TITLE_MAX),
+        ("personal_descriptor", personal_descriptor, TITLE_MAX),
+        ("entity_name", entity_name, NAME_MAX),
+    ):
+        if value is not None and len(value) > limit:
+            raise bad_request(f"{field} is at most {limit} characters")
     # A song's division is one of the shared list's; an upload submitted to an
     # event may name one of that event's own, checked once the event is read
     # (ADR-0018).

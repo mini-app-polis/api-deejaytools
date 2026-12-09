@@ -76,7 +76,7 @@ from ..models import (
 from ..services import change_feed
 from ..services.drive_jobs import enqueue_trash_jobs, event_folder_path
 from ..staff import purge_event_staff, reshare_event_folder
-from ..validation import NonEmptyStr, ZodModel
+from ..validation import NonEmptyTitle, ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import trimmed, zod_body
 from .fx import drop_event_categories, retire_event_only_songs
@@ -125,7 +125,7 @@ Series = Annotated[str, trimmed(max_length=100)]
 class EventDetailsBody(ZodModel):
     """What every new event needs, created by an admin or bought."""
 
-    name: NonEmptyStr = Field(..., description="Event name.")
+    name: NonEmptyTitle = Field(..., description="Event name.")
     start_date: DateString = Field(..., description="First day, YYYY-MM-DD, local.")
     end_date: DateString = Field(..., description="Last day, YYYY-MM-DD, local.")
     timezone: Timezone = Field(DEFAULT_TIMEZONE, description="IANA timezone.")
@@ -149,7 +149,7 @@ class CreateEventBody(EventDetailsBody):
 class PatchEventBody(ZodModel):
     """Body of ``PATCH /v1/events/{id}``. Every field optional."""
 
-    name: NonEmptyStr | None = Field(None, description="Event name.")
+    name: NonEmptyTitle | None = Field(None, description="Event name.")
     start_date: DateString | None = Field(None, description="First day, YYYY-MM-DD.")
     end_date: DateString | None = Field(None, description="Last day, YYYY-MM-DD.")
     timezone: Timezone | None = Field(None, description="IANA timezone.")

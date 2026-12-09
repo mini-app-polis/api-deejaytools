@@ -54,7 +54,13 @@ from ..song_records import (
     owned_or_shared,
     song_partnership_label,
 )
-from ..validation import NonEmptyStr, ZodModel
+from ..validation import (
+    FilenameText,
+    NonEmptyTitle,
+    ShortText,
+    TitleText,
+    ZodModel,
+)
 from ..zod_coerce import js_trim
 from ..zod_types import QueryStr, zod_body, zod_query
 
@@ -80,15 +86,19 @@ class CreateSongBody(ZodModel):
     )
 
     partner_id: str | None = Field(None, description="One of the caller's partners.")
-    display_name: str | None = Field(None, description="Display name.")
-    original_filename: str | None = Field(None, description="Original filename.")
-    division: NonEmptyStr = Field(..., description="Division; required.")
+    display_name: TitleText | None = Field(None, description="Display name.")
+    original_filename: FilenameText | None = Field(
+        None, description="Original filename."
+    )
+    division: NonEmptyTitle = Field(..., description="Division; required.")
     other_division: str | None = Field(
         None, description="Required when division is Other: the division, typed in."
     )
-    routine_name: str | None = Field(None, description="Routine name.")
-    personal_descriptor: str | None = Field(None, description="Owner's descriptor.")
-    season_year: str | None = Field(None, description="Season year.")
+    routine_name: TitleText | None = Field(None, description="Routine name.")
+    personal_descriptor: TitleText | None = Field(
+        None, description="Owner's descriptor."
+    )
+    season_year: ShortText | None = Field(None, description="Season year.")
 
 
 class PatchSongBody(ZodModel):
@@ -107,9 +117,13 @@ class PatchSongBody(ZodModel):
     )
 
     partner_id: str | None = Field(None, description="Partner; null or '' clears.")
-    display_name: str | None = Field(None, description="Display name; blank clears.")
-    original_filename: str | None = Field(None, description="Original filename.")
-    division: str | None = Field(None, description="Division.")
+    display_name: TitleText | None = Field(
+        None, description="Display name; blank clears."
+    )
+    original_filename: FilenameText | None = Field(
+        None, description="Original filename."
+    )
+    division: TitleText | None = Field(None, description="Division.")
     other_division: str | None = Field(
         None,
         description=(
@@ -117,9 +131,11 @@ class PatchSongBody(ZodModel):
             "Other; required then. Ignored for any other division."
         ),
     )
-    routine_name: str | None = Field(None, description="Routine name.")
-    personal_descriptor: str | None = Field(None, description="Owner's descriptor.")
-    season_year: str | None = Field(None, description="Season year.")
+    routine_name: TitleText | None = Field(None, description="Routine name.")
+    personal_descriptor: TitleText | None = Field(
+        None, description="Owner's descriptor."
+    )
+    season_year: ShortText | None = Field(None, description="Season year.")
 
 
 class SongResponse(Envelope[SongData]):

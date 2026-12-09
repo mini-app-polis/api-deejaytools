@@ -29,7 +29,7 @@ from ..errors import (
 from ..models import Checkin, Pair, Partner, QueueEntry, Song
 from ..partner_links import account_for_email
 from ..services import change_feed
-from ..validation import Email, NonEmptyStr, ZodModel
+from ..validation import Email, NonEmptyName, ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import zod_body
 
@@ -42,8 +42,8 @@ PartnerRole = Literal["leader", "follower"]
 class CreatePartnerBody(ZodModel):
     """Body of ``POST /v1/partners``. Names are trimmed when stored."""
 
-    first_name: NonEmptyStr = Field(..., description="First name.")
-    last_name: NonEmptyStr = Field(..., description="Last name.")
+    first_name: NonEmptyName = Field(..., description="First name.")
+    last_name: NonEmptyName = Field(..., description="Last name.")
     partner_role: PartnerRole = Field(..., description="The partner's role.")
     email: Email | None = Field(None, description="Partner's email, optional.")
 
@@ -53,8 +53,8 @@ class PatchPartnerBody(ZodModel):
 
     _NULLABLE: ClassVar[frozenset[str]] = frozenset({"email"})
 
-    first_name: NonEmptyStr | None = Field(None, description="First name.")
-    last_name: NonEmptyStr | None = Field(None, description="Last name.")
+    first_name: NonEmptyName | None = Field(None, description="First name.")
+    last_name: NonEmptyName | None = Field(None, description="Last name.")
     partner_role: PartnerRole | None = Field(None, description="The partner's role.")
     email: Email | None = Field(None, description="Email; null clears it.")
 
