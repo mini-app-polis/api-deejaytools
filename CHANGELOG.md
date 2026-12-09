@@ -1,3 +1,16 @@
+# [1.66.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.65.1...v1.66.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.17.3 ([5756fbf](https://github.com/mini-app-polis/api-deejaytools/commit/5756fbf3e0c7ec88c7aa91c9793627cf2fed44bc))
+* **event-purchases:** stop the buyer's email inviting a rename or date change ([6b8aafa](https://github.com/mini-app-polis/api-deejaytools/commit/6b8aafad4e49e71c6479af096d70ae0ee838d27a))
+
+
+### Features
+
+* **audio-checks:** keep the music standard in a versioned file and judge measurements against it ([ff35bc8](https://github.com/mini-app-polis/api-deejaytools/commit/ff35bc8072f889f78d08330529f4601682f9c60b))
+
 ## [1.65.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.65.0...v1.65.1) (2026-12-09)
 
 
