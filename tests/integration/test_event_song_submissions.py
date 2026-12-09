@@ -61,6 +61,7 @@ async def test_submit_shape_and_copy_job(
         "song_id": song,
         "song_label": "Alice & Pat Partner - Classic - Blue - v03",
         "division": "Classic",
+        "other_division": None,
         "round": "prelims_and_finals",
         "created_at": data["created_at"],
     }
@@ -117,13 +118,20 @@ async def test_not_found_and_validation(
     for body in (
         {"event_id": "", "song_id": song},
         {"event_id": event},
-        {"event_id": event, "song_id": song, "division": "classic"},
         {"event_id": event, "song_id": song, "round": "semis"},
         {"event_id": event, "song_id": song, "division": None},
     ):
         res = await client.post(URL, json=body, headers=alice.headers)
         assert res.status_code == 400, body
         assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    # A division the event does not run (ADR-0018): the shared list here.
+    res = await _submit(client, alice, event_id=event, song_id=song, division="classic")
+    assert res.status_code == 400
+    assert res.json()["error"] == {
+        "code": "BAD_REQUEST",
+        "message": "This event doesn't run classic. Choose one of its divisions.",
+    }
 
 
 async def test_a_deleted_song_cannot_be_submitted(

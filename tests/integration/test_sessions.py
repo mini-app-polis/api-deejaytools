@@ -75,7 +75,7 @@ async def test_create_returns_session_with_divisions(
     assert [
         (d["division_name"], d["is_priority"], d["sort_order"], d["priority_run_limit"])
         for d in data["divisions"]
-    ] == [("Classic", True, 0, 2), ("Showcase", False, 1, 0)]
+    ] == [("Classic", True, 0, 2), ("Showcase", False, 1, 0), ("Other", False, 2, 0)]
     assert "event_name" not in data and "has_active_checkin" not in data
 
 
@@ -307,7 +307,7 @@ async def test_put_divisions_upserts_by_name(
     divisions = {d["division_name"]: d for d in res.json()["data"]["divisions"]}
     assert divisions["Classic"]["id"] == classic_id  # kept its row
     assert divisions["Classic"]["is_priority"] is False
-    assert set(divisions) == {"Classic", "Showcase", "Masters"}
+    assert set(divisions) == {"Classic", "Showcase", "Other", "Masters"}
 
 
 async def test_a_failed_divisions_update_hides_the_database_text(

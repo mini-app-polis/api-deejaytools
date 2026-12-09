@@ -617,6 +617,10 @@
     "PUT /v1/admin/events/{id}/registrations": [
       "admin"
     ],
+    "PUT /v1/events/{id}/divisions": [
+      "event-manager",
+      "admin"
+    ],
     "PUT /v1/events/{id}/dj-songs/import": [
       "dj",
       "event-manager",

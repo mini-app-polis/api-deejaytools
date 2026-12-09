@@ -218,7 +218,10 @@ once per process.
      it, capitalise the first letter, join with no separator
      (`"mary-jo o'neil"` → `MaryjoOneil`).
    - Division goes through `static_segment`: characters outside `[A-Za-z0-9]`
-     removed, case kept (`ProAm LeaderAm` → `ProAmLeaderAm`).
+     removed, case kept (`ProAm LeaderAm` → `ProAmLeaderAm`). For an `Other`
+     song it is the division typed in (`songs.other_division`,
+     [ADR-0018](decisions/ADR-0018-event-divisions.md)): `Solo Jazz` →
+     `SoloJazz`. The artist tag reads the typed division too.
    - Empty segments are dropped. If the partnership segment is empty the
      sanitized user id is used, then the literal `user`.
    - Extension: from the **detected format** (step 4): `mp3`, `wav`, `flac` or
@@ -231,7 +234,8 @@ once per process.
    Example: `AliceTester_PatPartner_Classic_2027_BlueMonday_v01.mp3`.
 6. **Tag** the bytes: title, artist, year — see [AUDIO-TAGGING.md](./AUDIO-TAGGING.md).
    Tagging never throws; on any problem the original bytes go through untagged.
-7. **Upload** to `<root>/<season>/<division>/` as the processed filename, with the
+7. **Upload** to `<root>/<season>/<division>/` (an `Other` song's folder is
+   `Other`, whatever its typed division) as the processed filename, with the
    detected MIME type, as a resumable upload, tagged with the appProperty
    `deejaytools_song_id`. An empty division gives the `unknown` folder. The
    file's id is recorded in `song_uploads.drive_file_id` as soon as the upload
@@ -495,7 +499,8 @@ propagate as job failures.
    alphanumerics only) becomes the submission's
    (`Ada_Bob_Sophisticated_2027_v01.mp3` entered in Masters is
    `Ada_Bob_Masters_2027_v01.mp3`). A name with no such segment, and the
-   original filename, are kept as they are.
+   original filename, are kept as they are. Both divisions are compared as they
+   read: an `Other` song or entry by its typed division.
 5. Destination: `<root>/<event season>/Events/<event name>/<division>/[Finals|Prelims/]`,
    where division = submission's `division` if set, else the song's, trimmed,
    else `unknown`; subfolder `Finals` for `finals_only`, `Prelims` for

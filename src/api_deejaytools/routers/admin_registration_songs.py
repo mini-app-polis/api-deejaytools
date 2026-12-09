@@ -42,7 +42,12 @@ from sqlalchemy.orm import aliased
 
 from ..auth import Caller, require_scope
 from ..database import get_db_session
-from ..domain import entity_name_pair, full_name, season_year_from_date_string
+from ..domain import (
+    division_label,
+    entity_name_pair,
+    full_name,
+    season_year_from_date_string,
+)
 from ..errors import (
     Envelope,
     ErrorCode,
@@ -348,6 +353,7 @@ async def songs_on_file(
             select(
                 Song.id,
                 Song.division,
+                Song.other_division,
                 Song.season_year,
                 Song.routine_name,
                 Song.display_name,
@@ -403,6 +409,9 @@ async def songs_on_file(
             partner_role=r.partner_role,
             division=r.division,
         )
+        # Matched and shown by what the division reads as: an Other song's
+        # typed division (ADR-0018).
+        division = division_label(r.division, r.other_division) or r.division
         songs.append(
             SongOnFile(
                 song_id=r.id,
@@ -410,14 +419,14 @@ async def songs_on_file(
                 label=label,
                 song_label=build_structured_song_label(
                     partnership=label,
-                    division=r.division,
+                    division=division,
                     season_year=r.season_year,
                     routine_name=r.routine_name,
                     processed_filename=r.processed_filename,
                     display_name=r.display_name,
                     song_id=r.id,
                 ),
-                division=r.division,
+                division=division,
                 season_year=r.season_year,
                 created_at=r.created_at,
                 updated_at=r.updated_at,

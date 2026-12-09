@@ -52,6 +52,13 @@ class QueueEntryData(BaseModel):
     )
     entityLabel: str = Field(..., description="'Leader & Follower', a name, or '—'.")
     divisionName: str = Field(..., description="Division.")
+    otherDivision: str | None = Field(
+        None,
+        description=(
+            "For an Other entry, the division typed in (ADR-0018); shown "
+            "beside Other, never a division of its own. Null otherwise."
+        ),
+    )
     songId: str | None = Field(None, description="Song id.")
     songDisplayName: str | None = Field(None, description="Song display name.")
     songProcessedFilename: str | None = Field(None, description="Processed filename.")
@@ -97,6 +104,7 @@ async def list_queue(
                 QueueEntry.entity_solo_user_id,
                 QueueEntry.entity_managed_partnership_id,
                 Checkin.division_name,
+                Checkin.other_division,
                 Checkin.song_id,
                 Checkin.notes,
                 Checkin.initial_queue,
@@ -169,6 +177,7 @@ async def list_queue(
                 "entityManagedPartnershipId": r.entity_managed_partnership_id,
                 "entityLabel": label,
                 "divisionName": r.division_name,
+                "otherDivision": r.other_division,
                 "songId": r.song_id,
                 "songDisplayName": r.song_display_name,
                 "songProcessedFilename": r.song_processed_filename,

@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from .domain import (
+    OTHER_DIVISION,
+    division_label,
     is_follower_am_division,  # noqa: F401 - re-exported
     song_entity_key,
 )
@@ -70,6 +72,38 @@ def effective_division(
     """The division a submission counts as, trimmed: its override, else the song's."""
     division = submission_division if submission_division is not None else song_division
     return js_trim(division or "")
+
+
+def submission_other_division(
+    submission_division: str | None,
+    submission_other: str | None,
+    song_division: str | None,
+    song_other: str | None,
+) -> str | None:
+    """The typed division of a submission that counts as Other (ADR-0018):
+    its own when it overrides the song's division, else the song's."""
+    if submission_division is not None:
+        other = (
+            submission_other if js_trim(submission_division) == OTHER_DIVISION else None
+        )
+    else:
+        other = song_other if js_trim(song_division or "") == OTHER_DIVISION else None
+    return js_trim(other or "") or None
+
+
+def submission_division_label(
+    submission_division: str | None,
+    submission_other: str | None,
+    song_division: str | None,
+    song_other: str | None,
+) -> str:
+    """What a submission's division reads as: the typed division for Other."""
+    return division_label(
+        effective_division(submission_division, song_division),
+        submission_other_division(
+            submission_division, submission_other, song_division, song_other
+        ),
+    )
 
 
 _NOT_ALNUM_CASED = re.compile(r"[^a-zA-Z0-9]")
@@ -148,6 +182,8 @@ async def entity_slot_taken(
 ) -> bool:
     """Whether ``entity`` (``song_entity_key``) already has a song submitted to
     the event for ``division`` (trimmed) in a round that overlaps ``round_``.
+    ``division`` is what the division reads as (``division_label``): two Other
+    entries with different typed divisions are different slots.
 
     ``song_id``'s own submission, if any, does not count. Each entity has one
     song per division per event (per round, for Classic at The Open).
@@ -160,7 +196,9 @@ async def entity_slot_taken(
                 Song.partner_id,
                 Song.managed_partnership_id,
                 Song.division.label("song_division"),
+                Song.other_division.label("song_other_division"),
                 EventSongSubmission.division.label("submission_division"),
+                EventSongSubmission.other_division.label("submission_other_division"),
                 EventSongSubmission.round.label("submission_round"),
             )
             .select_from(EventSongSubmission)
@@ -176,7 +214,13 @@ async def entity_slot_taken(
             != entity
         ):
             continue
-        if effective_division(row.submission_division, row.song_division) != division:
+        label = submission_division_label(
+            row.submission_division,
+            row.submission_other_division,
+            row.song_division,
+            row.song_other_division,
+        )
+        if label != js_trim(division):
             continue
         row_round = (
             row.submission_round if row.submission_round is not None else DEFAULT_ROUND
@@ -238,7 +282,9 @@ async def fetch_user_submission_rows(
             Event.timezone.label("event_timezone"),
             EventSongSubmission.division.label("submission_division"),
             EventSongSubmission.round.label("submission_round"),
+            EventSongSubmission.other_division.label("submission_other_division"),
             Song.division.label("song_division"),
+            Song.other_division.label("song_other_division"),
             Song.display_name.label("song_display_name"),
             Song.processed_filename.label("song_processed_filename"),
             Song.routine_name.label("song_routine_name"),
@@ -276,6 +322,13 @@ def map_submission_row(row: Any) -> dict[str, Any]:
         if row.submission_division is not None
         else row.song_division
     )
+    other_division = submission_other_division(
+        row.submission_division,
+        row.submission_other_division,
+        row.song_division,
+        row.song_other_division,
+    )
+    label = division_label(division, other_division)
     partnership = partnership_label(
         managed_leader_first=row.managed_leader_first,
         managed_leader_last=row.managed_leader_last,
@@ -300,7 +353,7 @@ def map_submission_row(row: Any) -> dict[str, Any]:
         "song_id": row.song_id,
         "song_label": build_structured_song_label(
             partnership=partnership,
-            division=division,
+            division=label,
             # Dancers never see the season: it rolls over on October 1, so a
             # November event's routines would read as next year's.
             season_year=None,
@@ -312,6 +365,7 @@ def map_submission_row(row: Any) -> dict[str, Any]:
             separator=" - ",
         ),
         "division": division,
+        "other_division": other_division,
         "round": (
             row.submission_round if row.submission_round is not None else DEFAULT_ROUND
         ),

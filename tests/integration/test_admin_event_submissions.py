@@ -109,6 +109,7 @@ async def test_shape_labels_and_order(
             "event_id": event,
             "event_name": "RSC 2026",
             "division": "Showcase",
+            "other_division": None,
             "round": "prelims_and_finals",
             "song_id": managed,
             "owner_user_id": bob.id,
@@ -123,6 +124,7 @@ async def test_shape_labels_and_order(
             "event_id": event,
             "event_name": "RSC 2026",
             "division": "Masters",
+            "other_division": None,
             "round": "prelims_and_finals",
             "song_id": partnered,
             "owner_user_id": alice.id,
@@ -531,10 +533,17 @@ async def test_move_bad_requests(
         "code": "BAD_REQUEST",
         "message": "This entry is already in Sophisticated.",
     }
-    for body in ({}, {"division": "Not A Division"}, {"division": " Masters "}):
-        res = await client.patch(f"{URL}/s1", json=body, headers=admin.headers)
-        assert res.status_code == 400, body
-        assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+    res = await client.patch(f"{URL}/s1", json={}, headers=admin.headers)
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+    # Not one of the event's divisions (ADR-0018): the shared list here.
+    for division in ("Not A Division", " Masters "):
+        res = await _move(client, admin, "s1", division=division)
+        assert res.status_code == 400, division
+        assert res.json()["error"] == {
+            "code": "BAD_REQUEST",
+            "message": f"This event doesn't run {division}. Choose one of its divisions.",
+        }
     res = await _move(client, admin, "nope", division="Masters")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"

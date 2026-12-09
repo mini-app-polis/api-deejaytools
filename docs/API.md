@@ -538,7 +538,7 @@ const patchEvent = z.object({
 
 **Auth:** `deejaytools.events.write` on the event in the path: held through a role (an admin's, on any event) or granted on the event (its event manager). An unknown id, through a role only
 
-**Purpose:** Delete an event and cascade-delete its sessions and all floor-trial data, its song submissions, its run limits, and its staff roles with their explicit grants (queueing an `unshare_event_folder` Drive job for each DJ and event manager). After commit, a `trash` Drive job is enqueued for each submission's event copy ([DRIVE.md](./DRIVE.md#where-jobs-are-enqueued)).
+**Purpose:** Delete an event and cascade-delete its sessions and all floor-trial data, its song submissions, its run limits, its divisions, and its staff roles with their explicit grants (queueing an `unshare_event_folder` Drive job for each DJ and event manager). After commit, a `trash` Drive job is enqueued for each submission's event copy ([DRIVE.md](./DRIVE.md#where-jobs-are-enqueued)).
 
 **Path params:** `id`
 
@@ -1031,7 +1031,7 @@ export const SessionStatusSchema = z.enum([
 
 **Auth:** `deejaytools.sessions.write` on the session's event: held through a role (an admin's, on any event) or granted on the event (its event manager; not its DJ). A session with no event, or an unknown id, through a role only
 
-**Purpose:** Upsert session divisions (priority flags and run limits).
+**Purpose:** Upsert session divisions (priority flags and run limits). When the session's event chose its divisions, each name must be one of them (400 `This event doesn't run <name>. Choose one of its divisions.`); otherwise any name is kept, as before. `Other` is a division like the rest (it was skipped before [ADR-0018](decisions/ADR-0018-event-divisions.md)); blank names are skipped. `POST /v1/sessions` checks its divisions the same way.
 
 **Path params:** `id`
 
@@ -1292,6 +1292,7 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
   "entityManagedPartnershipId": null,
   "entityLabel": "Ada Lovelace & Bob Jones",
   "divisionName": "Classic",
+  "otherDivision": null,
   "songId": "song_…",
   "songDisplayName": "Our Routine",
   "songProcessedFilename": "Ada_Bob_Classic_2026_Routine_v01.mp3",
@@ -1300,6 +1301,8 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
   "checkedInAt": 1710004000000
 }
 ```
+
+`otherDivision`: for an Other entry, the division typed in, taken at check-in from the event entry (else the song) and shown beside Other. Other entries run, and have priority, together as one division ([ADR-0018](decisions/ADR-0018-event-divisions.md)).
 
 ### POST /v1/queue/promote
 
@@ -2324,10 +2327,14 @@ const listQuery = z.object({
 
 **Response:** **201** — submission row in `data` (same shape as GET item, without `can_withdraw`).
 
+**Divisions ([ADR-0018](decisions/ADR-0018-event-divisions.md)):** `division`, when sent, must be one of the event's divisions (`GET /v1/events/:id/divisions`), exactly as spelled. When it is not sent, the song's own division is used; an event that chose its divisions refuses a song whose division it does not run. With `division` Other, `other_division` (the division typed in, at most 100 characters) is required and stored; an Other song entered without an override takes the song's typed division. Every submission's wire shape carries `other_division` (null unless its division is Other), and its `song_label` reads the typed division. One entity has one song per division per event, an Other entry's typed division being its division for that rule.
+
 **Errors:**
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | This event doesn't run `<division>`. Choose one of its divisions. | See Divisions above |
+| 400 | `BAD_REQUEST` | other_division is required when the division is Other | |
 | 404 | `NOT_FOUND` | Song not found | Deleted, or neither owned nor shared with the caller |
 | 404 | `NOT_FOUND` | Event not found | |
 | 409 | `conflict` | That song is already submitted to this event. | Unique violation |
@@ -2564,9 +2571,9 @@ it.
 
 **Path params / Query params:** none
 
-**Request body:** `createBody`
+**Request body:** `createBody`. With `division` Other, `other_division` (the division typed in) is required ([ADR-0018](decisions/ADR-0018-event-divisions.md)).
 
-**Response:** **201** — song in `data` (Drive fields null).
+**Response:** **201** — song in `data` (Drive fields null). Every song on the wire carries `other_division`: the typed division when `division` is Other, else null.
 
 **Errors:**
 
@@ -2608,7 +2615,7 @@ it.
 
 **Query params:** none
 
-**Request body:** `patchBody`
+**Request body:** `patchBody`. Sending `division` or `other_division` sets the typed division: required when the division is (or stays) Other, dropped for any other division. The file is not renamed.
 
 **Response:** Updated song in `data`.
 
@@ -2664,7 +2671,8 @@ it.
 | `total_bytes` | integer | no | The size in bytes of the file the dancer picked. When sent, the final chunk's assembled file must be exactly this size, or nothing is saved. Send the same value on every chunk |
 | `original_filename` | string | no | Defaults to `"song.mp3"` when omitted or empty |
 | `mime_type` | string | no | Ignored. The format comes from the assembled file's magic bytes |
-| `division` | string | yes | |
+| `division` | string | yes | One of `GET /v1/divisions` (400 `<division> is not a division`); with `submit_to_event`, one of the event's divisions instead, checked on the final chunk ([ADR-0018](decisions/ADR-0018-event-divisions.md)). One of the event's own divisions makes the song an Other song typed as that division, entered in the event under the division itself |
+| `other_division` | string | with Other | The division, typed in, at most 100 characters: names the processed file and its tags; the file goes in the Other folder |
 | `partner_id` | string | portal: empty | XOR with `managed_partnership_id` |
 | `managed_partnership_id` | string | optional | |
 | `routine_name` | string | optional | |
@@ -2674,7 +2682,7 @@ it.
 | `entity_type` | `team` \| `other` | portal uploads | Creates placeholder partner. Any other non-empty value, including `solo`, is rejected with `Invalid entity_type` (the handler's solo branch is unreachable) |
 | `entity_name` | string | `other` / optional solo | |
 | `team_id` | string | team uploads | Must own team |
-| `submit_to_event` | `"true"` | optional | With `on_behalf_of_user_id` and `event_id`: also submits the song to that event in the same request, the dancer as submitter and the caller as uploader, with the song's own division (no override) and `round` if sent. `partner_id`, if sent, must be one of the dancer's partners of kind `partner` (`GET /v1/events/:id/people/:user_id/partners`). Not for portal uploads |
+| `submit_to_event` | `"true"` | optional | With `on_behalf_of_user_id` and `event_id`: also submits the song to that event in the same request, the dancer as submitter and the caller as uploader, with the song's own division (no override, unless it is one of the event's own) and `round` if sent. `partner_id`, if sent, must be one of the dancer's partners of kind `partner` (`GET /v1/events/:id/people/:user_id/partners`). Not for portal uploads |
 | `round` | `prelims_and_finals` \| `prelims_only` \| `finals_only` | optional | Only with `submit_to_event`: the rounds the entry is for, as `POST /v1/event-song-submissions` takes them. Default `prelims_and_finals`; the others only for `Classic` at The Open. Stored only when sent |
 
 **Response (non-final chunk):**
@@ -2812,7 +2820,7 @@ Accepted once saved. If Brevo refuses the email, cannot be reached, or does not 
 
 **Auth:** public
 
-**Purpose:** The competition divisions, in their display groups and flat in the same order, from `DIVISION_GROUPS` in `src/api_deejaytools/domain.py` (the single source of truth).
+**Purpose:** The shared divisions, in their display groups and flat in the same order, from `DIVISION_GROUPS` in `src/api_deejaytools/domain.py` (the single source of truth). These are the choices for uploading a song. Other is last: choosing it means typing the division (`other_division`), which names the file and its tags ([ADR-0018](decisions/ADR-0018-event-divisions.md)). An event's own list is `GET /v1/events/:id/divisions`.
 
 **Path params / Query params:** none
 
@@ -2831,6 +2839,71 @@ Accepted once saved. If Brevo refuses the email, cannot be reached, or does not 
 ```
 
 **Errors:** none of its own.
+
+---
+
+## Event divisions — `/v1/events/:id/divisions` (`routers/event_divisions.py`)
+
+The divisions an event runs ([ADR-0018](decisions/ADR-0018-event-divisions.md)): the shared divisions it chose, in the shared list's groups and order, then its own in the order they were added, then Other. An event that chose none runs the whole shared list. They are what song submissions, admin moves, staff uploads submitted to the event, session divisions and the event's entry list use (`event_divisions.load_event_divisions`, the single definition).
+
+### GET /v1/events/:id/divisions
+
+**Auth:** public
+
+**Purpose:** The event's divisions, for the submission, check-in and session pickers.
+
+**Path params:** `id`
+
+**Response:** **200**
+
+```json
+{
+  "data": {
+    "groups": [["Classic", "Showcase"], ["Masters"], ["Pro Showcase"], ["Other"]],
+    "divisions": ["Classic", "Showcase", "Masters", "Pro Showcase", "Other"],
+    "shared": ["Classic", "Showcase", "Masters"],
+    "own": ["Pro Showcase"],
+    "chosen": true
+  },
+  "meta": { "version": "v1", "count": 1, "total": 1 }
+}
+```
+
+`chosen` false: `shared` is the whole shared list (Other aside) and `own` is empty.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 404 | `NOT_FOUND` | Event not found | Unknown id |
+
+### PUT /v1/events/:id/divisions
+
+**Auth:** `deejaytools.events.write` on the event: held through a role (an admin's, on any event) or granted on the event (its event manager). Not its DJs or coordinators.
+
+**Purpose:** Replace the shared divisions the event runs and its own. Both empty: the whole shared list again. Other is always offered and is never sent.
+
+**Request body:**
+
+```typescript
+const putEventDivisionsBody = z.object({
+  shared: z.array(z.string()), // names from GET /v1/divisions, Other aside
+  own: z.array(z.string()),    // in order; not a shared name (case ignored), at most 100 characters each, at most 50
+});
+```
+
+**Response:** **200** — the event's divisions, as `GET`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | Other is always offered; do not send it | `Other` in `shared` |
+| 400 | `BAD_REQUEST` | `<name>` is not a shared division | Unknown name in `shared` |
+| 400 | `BAD_REQUEST` | `<name>` is already a shared division; choose it from the list | An `own` name that is a shared one (or Other), case ignored |
+| 400 | `BAD_REQUEST` | An event's own division needs a name / `<name>` is listed twice / Division names are at most 100 characters | |
+| 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 409 | `DIVISION_IN_USE` | Still in use, so they can't be removed: `<name>` (song submissions, sessions, check-ins, runs); …. Move or withdraw those entries first. | A division the change takes away is the division one of the event's submissions counts as, or is used by one of its sessions, check-ins or runs |
 
 ---
 
@@ -3261,7 +3334,8 @@ const listQuery = z.object({
 
 ```typescript
 const moveSubmissionBody = z.object({
-  division: z.enum(DIVISIONS),
+  division: z.string().min(1), // one of the event's divisions (GET /v1/events/:id/divisions)
+  other_division: z.string().optional(), // required when division is Other
   // Classic at The Open only.
   round: z.enum(["prelims_and_finals", "prelims_only", "finals_only"]).optional(),
 });
@@ -3273,8 +3347,10 @@ const moveSubmissionBody = z.object({
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
-| 400 | `VALIDATION_ERROR` | … | `division` missing or not one of `/v1/divisions`; bad `round` |
-| 400 | `BAD_REQUEST` | This entry is already in `<division>`. | The new division is the one it is entered under |
+| 400 | `VALIDATION_ERROR` | … | `division` missing; bad `round` |
+| 400 | `BAD_REQUEST` | This event doesn't run `<division>`. Choose one of its divisions. | Not one of the event's divisions, exactly as spelled |
+| 400 | `BAD_REQUEST` | other_division is required when the division is Other | Other with no typed division |
+| 400 | `BAD_REQUEST` | This entry is already in `<division>`. | The new division (an Other entry's typed division) is the one it is entered under |
 | 400 | `BAD_REQUEST` | Round selection is only available for the Classic division at The Open | A `round` other than `prelims_and_finals` outside Classic at The Open |
 | 404 | `NOT_FOUND` | Event song submission not found | No such submission |
 | 409 | `SUBMISSION_CHECKED_IN` | This entry is checked in to a session in `<old division>`. Complete or withdraw the check-in before moving it. | The song has a check-in with a live queue entry in a session of the event, in the old division, and the session is not `completed` or `cancelled` |

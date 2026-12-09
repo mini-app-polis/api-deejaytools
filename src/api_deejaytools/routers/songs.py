@@ -33,6 +33,7 @@ from ..errors import (
     success,
     success_list,
 )
+from ..event_divisions import typed_other_division
 from ..models import (
     Checkin,
     EventSongSubmission,
@@ -82,6 +83,9 @@ class CreateSongBody(ZodModel):
     display_name: str | None = Field(None, description="Display name.")
     original_filename: str | None = Field(None, description="Original filename.")
     division: NonEmptyStr = Field(..., description="Division; required.")
+    other_division: str | None = Field(
+        None, description="Required when division is Other: the division, typed in."
+    )
     routine_name: str | None = Field(None, description="Routine name.")
     personal_descriptor: str | None = Field(None, description="Owner's descriptor.")
     season_year: str | None = Field(None, description="Season year.")
@@ -106,6 +110,13 @@ class PatchSongBody(ZodModel):
     display_name: str | None = Field(None, description="Display name; blank clears.")
     original_filename: str | None = Field(None, description="Original filename.")
     division: str | None = Field(None, description="Division.")
+    other_division: str | None = Field(
+        None,
+        description=(
+            "The division, typed in, when the song's division is (or becomes) "
+            "Other; required then. Ignored for any other division."
+        ),
+    )
     routine_name: str | None = Field(None, description="Routine name.")
     personal_descriptor: str | None = Field(None, description="Owner's descriptor.")
     season_year: str | None = Field(None, description="Season year.")
@@ -267,6 +278,7 @@ async def create_song(
         session, caller.user_id, body.partner_id
     ):
         raise api_error(400, ErrorCode.BAD_REQUEST, PARTNER_NOT_OWNED)
+    other_division = typed_other_division(body.division, body.other_division)
 
     now = now_ms()
     song_id = str(uuid.uuid4())
@@ -283,6 +295,7 @@ async def create_song(
             original_filename=_blank_to_none(body.original_filename),
             processed_filename=None,
             division=_blank_to_none(body.division),
+            other_division=other_division,
             routine_name=_blank_to_none(body.routine_name),
             personal_descriptor=_blank_to_none(body.personal_descriptor),
             season_year=_blank_to_none(body.season_year),
@@ -373,6 +386,13 @@ async def patch_song(
     ):
         if field in sent:
             values[field] = getattr(body, field)
+    if "division" in sent or "other_division" in sent:
+        # Other carries its typed division; any other division drops it.
+        division = values.get("division", song.division)
+        typed = body.other_division if "other_division" in sent else song.other_division
+        other_division = typed_other_division(division, typed)
+        if other_division != song.other_division:
+            values["other_division"] = other_division
     await session.execute(update(Song).where(Song.id == id).values(**values))
     change_feed.record(
         session,

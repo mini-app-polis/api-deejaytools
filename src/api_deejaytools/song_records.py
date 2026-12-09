@@ -106,6 +106,7 @@ def map_song(
         "drive_folder_id": song.drive_folder_id,
         "processed_filename": song.processed_filename,
         "division": song.division,
+        "other_division": song.other_division,
         "routine_name": song.routine_name,
         "personal_descriptor": song.personal_descriptor,
         "season_year": song.season_year,
@@ -266,6 +267,9 @@ class SongData(BaseModel):
         None, description="Normalized, versioned filename."
     )
     division: str | None = Field(None, description="Division.")
+    other_division: str | None = Field(
+        None, description="The typed division when division is Other, else null."
+    )
     routine_name: str | None = Field(None, description="Routine name.")
     personal_descriptor: str | None = Field(None, description="Owner's descriptor.")
     season_year: str | None = Field(None, description="Season year.")

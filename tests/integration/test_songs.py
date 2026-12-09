@@ -23,6 +23,7 @@ BAD_PARTNER = {
 }
 SONG_KEYS = {
     "id",
+    "other_division",
     "user_id",
     "partner_id",
     "display_name",

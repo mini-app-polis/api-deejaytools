@@ -229,6 +229,7 @@ async def test_queue_entry_shape_and_labels(
         "entityManagedPartnershipId": None,
         "entityLabel": "Ada Lovelace & Bob Jones",
         "divisionName": "Classic",
+        "otherDivision": None,
         "songId": pair["song_id"],
         "songDisplayName": "Our Routine",
         "songProcessedFilename": "f_v01.mp3",

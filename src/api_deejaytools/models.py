@@ -284,6 +284,9 @@ class Song(Base):
     # NULL until read, or when it cannot be.
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     duration_checked_at: Mapped[int | None] = mapped_column(BigInteger)
+    # Migration 033: the division typed in when ``division`` is Other
+    # (ADR-0018); NULL otherwise.
+    other_division: Mapped[str | None] = mapped_column(Text)
 
 
 class EventSongSubmission(Base):
@@ -302,6 +305,27 @@ class EventSongSubmission(Base):
     # Migration 010: the scratched registration entry that hides it from the
     # event's public entry list; NULL for every visible submission.
     hidden_by_registration_id: Mapped[str | None] = mapped_column(Text)
+    # Migration 033: the division typed in when ``division`` is Other
+    # (ADR-0018); NULL otherwise.
+    other_division: Mapped[str | None] = mapped_column(Text)
+
+
+class EventDivision(Base):
+    """A division an event runs (migration 033, ADR-0018).
+
+    ``is_own`` false: chosen from the shared list, ordered by it. True: one of
+    the event's own, ordered by ``sort_order``. An event with no rows runs the
+    whole shared list.
+    """
+
+    __tablename__ = "event_divisions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[str] = mapped_column(Text)
+    division_name: Mapped[str] = mapped_column(Text)
+    is_own: Mapped[bool] = mapped_column(Boolean)
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
+    created_at: Mapped[int] = mapped_column(BigInteger)
 
 
 # No primary key: the logical key is (event_id, division_name), enforced by
@@ -365,6 +389,9 @@ class Checkin(Base):
     initial_queue: Mapped[str] = mapped_column(INITIAL_QUEUE)
     created_at: Mapped[int] = mapped_column(BigInteger)
     entity_managed_partnership_id: Mapped[str | None] = mapped_column(Text)
+    # Migration 033: the division typed in for an Other entry (ADR-0018),
+    # shown on the queue; NULL otherwise.
+    other_division: Mapped[str | None] = mapped_column(Text)
 
 
 class QueueEntry(Base):

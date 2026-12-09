@@ -33,17 +33,23 @@ from sqlalchemy.orm import aliased
 
 from ..auth import Caller, require_scope
 from ..database import get_db_session
-from ..domain import song_entity_key
+from ..domain import division_label, song_entity_key
 from ..errors import (
     Envelope,
     ErrorCode,
     ErrorResponse,
     api_error,
+    bad_request,
     error_body,
     success,
     success_list,
 )
 from ..event_connections import email_for_caller
+from ..event_divisions import (
+    load_event_divisions,
+    not_run_message,
+    typed_other_division,
+)
 from ..labels import build_structured_song_label, partnership_label
 from ..models import (
     Checkin,
@@ -67,9 +73,11 @@ from ..submissions import (
     is_open_event,
     lock_entity_slot,
     slot_taken_message,
+    submission_division_label,
+    submission_other_division,
 )
-from ..validation import ZodModel
-from ..zod_types import Division, QueryStr, zod_body, zod_query
+from ..validation import NonEmptyStr, ZodModel
+from ..zod_types import QueryStr, zod_body, zod_query
 
 logger = get_logger()
 
@@ -95,6 +103,10 @@ class AdminSubmissionData(BaseModel):
     division: str | None = Field(
         None,
         description="The division it is entered under: the override, else the song's.",
+    )
+    other_division: str | None = Field(
+        None,
+        description="The typed division when division is Other, else null.",
     )
     round: str = Field(
         ...,
@@ -145,8 +157,16 @@ class AdminSubmissionResponse(Envelope[AdminSubmissionData]):
 class MoveSubmissionBody(ZodModel):
     """Body of ``PATCH /v1/admin/event-song-submissions/{id}``."""
 
-    division: Division = Field(
-        ..., description="The division of the same event to move it to."
+    division: NonEmptyStr = Field(
+        ...,
+        description=(
+            "The division of the same event to move it to: one of the event's "
+            "divisions (GET /v1/events/{id}/divisions)."
+        ),
+    )
+    other_division: str | None = Field(
+        None,
+        description="Required when division is Other: the division, typed in.",
     )
     round: SubmissionRound | None = Field(
         None,
@@ -239,8 +259,10 @@ async def _submission_rows(
                 Song.id.label("song_id"),
                 Song.user_id.label("owner_user_id"),
                 EventSongSubmission.division.label("submission_division"),
+                EventSongSubmission.other_division.label("submission_other_division"),
                 EventSongSubmission.round.label("submission_round"),
                 Song.division.label("song_division"),
+                Song.other_division.label("song_other_division"),
                 Song.display_name.label("song_display_name"),
                 Song.processed_filename.label("song_processed_filename"),
                 Song.routine_name.label("song_routine_name"),
@@ -278,6 +300,12 @@ async def _submission_rows(
             if r.submission_division is not None
             else r.song_division
         )
+        other_division = submission_other_division(
+            r.submission_division,
+            r.submission_other_division,
+            r.song_division,
+            r.song_other_division,
+        )
         label = partnership_label(
             managed_leader_first=r.managed_leader_first,
             managed_leader_last=r.managed_leader_last,
@@ -297,6 +325,7 @@ async def _submission_rows(
                 "event_id": r.event_id,
                 "event_name": r.event_name,
                 "division": division,
+                "other_division": other_division,
                 "round": (
                     r.submission_round
                     if r.submission_round is not None
@@ -306,7 +335,7 @@ async def _submission_rows(
                 "owner_user_id": r.owner_user_id,
                 "song_label": build_structured_song_label(
                     partnership=label,
-                    division=division,
+                    division=division_label(division, other_division),
                     season_year=r.song_season_year,
                     routine_name=r.song_routine_name,
                     processed_filename=r.song_processed_filename,
@@ -368,7 +397,9 @@ async def move_event_submission(
                 EventSongSubmission.event_id,
                 EventSongSubmission.song_id,
                 EventSongSubmission.division.label("submission_division"),
+                EventSongSubmission.other_division.label("submission_other_division"),
                 Song.division.label("song_division"),
+                Song.other_division.label("song_other_division"),
                 Song.user_id,
                 Song.partner_id,
                 Song.managed_partnership_id,
@@ -387,9 +418,19 @@ async def move_event_submission(
         current.submission_division, current.song_division
     )
     division = body.division
-    if division == old_division:
+    if not (await load_event_divisions(session, current.event_id)).runs(division):
+        raise bad_request(not_run_message(division))
+    other_division = typed_other_division(division, body.other_division)
+    old_label = submission_division_label(
+        current.submission_division,
+        current.submission_other_division,
+        current.song_division,
+        current.song_other_division,
+    )
+    label = division_label(division, other_division)
+    if label == old_label:
         raise api_error(
-            400, ErrorCode.BAD_REQUEST, f"This entry is already in {division}."
+            400, ErrorCode.BAD_REQUEST, f"This entry is already in {label}."
         )
     round_ = body.round if body.round is not None else DEFAULT_ROUND
     # As for a new submission: rounds are Classic at The Open's only.
@@ -437,11 +478,11 @@ async def move_event_submission(
         session,
         event_id=current.event_id,
         entity=entity,
-        division=division,
+        division=label,
         round_=round_,
         song_id=current.song_id,
     ):
-        raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(division))
+        raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(label))
 
     try:
         await session.execute(
@@ -449,6 +490,7 @@ async def move_event_submission(
             .where(EventSongSubmission.id == id)
             .values(
                 division=division,
+                other_division=other_division,
                 round=body.round,
                 # The hide a scratched entry in the old division put on it
                 # was for that entry; the new division's list matches it anew.
@@ -466,8 +508,8 @@ async def move_event_submission(
                 "id": id,
                 "event_id": current.event_id,
                 "song_id": current.song_id,
-                "from": old_division,
-                "to": division,
+                "from": old_label,
+                "to": label,
             },
             covers=["event_song_submissions"],
         )
@@ -488,7 +530,7 @@ async def move_event_submission(
         with_log_prefix(
             LOG_SUCCESS,
             f"admin_event_song_submission_moved submission={id} "
-            f"from={old_division!r} to={division!r} user={caller.user_id}",
+            f"from={old_label!r} to={label!r} user={caller.user_id}",
         )
     )
     return success(moved[0])

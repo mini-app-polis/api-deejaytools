@@ -22,6 +22,7 @@ from sqlalchemy import select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ...database import get_sessionmaker
+from ...domain import division_label
 from ...models import ManagedPartnership, Partner, Song, SongUpload, User
 from .. import drive
 from ..audio_format import extension_for
@@ -204,7 +205,9 @@ async def _build(
             first=first,
             second=second,
             user_id=user.id,
-            division=song.division,
+            # Other's typed division names the file (ADR-0018); its folder
+            # stays Other's.
+            division=division_label(song.division, song.other_division),
             season_year=season,
             routine_name=song.routine_name,
             personal_descriptor=song.personal_descriptor,
@@ -234,7 +237,14 @@ async def _build(
                 tag_song_bytes,
                 data,
                 title=f"{first} & {second}" if second else first,
-                artist=" | ".join(p for p in (song.division, song.routine_name) if p),
+                artist=" | ".join(
+                    p
+                    for p in (
+                        division_label(song.division, song.other_division),
+                        song.routine_name,
+                    )
+                    if p
+                ),
                 year=season,
                 mime_type=mime_type,
             )
