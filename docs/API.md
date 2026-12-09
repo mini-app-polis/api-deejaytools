@@ -613,7 +613,7 @@ A person has one unpaid purchase at a time. Starting again:
 - otherwise: closes the earlier page on Stripe, marks that purchase `expired` and starts a new one;
 - when the earlier one has been paid and is being confirmed: 409.
 
-After paying, Stripe sends the buyer to `<web app>/add-event?purchase=<id>`; after going back without paying, to the same address with `&cancelled=1`. The web app is the request's `Origin` when that is one of `DEEJAYTOOLS_CORS_ORIGINS`, and the first of those otherwise. Being sent there does not mean it was paid: read the purchase.
+After paying, Stripe sends the buyer to `<web app>/add-event?purchase=<id>`; after going back without paying, to the same address with `&cancelled=1`. The web app is the request's `Origin` when that is one of `DEEJAYTOOLS_CORS_ORIGINS`, and the first `https` one of those otherwise. The email and the Discord message about the purchase link to the same site. Being sent there does not mean it was paid: read the purchase.
 
 **Path params / Query params:** none
 

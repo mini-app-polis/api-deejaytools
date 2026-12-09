@@ -122,6 +122,8 @@ class EventPurchase(Base):
     stripe_price_id: Mapped[str] = mapped_column(Text)
     stripe_session_id: Mapped[str] = mapped_column(Text)
     stripe_payment_intent_id: Mapped[str | None] = mapped_column(Text)
+    # The web app's address it was started on (migration 032).
+    site: Mapped[str | None] = mapped_column(Text)
     checkout_url: Mapped[str] = mapped_column(Text)
     checkout_expires_at: Mapped[int] = mapped_column(BigInteger)
     event_id: Mapped[str | None] = mapped_column(

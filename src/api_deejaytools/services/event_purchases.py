@@ -66,14 +66,19 @@ class ConfirmationEmailFailed(Exception):
     """Brevo did not take a buyer's email. Its text is the reason."""
 
 
-def web_app() -> str:
-    """The web app's address, without a trailing slash."""
-    return get_settings().DEEJAYTOOLS_CORS_ORIGINS[0].rstrip("/")
+def web_app(origin: str | None) -> str:
+    """The web app's address, without a trailing slash: ``origin`` when that is
+    one of ours, else the first that is not a developer's own machine."""
+    origins = get_settings().DEEJAYTOOLS_CORS_ORIGINS
+    if origin not in origins:
+        public = (known for known in origins if known.startswith("https://"))
+        origin = next(public, origins[0])
+    return origin.rstrip("/")
 
 
-def event_link(event_id: str) -> str:
-    """The page an event's manager runs it from."""
-    return f"{web_app()}/events/{event_id}/manage"
+def event_link(row: EventPurchase, event_id: str) -> str:
+    """The page the buyer runs their event from, on the site they bought it on."""
+    return f"{row.site or web_app(None)}/events/{event_id}/manage"
 
 
 def _money(amount: int | None, currency: str) -> str:
@@ -173,7 +178,7 @@ async def settle(db: AsyncSession, keys: stripe.StripeKeys, purchase_id: str) ->
     row.status = "paid"
     row.event_id = event.id
     row.email_next_at = now
-    lines = [*_about(row, buyer), event_link(event.id)]
+    lines = [*_about(row, buyer), event_link(row, event.id)]
     await db.commit()
     logger.info(
         with_log_prefix(
@@ -230,7 +235,7 @@ async def _reverse(
     row.updated_at = now_ms()
     lines = _about(row, await _buyer(db, row))
     lines.append(
-        f"the event is still there: {event_link(row.event_id)}"
+        f"the event is still there: {event_link(row, row.event_id)}"
         if row.event_id
         else "its event has been deleted"
     )
@@ -333,7 +338,7 @@ def _email(row: EventPurchase, event_id: str, sender: str, to: str) -> dict[str,
         "textContent": (
             f"{row.name} ({row.start_date} to {row.end_date}) is on DeejayTools, "
             "and you are its event manager.\n\n"
-            f"Set it up here:\n{event_link(event_id)}\n\n"
+            f"Set it up here:\n{event_link(row, event_id)}\n\n"
             "From there you can add floor trial sessions, bring in your "
             "registration list, and add your DJs and coordinators.\n\n"
             "The event is already public. You can change its name whenever you "

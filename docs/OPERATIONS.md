@@ -33,8 +33,9 @@ the unprefixed `CORS_ORIGINS` is not read. Without `DEEJAYTOOLS_CORS_ORIGINS`
 the service allows only `http://localhost:5173`, so the web app's requests
 fail in the browser.
 
-The first origin is also where a buyer is sent back to after Stripe's payment
-page when their request names no allowed origin.
+A buyer is sent back from Stripe's payment page to the origin they started on,
+and the links in their email go there too. When the request names no allowed
+origin, that is the first `https` one.
 
 ## Buying events
 
