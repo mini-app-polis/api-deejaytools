@@ -1,0 +1,68 @@
+# Audio checks
+
+An audio check compares a song file with the competition music standard and
+says, rule by rule, whether the file meets it. A check flags and never
+rejects (ADR-0019).
+
+The standard's values (every target, limit and tolerance) are in
+[`src/api_deejaytools/audio_standard.json`](../src/api_deejaytools/audio_standard.json),
+with its version. This page explains the rules and how each is measured; it
+does not repeat the values, so the file is the one place to read or change
+them.
+
+## Formats
+
+The standard names the formats it knows, each by its ffprobe codec and
+container names and the extensions it is saved with, and says whether each
+is **lossless** (WAV, AIFF, FLAC) or **lossy** (MP3, AAC). Some rules apply
+to every file, some only to lossless or only to lossy files.
+
+WAV and AIFF share their codecs (PCM), so the container tells them apart.
+
+## Rules
+
+Each rule's result is **pass**, **flag** or **unmeasured**. Unmeasured means
+the value could not be read from the file; the file is neither passed nor
+flagged on that rule.
+
+| Rule | Applies to | What is compared |
+|---|---|---|
+| File format | every file | The codec and container are one of the standard's formats. A file in any other format is flagged here and judged only on the rules for every file. |
+| File extension | every file | The extension is one the detected format uses, so an MP3 saved as `.wav` is flagged. Compared without case or the dot. |
+| Sample rate | lossless and lossy, each with its own rule | The sample rate equals the standard's. |
+| Bit depth | lossless | The bit depth equals the standard's. |
+| Bitrate | lossy | The bitrate is at least the standard's. |
+| Integrated loudness | every file | The whole song's loudness is within the tolerance of the target, both bounds included. |
+| True peak | every file | The highest true peak is at or below the limit. |
+| Maximum short-term loudness | every file | The loudest three-second stretch is at or below the limit. |
+
+Not checked: mono or stereo, and loudness range. The standard recommends a
+lossless file at its sample rate and bit depth, and leaves loudness range
+unrestricted.
+
+## How each value is measured
+
+- **Codec, container, sample rate, bit depth, bitrate**: `ffprobe`'s format
+  and first audio stream. Bit depth is read for lossless files only.
+- **Integrated loudness, true peak, maximum short-term loudness**: one pass
+  of `ffmpeg`'s `ebur128` filter with `peak=true`, per ITU-R BS.1770 and EBU
+  Tech 3342. Integrated loudness is in LUFS, true peak in dBTP, short-term
+  loudness in LUFS over three-second windows.
+
+## Measurements and results
+
+Measurements are stored as measured. A result is worked out from them and
+the current standard when it is read (`audio_standard.evaluate`, a pure
+function), and carries the version of the standard it was judged against.
+Changing the standard re-judges every stored song without measuring a file
+again.
+
+## Changing the standard
+
+1. Edit `src/api_deejaytools/audio_standard.json`: the value, and the
+   `version`.
+2. Run the unit tests. `tests/unit/test_audio_standard.py` reads every
+   threshold from the file and tests each rule at, just inside and just
+   outside it, so it needs no change for a new value.
+3. A new kind of rule (a comparison the file cannot express) is a code
+   change to `audio_standard.py` and its tests.
