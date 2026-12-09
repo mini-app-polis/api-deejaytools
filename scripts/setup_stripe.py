@@ -164,7 +164,7 @@ class Setup:
             endpoint = ours[0]
             right = set(endpoint.get("enabled_events") or []) == set(WEBHOOK_EVENTS)
             if right and endpoint.get("status") == "enabled":
-                print(f"ok: the webhook for {url} is there, and its signing secret is stored")
+                print(f"ok: the webhook for {url} is there, its secret stored")
             elif self.change(f"correct the webhook for {url}"):
                 self.call(
                     "POST",
@@ -175,7 +175,7 @@ class Setup:
         for endpoint in ours:
             if self.change(f"delete the webhook for {url}, its secret is not known"):
                 self.call("DELETE", f"/webhook_endpoints/{endpoint['id']}")
-        if not self.change(f"create the webhook for {url}, and store the webhook secret"):
+        if not self.change(f"create the webhook for {url}, and store its secret"):
             return
         made = self.call(
             "POST",
