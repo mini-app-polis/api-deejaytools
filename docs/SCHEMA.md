@@ -434,6 +434,28 @@ One floor-trial time block (check-in window + floor trial window).
 
 ---
 
+### `audio_check_links`
+
+Migration 034 ([ADR-0019](decisions/ADR-0019-audio-checks.md)). Short-lived links to one file for SH Labs' AI detection, served by `GET /v1/audio-check-files/:token`. Made by `audio_links.create_link`, which deletes the expired rows first; only the token's SHA-256 is stored.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `token_sha256` | `text` | NO | — | PK. SHA-256 of the link's token, hex |
+| `song_id` | `text` | YES | — | The stored song the link serves |
+| `file_path` | `text` | YES | — | Or the file on the API's disk it serves |
+| `expires_at` | `bigint` | NO | — | Epoch ms |
+| `created_at` | `bigint` | NO | — | Epoch ms |
+
+**Primary key:** `token_sha256`
+
+**Foreign keys:** `song_id` → `songs.id` (CASCADE)
+
+**Check constraints:** `ck_audio_check_links_one_target`: exactly one of `song_id` and `file_path`
+
+**Indexes:** `idx_audio_check_links_expires_at`
+
+---
+
 ### `event_divisions`
 
 Migration 033 ([ADR-0018](decisions/ADR-0018-event-divisions.md)). The divisions an event runs. An event with no rows has not chosen, and runs the whole shared list (`domain.DIVISION_GROUPS`). `Other` is never stored: every event offers it, last. Read through `event_divisions.load_event_divisions`, written by `PUT /v1/events/:id/divisions`, which replaces an event's rows.

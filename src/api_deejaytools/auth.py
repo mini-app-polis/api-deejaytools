@@ -40,6 +40,9 @@ noted:
     GET  /v1/queue/{session_id}/waiting
     POST /v1/feedback
 
+AI detection: ``GET /v1/audio-check-files/{token}``, gated by the token, a
+short-lived link the API made for SH Labs (services/audio_links.py, ADR-0019).
+
 Stripe: ``POST /v1/webhooks/stripe``, gated by Stripe's signature over the body
 (routers/webhooks.py) and failing closed when the Stripe keys are unset.
 

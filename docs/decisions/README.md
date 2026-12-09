@@ -31,3 +31,4 @@ ADR in another repository is cited with that repository's name first, as in
 | [ADR-0016](ADR-0016-dj-song-lists.md) | DJ song lists: planning coordination across an event's DJs |
 | [ADR-0017](ADR-0017-buying-an-event.md) | Buying an event: paid through Stripe, run by its event manager |
 | [ADR-0018](ADR-0018-event-divisions.md) | An event chooses its divisions from the shared list, and can add its own |
+| [ADR-0019](ADR-0019-audio-checks.md) | Songs are checked against a music standard, which flags and never rejects |

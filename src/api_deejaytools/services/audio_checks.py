@@ -1,0 +1,281 @@
+"""Measuring a song file for the audio checks (docs/AUDIO-CHECKS.md).
+
+One ``ffprobe`` call reads the format and the first audio stream; one
+``ffmpeg`` pass of the ``ebur128`` filter with ``peak=true`` measures
+loudness and true peak (ITU-R BS.1770, EBU Tech 3342). Both read a file on
+disk, so a caller writes the song to a temporary file first.
+
+:func:`measure_file` blocks while FFmpeg runs and is called from a worker
+thread (:func:`measure`), never in the request path of a song upload. It
+never raises for one bad file: a file FFmpeg cannot read, or FFmpeg itself
+missing or too slow, gives a result with ``error`` set and whatever was
+measured before it failed.
+
+Whether the measurements meet the standard is not decided here: that is
+``audio_standard.evaluate``, from these values.
+
+:func:`detect_ai` sends the same file to SH Labs' AI detection through a
+short-lived link (services/audio_links.py), unless it was uploaded with the
+opt-out. Its result is information, kept apart from the measurements: an SH
+Labs failure never affects them (ADR-0019).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..audio_standard import Measurements
+from ..config import get_settings
+from . import shlabs
+from .audio_links import create_link
+from .shlabs import AiDetection
+
+FFPROBE = "ffprobe"
+FFMPEG = "ffmpeg"
+
+PROBE_TIMEOUT_S = 60
+"""ffprobe reads headers only; a minute is far more than any file needs."""
+
+LOUDNESS_TIMEOUT_S = 600
+"""The ebur128 pass decodes the whole file: a 110 MB WAV takes seconds on
+the service's CPU, so ten minutes means FFmpeg is stuck, not slow."""
+
+_ERROR_MAX = 500
+"""How much of FFmpeg's error output an error result keeps."""
+
+_SUMMARY_I = re.compile(r"Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+|-inf) LUFS")
+_SUMMARY_LRA = re.compile(r"Loudness range:\s*\n\s*LRA:\s*(-?[\d.]+|-inf) LU")
+_SUMMARY_PEAK = re.compile(r"True peak:\s*\n\s*Peak:\s*(-?[\d.]+|-inf) dBFS")
+_FRAME_S = re.compile(r"\bS:\s*(-?[\d.]+|-inf)\b")
+
+
+@dataclass(frozen=True, slots=True)
+class AudioMeasurement:
+    """What was measured of one file; ``None`` where it was not measured.
+
+    ``bit_depth`` is set only where the stream has one (PCM, FLAC): lossy
+    codecs report none. ``bitrate_bps`` is the audio stream's, or the
+    file's where the stream gives none.
+    """
+
+    codec: str | None = None
+    container: str | None = None
+    sample_rate_hz: int | None = None
+    bit_depth: int | None = None
+    bitrate_bps: int | None = None
+    channels: int | None = None
+    duration_s: float | None = None
+    integrated_lufs: float | None = None
+    true_peak_dbtp: float | None = None
+    max_short_term_lufs: float | None = None
+    loudness_range_lu: float | None = None
+    error: str | None = None
+
+    def for_standard(self, extension: str | None) -> Measurements:
+        """These values as ``audio_standard.evaluate`` takes them."""
+        return Measurements(
+            codec=self.codec,
+            container=self.container,
+            extension=extension,
+            sample_rate_hz=self.sample_rate_hz,
+            bit_depth=self.bit_depth,
+            bitrate_bps=self.bitrate_bps,
+            integrated_lufs=self.integrated_lufs,
+            true_peak_dbtp=self.true_peak_dbtp,
+            max_short_term_lufs=self.max_short_term_lufs,
+        )
+
+
+def _int(value: object) -> int | None:
+    try:
+        number = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _float(value: object) -> float | None:
+    try:
+        return float(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _level(text: str) -> float | None:
+    """A level FFmpeg printed; ``-inf`` (silence) as ``None``."""
+    return None if text == "-inf" else float(text)
+
+
+def _error(kind: str, detail: str | bytes | None) -> str:
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", "replace")
+    detail = (detail or "").strip()
+    message = f"{kind}: {detail}" if detail else kind
+    return message[:_ERROR_MAX]
+
+
+def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
+
+
+def probe(path: Path) -> AudioMeasurement:
+    """The format and first audio stream, from one ffprobe call."""
+    try:
+        result = _run(
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                "-select_streams",
+                "a:0",
+                str(path),
+            ],
+            PROBE_TIMEOUT_S,
+        )
+    except FileNotFoundError:
+        return AudioMeasurement(error=_error("ffprobe is not installed", None))
+    except subprocess.TimeoutExpired:
+        return AudioMeasurement(error=_error("ffprobe timed out", None))
+    if result.returncode != 0:
+        return AudioMeasurement(
+            error=_error("ffprobe could not read the file", result.stderr)
+        )
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return AudioMeasurement(
+            error=_error("ffprobe gave no readable output", result.stdout)
+        )
+    fmt = data.get("format") or {}
+    streams = data.get("streams") or []
+    if not streams:
+        return AudioMeasurement(
+            container=fmt.get("format_name"),
+            error=_error("the file has no audio stream", None),
+        )
+    stream = streams[0]
+    return AudioMeasurement(
+        codec=stream.get("codec_name"),
+        container=fmt.get("format_name"),
+        sample_rate_hz=_int(stream.get("sample_rate")),
+        bit_depth=_int(stream.get("bits_per_raw_sample"))
+        or _int(stream.get("bits_per_sample")),
+        bitrate_bps=_int(stream.get("bit_rate")) or _int(fmt.get("bit_rate")),
+        channels=_int(stream.get("channels")),
+        duration_s=_float(fmt.get("duration")),
+    )
+
+
+def measure_loudness(path: Path) -> AudioMeasurement:
+    """Integrated loudness, true peak, loudness range and the maximum
+    short-term loudness, from one ebur128 pass over the first audio stream.
+
+    The summary gives the first three; short-term loudness is the largest
+    ``S:`` of the filter's per-frame lines, which it prints every 100 ms.
+    """
+    try:
+        result = _run(
+            [
+                FFMPEG,
+                "-nostdin",
+                "-nostats",
+                "-hide_banner",
+                "-i",
+                str(path),
+                "-map",
+                "0:a:0",
+                "-af",
+                "ebur128=peak=true",
+                "-f",
+                "null",
+                "-",
+            ],
+            LOUDNESS_TIMEOUT_S,
+        )
+    except FileNotFoundError:
+        return AudioMeasurement(error=_error("ffmpeg is not installed", None))
+    except subprocess.TimeoutExpired:
+        return AudioMeasurement(
+            error=_error("ffmpeg timed out measuring loudness", None)
+        )
+    log = result.stderr.decode("utf-8", "replace")
+    if result.returncode != 0:
+        return AudioMeasurement(
+            error=_error("ffmpeg could not measure loudness", log[-_ERROR_MAX:])
+        )
+    summary = log[log.rfind("Summary:") :] if "Summary:" in log else ""
+    integrated = _SUMMARY_I.search(summary)
+    lra = _SUMMARY_LRA.search(summary)
+    peak = _SUMMARY_PEAK.search(summary)
+    short_terms = [
+        v for v in (_level(m) for m in _FRAME_S.findall(log)) if v is not None
+    ]
+    if integrated is None or peak is None:
+        return AudioMeasurement(
+            error=_error("ffmpeg printed no loudness summary", log[-_ERROR_MAX:])
+        )
+    return AudioMeasurement(
+        integrated_lufs=_level(integrated.group(1)),
+        true_peak_dbtp=_level(peak.group(1)),
+        loudness_range_lu=_level(lra.group(1)) if lra else None,
+        max_short_term_lufs=max(short_terms) if short_terms else None,
+    )
+
+
+def measure_file(path: Path) -> AudioMeasurement:
+    """Every measurement of the file at ``path``. Blocks; never raises.
+
+    The loudness pass runs only once the probe has found an audio stream.
+    """
+    probed = probe(path)
+    if probed.error is not None:
+        return probed
+    loudness = measure_loudness(path)
+    return replace(
+        probed,
+        integrated_lufs=loudness.integrated_lufs,
+        true_peak_dbtp=loudness.true_peak_dbtp,
+        max_short_term_lufs=loudness.max_short_term_lufs,
+        loudness_range_lu=loudness.loudness_range_lu,
+        error=loudness.error,
+    )
+
+
+async def measure(path: Path) -> AudioMeasurement:
+    """:func:`measure_file` in a worker thread."""
+    return await asyncio.to_thread(measure_file, path)
+
+
+async def detect_ai(
+    db: AsyncSession,
+    *,
+    opted_out: bool,
+    song_id: str | None = None,
+    file_path: Path | None = None,
+) -> AiDetection:
+    """SH Labs' AI detection of a stored song or a file on disk.
+
+    Not sent when the upload opted out, or when the service has no SH Labs
+    key or public address; the result says which. Never raises.
+    """
+    if opted_out:
+        return AiDetection(status="opted_out")
+    configured = get_settings().ai_detection
+    if configured is None:
+        return AiDetection(status="not_configured")
+    api_key, public_url = configured
+    url = await create_link(
+        db, public_url=public_url, song_id=song_id, file_path=file_path
+    )
+    return await shlabs.detect(url, api_key)
