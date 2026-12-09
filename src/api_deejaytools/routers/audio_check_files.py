@@ -1,9 +1,10 @@
-"""``/v1/audio-check-files/{token}``: one file, for SH Labs to fetch.
+"""``/v1/audio-check-files/{token}/{filename}``: one file, for SH Labs to fetch.
 
 SH Labs' AI detection takes the audio as a URL (ADR-0019). The API makes a
 short-lived link to the one file (services/audio_links.py) and serves it
 here: a stored song streamed from its Drive file, or a file on the API's own
-disk. Gated by the token alone, which only SH Labs is given; an unknown or
+disk. The filename, such as ``audio.m4a``, is there for SH Labs, which takes
+URLs of audio files; it is not read. Gated by the token alone, which only SH Labs is given; an unknown or
 expired token is a 404. Not in the OpenAPI document: the web app never calls
 it.
 """
@@ -68,3 +69,24 @@ async def get_audio_check_file(
         media_type=detect_audio_format(data) or "application/octet-stream",
         headers=_NO_STORE,
     )
+
+
+@router.get(
+    "/{token}/{filename}",
+    include_in_schema=False,
+    summary="One file, at a short-lived link for AI detection",
+    description=(
+        "Serves the one file a short-lived link was made for, for SH Labs' AI "
+        "detection to fetch (ADR-0019). The filename names the file's format "
+        "for SH Labs and is not read. Gated by the token alone; 404 when the "
+        "link is unknown or expired, or the file is gone."
+    ),
+    response_model=None,
+)
+async def get_named_audio_check_file(
+    token: str = Path(..., min_length=16, max_length=128),
+    filename: str = Path(..., max_length=64),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    del filename  # names the format for SH Labs; the token decides the file
+    return await get_audio_check_file(token=token, session=session)

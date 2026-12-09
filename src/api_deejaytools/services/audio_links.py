@@ -2,7 +2,9 @@
 
 SH Labs fetches the audio it checks from a URL and takes no upload. A link
 made here serves one file, a stored song or a file on the API's own disk,
-at ``/v1/audio-check-files/{token}`` until it expires, a few minutes later.
+at ``/v1/audio-check-files/{token}/audio.{extension}`` until it expires, a
+few minutes later. SH Labs takes URLs of audio files (MP3, WAV, M4A, MP4
+or FLAC), so the link names the file's real format.
 Drive sharing is never changed: the API streams the song itself.
 
 Only the token's SHA-256 is stored (``audio_check_links``, migration 034),
@@ -49,11 +51,13 @@ async def create_link(
     public_url: str,
     song_id: str | None = None,
     file_path: Path | None = None,
+    extension: str | None = None,
     ttl_ms: int = LINK_TTL_MS,
 ) -> str:
     """A link to the song or the file, valid ``ttl_ms``; the full URL.
 
-    Exactly one of ``song_id`` and ``file_path``. Commits.
+    Exactly one of ``song_id`` and ``file_path``. The link ends in
+    ``audio.{extension}`` when the extension is known. Commits.
     """
     if (song_id is None) == (file_path is None):
         raise ValueError("a link serves either a song or a file")
@@ -70,7 +74,8 @@ async def create_link(
         )
     )
     await db.commit()
-    return f"{public_url.rstrip('/')}{PATH}/{token}"
+    link = f"{public_url.rstrip('/')}{PATH}/{token}"
+    return f"{link}/audio.{extension}" if extension else link
 
 
 async def resolve_link(db: AsyncSession, token: str) -> LinkTarget | None:

@@ -193,7 +193,8 @@ through the pipeline's `system-packages` input.
 
 The same files are sent to SH Labs' AI music detection (ADR-0019). SH Labs
 fetches each file from a link on this API that expires after ten minutes
-(`GET /v1/audio-check-files/{token}`), so it needs the API's public address.
+(`GET /v1/audio-check-files/{token}/audio.{extension}`), so it needs the API's public
+address. An SH Labs error is logged as `ai_detection_failed`, with its answer.
 Two settings, in Doppler for each environment:
 
 | Setting | What it is |
