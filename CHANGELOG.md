@@ -1,3 +1,15 @@
+# [1.65.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.64.1...v1.65.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.17.1 ([ebb20ba](https://github.com/mini-app-polis/api-deejaytools/commit/ebb20ba8cfdc82bf28e99ddd6881eb16a45f302b))
+
+
+### Features
+
+* **divisions:** an event chooses its divisions, and Other takes a typed division ([1a63deb](https://github.com/mini-app-polis/api-deejaytools/commit/1a63debda593f421212c576f58071ed2d44d1bf2))
+
 ## [1.64.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.64.0...v1.64.1) (2026-12-09)
 
 
