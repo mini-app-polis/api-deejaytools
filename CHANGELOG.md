@@ -1,3 +1,10 @@
+## [1.64.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.64.0...v1.64.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **observability:** sample 10% of traces in production and none elsewhere ([5f63d45](https://github.com/mini-app-polis/api-deejaytools/commit/5f63d45a4cf84a98754e07db548d36253a11a608))
+
 # [1.64.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.63.0...v1.64.0) (2026-12-09)
 
 
