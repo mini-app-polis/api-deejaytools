@@ -1,3 +1,10 @@
+## [1.65.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.65.0...v1.65.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **validation:** cap the length of free text people type ([6337eaf](https://github.com/mini-app-polis/api-deejaytools/commit/6337eafbdc6d0aa787d1f1ef0b55fc57e6314a6a))
+
 # [1.65.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.64.1...v1.65.0) (2026-12-09)
 
 
