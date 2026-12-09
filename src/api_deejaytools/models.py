@@ -310,6 +310,20 @@ class EventSongSubmission(Base):
     other_division: Mapped[str | None] = mapped_column(Text)
 
 
+class AudioCheckLink(Base):
+    """A short-lived link to one file, for AI detection (migration 034,
+    ADR-0019). Serves a stored song or a file on the API's disk, never both;
+    only the token's SHA-256 is stored."""
+
+    __tablename__ = "audio_check_links"
+
+    token_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    song_id: Mapped[str | None] = mapped_column(Text, ForeignKey("songs.id"))
+    file_path: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
 class EventDivision(Base):
     """A division an event runs (migration 033, ADR-0018).
 
@@ -321,7 +335,7 @@ class EventDivision(Base):
     __tablename__ = "event_divisions"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    event_id: Mapped[str] = mapped_column(Text)
+    event_id: Mapped[str] = mapped_column(Text, ForeignKey("events.id"))
     division_name: Mapped[str] = mapped_column(Text)
     is_own: Mapped[bool] = mapped_column(Boolean)
     sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
