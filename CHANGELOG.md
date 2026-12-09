@@ -1,3 +1,10 @@
+# [1.68.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.67.0...v1.68.0) (2026-12-09)
+
+
+### Features
+
+* **audio-checks:** let a signed-in user check a file without saving it ([628569d](https://github.com/mini-app-polis/api-deejaytools/commit/628569df4f76a71ce6b96c950f13585008067dd0))
+
 # [1.67.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.66.0...v1.67.0) (2026-12-09)
 
 
