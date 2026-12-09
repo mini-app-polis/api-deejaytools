@@ -8,7 +8,8 @@
 
 The rate limit's caller is the verified user for a signed-in request and the
 client address for an anonymous one; an anonymous request to a public cached
-read (``PUBLIC_READS``) is not counted (docs/OPERATIONS.md, "Rate limit").
+read (``PUBLIC_READS``) is not counted, nor is Stripe's webhook
+(``UNLIMITED_PATHS``; docs/OPERATIONS.md, "Rate limit").
 Its windows are kept in Postgres (``PostgresWindows``), shared by every
 worker and replica (ADR-0014).
 
@@ -56,6 +57,9 @@ PATH_RATE_LIMITS = {"/v1/feedback": 5}
 PUBLIC_READS = re.compile(
     r"/v1/(divisions|sessions(/[^/]+)?|queue/[^/]+/(active|waiting))"
 )
+#: Paths never counted. Stripe calls the webhook from a few addresses, many
+#: deliveries at once after an outage; its signature is checked before any work.
+UNLIMITED_PATHS = frozenset({"/v1/webhooks/stripe"})
 RATE_WINDOW_SECONDS = 60.0
 DEADLINE_SECONDS = 30.0
 UPLOAD_DEADLINE_SECONDS = 300.0
@@ -365,7 +369,7 @@ class RateLimitMiddleware:
         self.store = store if store is not None else MemoryWindows()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if not _versioned(scope):
+        if not _versioned(scope) or scope["path"] in UNLIMITED_PATHS:
             await self.app(scope, receive, send)
             return
         async with self.verify(_header(scope, b"authorization")) as subject:

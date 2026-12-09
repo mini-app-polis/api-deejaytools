@@ -56,6 +56,9 @@ What stays here is this service's policy:
   no request — the scheduler, song builds, Drive jobs — reports only what
   is final or what stops a whole step, never each retry.
 
+- **Event purchases** (``announce_purchase``): an event bought goes to
+  activity; a refund or a dispute goes to ``errors``, where the owner looks.
+
 Nothing here raises into a request or a job: a dropped notification is not
 a failed request.
 """
@@ -177,6 +180,9 @@ OPERATOR_QUEUE_PATHS = ("/v1/admin/drive-jobs",)
 
 #: Discord embed colour for an announcement: the change feed's blue.
 _ANNOUNCE_COLOR = 0x58A6FF
+
+#: For something the owner should look at: amber.
+_ALERT_COLOR = 0xD29922
 
 #: Channels already logged as having no webhook, so "off" is said once.
 _unconfigured_logged: set[str] = set()
@@ -470,5 +476,35 @@ def announce_feedback(
                 "allowed_mentions": dict(discord.NO_MENTIONS),
             },
             "feedback",
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Event purchases
+# ---------------------------------------------------------------------------
+
+
+def announce_purchase(title: str, lines: list[str], *, alert: bool = False) -> None:
+    """Post what became of an event purchase, without waiting on Discord.
+
+    ``alert`` sends it to ``errors``: the owner has something to look at. The
+    caller passes the event, the buyer's name and the amount, never an email.
+    """
+    activity.dispatch(
+        send(
+            discord.CHANNEL_ERRORS if alert else discord.CHANNEL_ACTIVITY,
+            {
+                "embeds": [
+                    {
+                        "title": f"{discord.environment_prefix()}{title}",
+                        "color": _ALERT_COLOR if alert else _ANNOUNCE_COLOR,
+                        "description": "\n".join(_md(line) for line in lines),
+                        "footer": {"text": footer()},
+                    }
+                ],
+                "allowed_mentions": dict(discord.NO_MENTIONS),
+            },
+            "event_purchase",
         )
     )

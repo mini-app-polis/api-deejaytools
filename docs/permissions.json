@@ -128,6 +128,22 @@
       "other-event-staff",
       "admin"
     ],
+    "GET /v1/event-purchases": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
+    "GET /v1/event-purchases/{id}": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
     "GET /v1/event-song-submissions": [
       "dancer",
       "coordinator",
@@ -429,6 +445,14 @@
       "admin"
     ],
     "POST /v1/checkins": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
+    "POST /v1/event-purchases": [
       "dancer",
       "coordinator",
       "dj",

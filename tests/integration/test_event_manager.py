@@ -159,6 +159,76 @@ async def test_the_event_manager_edits_their_event_only(
     ]
 
 
+async def test_the_event_manager_moves_dates_only_so_far(
+    client: httpx.AsyncClient, db: asyncpg.Connection, world: World
+) -> None:
+    w = world  # Event A is first set to 2026-05-01 to 2026-05-03.
+
+    async def move(who: Any, **dates: str) -> httpx.Response:
+        return await client.patch(
+            f"/v1/events/{w.event_a}", json=dates, headers=who.headers
+        )
+
+    async def dates() -> tuple[str, str]:
+        row = (await client.get(f"/v1/events/{w.event_a}")).json()["data"]
+        return row["start_date"], row["end_date"]
+
+    async def refused(**moved: str) -> None:
+        before = await dates()
+        res = await move(w.manager, name="Not saved either", **moved)
+        assert res.status_code == 403, res.text
+        assert res.json()["error"]["code"] == "FORBIDDEN"
+        assert "at most 30 days" in res.json()["error"]["message"]
+        assert "Ask an admin" in res.json()["error"]["message"]
+        assert await dates() == before
+
+    # 30 days either way, and no more.
+    res = await move(w.manager, start_date="2026-05-31", end_date="2026-06-02")
+    assert res.status_code == 200, res.text
+    await refused(start_date="2026-06-01", end_date="2026-06-02")
+    # From the initial dates: small moves do not add up.
+    await refused(start_date="2026-06-02", end_date="2026-06-04")
+    res = await move(w.manager, start_date="2026-04-01", end_date="2026-04-03")
+    assert res.status_code == 200, res.text
+    await refused(start_date="2026-03-31")
+    # Nor does the last day run on, alone.
+    await refused(end_date="2026-06-03")
+    await refused(end_date="2027-05-03")
+    await refused(end_date="2026-04-31")
+    name = await db.fetchval("SELECT name FROM events WHERE id = $1", w.event_a)
+    assert name == "A"
+
+    # An admin moves it anywhere, and that is where it starts from then on.
+    res = await move(w.admin, start_date="2027-05-01", end_date="2027-05-03")
+    assert res.status_code == 200, res.text
+    res = await move(w.manager, start_date="2027-04-20")
+    assert res.status_code == 200, res.text
+    await refused(start_date="2026-05-01", end_date="2026-05-03")
+    # Leaving the dates alone is never refused, sent or not.
+    res = await move(
+        w.manager, name="A again", start_date="2027-04-20", end_date="2027-05-03"
+    )
+    assert res.status_code == 200, res.text
+
+
+async def test_an_event_without_initial_dates_starts_from_the_ones_it_has(
+    client: httpx.AsyncClient, db: asyncpg.Connection, world: World
+) -> None:
+    w = world
+    await db.execute(
+        "UPDATE events SET initial_start_date = NULL, initial_end_date = NULL"
+        " WHERE id = $1",
+        w.event_a,
+    )
+    for moved, status in (("2026-04-11", 200), ("2026-03-22", 403)):
+        res = await client.patch(
+            f"/v1/events/{w.event_a}",
+            json={"start_date": moved},
+            headers=w.manager.headers,
+        )
+        assert res.status_code == status, res.text
+
+
 async def test_the_event_manager_deletes_their_event_only(
     client: httpx.AsyncClient, db: asyncpg.Connection, world: World
 ) -> None:

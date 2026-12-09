@@ -11,7 +11,7 @@ no event, so it needs the scope through a role.
 from __future__ import annotations
 
 import re
-import uuid
+from datetime import date
 from typing import Annotated, Any
 
 import sentry_sdk
@@ -24,7 +24,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..auth import Caller, EventRef, require_event_scope, require_scope
+from ..auth import (
+    Caller,
+    EventRef,
+    is_admin,
+    require_event_scope,
+    require_scope,
+)
 from ..cache import invalidate_all_session_caches
 from ..clock import now_ms
 from ..database import get_db_session
@@ -49,6 +55,7 @@ from ..errors import (
     success,
     success_list,
 )
+from ..event_creation import new_event
 from ..models import (
     Checkin,
     Event,
@@ -82,6 +89,10 @@ router = APIRouter(prefix="/v1/events", tags=["events"])
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _YEAR = re.compile(r"[0-9]{4}")
 
+#: How far an event manager may move an event's first or last day from its
+#: initial one (ADR-0017). An admin may move it anywhere.
+MAX_DATE_MOVE_DAYS = 30
+
 
 def _date(value: str) -> str:
     if not _DATE.fullmatch(value):
@@ -110,13 +121,18 @@ Timezone = Annotated[str, AfterValidator(_timezone)]
 Series = Annotated[str, trimmed(max_length=100)]
 
 
-class CreateEventBody(ZodModel):
-    """Body of ``POST /v1/events``."""
+class EventDetailsBody(ZodModel):
+    """What every new event needs, created by an admin or bought."""
 
     name: NonEmptyStr = Field(..., description="Event name.")
     start_date: DateString = Field(..., description="First day, YYYY-MM-DD, local.")
     end_date: DateString = Field(..., description="Last day, YYYY-MM-DD, local.")
     timezone: Timezone = Field(DEFAULT_TIMEZONE, description="IANA timezone.")
+
+
+class CreateEventBody(EventDetailsBody):
+    """Body of ``POST /v1/events``."""
+
     season_year: SeasonYear | None = Field(
         None, description="Season; omit to derive from start_date."
     )
@@ -205,6 +221,14 @@ class DeletedResponse(Envelope[DeletedData]):
     data: DeletedData = Field(..., description="Confirmation.")
 
 
+def require_dates_in_order(start_date: str, end_date: str) -> None:
+    """Refuse (400) an event that ends before it starts."""
+    if start_date > end_date:
+        raise api_error(
+            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
+        )
+
+
 def compute_status(start_date: str, end_date: str, timezone: str) -> str:
     """upcoming / active / completed, with "today" taken in the event's own zone.
 
@@ -242,6 +266,42 @@ async def _load(session: AsyncSession, event_id: str) -> Event:
     if row is None:
         raise api_error(404, ErrorCode.NOT_FOUND, "Event not found")
     return row
+
+
+def _within_reach(initial: str, moved: str) -> bool:
+    """Whether an event manager may move a date from ``initial`` to ``moved``."""
+    try:
+        days = date.fromisoformat(moved) - date.fromisoformat(initial)
+    except ValueError:  # Shaped like a date, and not one: 2026-02-31.
+        return False
+    return abs(days.days) <= MAX_DATE_MOVE_DAYS
+
+
+def _move_dates(row: Event, start_date: str, end_date: str, *, admin: bool) -> None:
+    """Give the event these dates, or refuse (403).
+
+    An admin's become its initial dates. Anyone else's are measured from the
+    initial ones, not the current, so small moves do not add up to a big one.
+    """
+    if (start_date, end_date) == (row.start_date, row.end_date):
+        return
+    if admin:
+        row.initial_start_date, row.initial_end_date = start_date, end_date
+    else:
+        row.initial_start_date = row.initial_start_date or row.start_date
+        row.initial_end_date = row.initial_end_date or row.end_date
+        if not (
+            _within_reach(row.initial_start_date, start_date)
+            and _within_reach(row.initial_end_date, end_date)
+        ):
+            raise api_error(
+                403,
+                ErrorCode.FORBIDDEN,
+                f"An event can move at most {MAX_DATE_MOVE_DAYS} days from its "
+                f"initial dates ({row.initial_start_date} to "
+                f"{row.initial_end_date}). Ask an admin to move it further.",
+            )
+    row.start_date, row.end_date = start_date, end_date
 
 
 EventId = Annotated[str, Path(description="Event id.")]
@@ -449,22 +509,15 @@ async def create_event(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Create an event."""
-    if body.start_date > body.end_date:
-        raise api_error(
-            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
-        )
-    now = now_ms()
-    row = Event(
-        id=str(uuid.uuid4()),
+    require_dates_in_order(body.start_date, body.end_date)
+    row = new_event(
         name=body.name,
         start_date=body.start_date,
         end_date=body.end_date,
         timezone=body.timezone,
-        season_year=body.season_year or season_year_from_date_string(body.start_date),
-        series=body.series or None,
+        season_year=body.season_year,
+        series=body.series,
         created_by=caller.user_id,
-        created_at=now,
-        updated_at=now,
     )
     session.add(row)
     await session.commit()
@@ -480,13 +533,16 @@ async def create_event(
         "only when sent; moving start_date does not recompute it. A change "
         "that moves the "
         "event's Drive folder (its name or season) queues sharing the new "
-        "folder with the event's DJs and event managers."
+        "folder with the event's DJs and event managers. An event manager may "
+        "move the first and last day at most 30 days from the event's initial "
+        "ones (403 past that); an admin may move them anywhere, and the dates "
+        "an admin sets become the initial ones."
     ),
     responses={**ON_EVENT, **NOT_FOUND},
 )
 async def patch_event(
     id: EventId,
-    _caller: Caller = Depends(
+    caller: Caller = Depends(
         require_event_scope("deejaytools.events.write", THIS_EVENT)
     ),
     body: PatchEventBody = Depends(zod_body(PatchEventBody)),
@@ -494,12 +550,12 @@ async def patch_event(
 ) -> dict[str, Any]:
     """Update an event."""
     row = await _load(session, id)
-    if (body.start_date or row.start_date) > (body.end_date or row.end_date):
-        raise api_error(
-            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
-        )
+    start_date = body.start_date or row.start_date
+    end_date = body.end_date or row.end_date
+    require_dates_in_order(start_date, end_date)
     folder = event_folder_path(row.name, row.season_year, row.start_date)
-    for field in ("name", "start_date", "end_date", "timezone", "season_year"):
+    _move_dates(row, start_date, end_date, admin=is_admin(caller))
+    for field in ("name", "timezone", "season_year"):
         value = getattr(body, field)
         if value is not None:
             setattr(row, field, value)

@@ -14,6 +14,7 @@ from api_deejaytools.config import Settings, get_settings
 from api_deejaytools.services import (
     activity_feed,
     drive_jobs,
+    event_purchases,
     feedback_delivery,
     scheduler,
     session_tick,
@@ -87,7 +88,7 @@ class Sentry:
 
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Replace the eight steps with recorders; each can be told to raise. The
+    """Replace the ten steps with recorders; each can be told to raise. The
     event folder sweep is due on the first pass."""
     state: dict[str, Any] = {"calls": [], "raise": set(), "maker": FakeMaker()}
 
@@ -113,6 +114,8 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(session_tick, "tick_session_statuses", step("statuses"))
     monkeypatch.setattr(session_tick, "fill_running_sessions", step("fill"))
     monkeypatch.setattr(feedback_delivery, "process_pending_feedback", step("feedback"))
+    monkeypatch.setattr(event_purchases, "check_pending", step("purchases"))
+    monkeypatch.setattr(event_purchases, "send_confirmations", step("receipts"))
     monkeypatch.setattr(song_builds, "process_song_uploads", step("builds"))
     monkeypatch.setattr(drive_jobs, "process_drive_jobs", step("drive"))
     monkeypatch.setattr(drive_jobs, "sweep_event_folders", step("sweep"))
@@ -139,10 +142,12 @@ async def test_tick_runs_sessions_then_drive_each_in_its_own_session(
         ("fill", 1),
         ("feedback", 2),
         ("feed", 3),
-        ("builds", 4),
-        ("drive", 5),
-        ("lengths", 6),
-        ("sweep", 7),
+        ("purchases", 4),
+        ("receipts", 5),
+        ("builds", 6),
+        ("drive", 7),
+        ("lengths", 8),
+        ("sweep", 9),
     ]
     assert all(s.closed for s in steps["maker"].made)
 
@@ -155,6 +160,8 @@ async def test_session_failure_does_not_stop_drive_work(steps: dict[str, Any]) -
         "statuses",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -177,6 +184,8 @@ async def test_drive_failure_is_logged_and_reported(steps: dict[str, Any]) -> No
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -197,6 +206,8 @@ async def test_build_failure_is_isolated_and_reported(steps: dict[str, Any]) -> 
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -219,6 +230,8 @@ async def test_song_length_failure_is_isolated_and_reported(
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -241,6 +254,8 @@ async def test_feedback_failure_is_isolated_and_reported(
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -263,6 +278,8 @@ async def test_activity_feed_failure_is_isolated_and_reported(
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -285,6 +302,8 @@ async def test_both_halves_failing_never_raises(steps: dict[str, Any]) -> None:
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "builds",
         "drive",
         "lengths",
@@ -357,10 +376,14 @@ async def test_drive_work_waits_when_drive_is_not_configured(
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
         "statuses",
         "fill",
         "feedback",
         "feed",
+        "purchases",
+        "receipts",
     ]
     warnings = [m for level, m in steps["logs"].lines if level == "warning"]
     assert len(warnings) == 1 and "drive_work_skipped" in warnings[0]  # once

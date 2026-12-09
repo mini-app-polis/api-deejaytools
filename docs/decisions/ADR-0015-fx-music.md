@@ -132,6 +132,9 @@ event).
 
 - No new Drive sharing: an event's FX ride on the folder share ADR-0012
   already maintains.
+- Event managers include people who bought their event
+  ([ADR-0017](ADR-0017-buying-an-event.md)), so the pool is open to them as to
+  any other: to read and to add to.
 - Anyone who has ever been on any event's staff keeps reading the pool. That
   is the access asked for; narrowing it later (to current events, or to a
   separate role) is a change to the guard, not the data.

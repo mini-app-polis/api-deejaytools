@@ -94,6 +94,48 @@ class Event(Base):
     season_year: Mapped[str | None] = mapped_column(Text)
     # Migration 017: the run of events this one is an edition of; NULL = none.
     series: Mapped[str | None] = mapped_column(Text)
+    # Migration 029: what an event manager's date changes are measured from.
+    initial_start_date: Mapped[str | None] = mapped_column(Text)
+    initial_end_date: Mapped[str | None] = mapped_column(Text)
+
+
+class EventPurchase(Base):
+    """One purchase of one event, paid on Stripe (migration 030, ADR-0017).
+
+    Holds the event's details until the payment is confirmed, and the record
+    of the payment after that.
+    """
+
+    __tablename__ = "event_purchases"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    name: Mapped[str] = mapped_column(Text)
+    start_date: Mapped[str] = mapped_column(Text)
+    end_date: Mapped[str] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(Text)
+    # The price before discounts, in the currency's smallest unit (cents).
+    amount: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(Text)
+    amount_paid: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    stripe_price_id: Mapped[str] = mapped_column(Text)
+    stripe_session_id: Mapped[str] = mapped_column(Text)
+    stripe_payment_intent_id: Mapped[str | None] = mapped_column(Text)
+    checkout_url: Mapped[str] = mapped_column(Text)
+    checkout_expires_at: Mapped[int] = mapped_column(BigInteger)
+    event_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+    paid_at: Mapped[int | None] = mapped_column(BigInteger)
+    # When the scheduler next asks Stripe about it, while pending.
+    next_check_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # When "your event is ready" is next tried; null: nothing to send.
+    email_next_at: Mapped[int | None] = mapped_column(BigInteger)
+    email_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    emailed_at: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class EventStaffGrant(Base):

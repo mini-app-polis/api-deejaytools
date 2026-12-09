@@ -137,6 +137,19 @@ class Settings(BaseSettings):
             return None
         return email, key
 
+    # Buying an event (ADR-0017). With any of the three unset, buying is
+    # unavailable and nothing else changes. Test-mode values in development,
+    # live ones in production.
+    DEEJAYTOOLS_STRIPE_SECRET_KEY: str | None = Field(
+        default=None, description="Stripe secret key."
+    )
+    DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET: str | None = Field(
+        default=None, description="Signing secret of the Stripe webhook endpoint."
+    )
+    DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID: str | None = Field(
+        default=None, description="The Stripe price an event is sold at."
+    )
+
     # Discord notifications (services/notifications.py): the fleet's shared
     # channels, so unprefixed, the names mini_app_polis.discord reads. Each
     # channel reads its own variable and falls back to DISCORD_WEBHOOK_URL;

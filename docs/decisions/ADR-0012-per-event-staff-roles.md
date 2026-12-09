@@ -16,7 +16,8 @@ someone DJs the floor trials, and an organizer may run one event without
 being trusted with the whole service.
 
 Three staff roles are wanted, each given to a person for one event by an
-admin, never globally. This ADR fixes what each role may do, route by
+admin, never globally. (Buying an event also gives its buyer the event
+manager role on it: [ADR-0017](ADR-0017-buying-an-event.md).) This ADR fixes what each role may do, route by
 route, how the grant is stored and checked, and what each role's portal in
 deejaytools-com shows. Building it is split into later work. The
 [Route additions](#route-additions) section says which rows of ADR-0008's
@@ -91,10 +92,12 @@ them global.
   people (the same set `GET /v1/events/:id/people` searches): for anyone
   else the decision is made on roles alone, so only an admin may act.
 - `deejaytools.events.write`: `PATCH` and `DELETE /v1/events/:id` for the
-  event. Creating an event (`POST /v1/events`) names no existing event, so
-  it stays admin-only, and an event manager cannot create events.
+  event. An event manager moves its dates at most 30 days (ADR-0017). Creating an event (`POST /v1/events`) names no existing event, so
+  it stays admin-only, and an event manager cannot create events. Anyone
+  can buy one (ADR-0017).
 - `deejaytools.staff.write` (new): grant and revoke coordinator and DJ on
-  the event. Only an admin grants or revokes event manager. To add someone
+  the event. Only an admin grants or revokes event manager, apart from the
+  grant a purchase makes (ADR-0017). To add someone
   new to the event, whom the name search cannot find, the holder looks them
   up by their exact email (`GET /v1/events/:id/people/by-email`): one
   account or none, never a list, with the email masked.

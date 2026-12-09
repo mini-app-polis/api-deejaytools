@@ -38,7 +38,11 @@ def start_build(song_id: str) -> None:
 async def wait_for_builds() -> None:
     """Wait for every background build this process started (for tests)."""
     while _in_flight:
-        await asyncio.gather(*list(_in_flight), return_exceptions=True)
+        builds = list(_in_flight)
+        await asyncio.gather(*builds, return_exceptions=True)
+        # Here, not only in their callbacks: gathering finished tasks does not
+        # give the loop a turn to run those, and this would spin.
+        _in_flight.difference_update(builds)
 
 
 async def process_song_uploads(db: AsyncSession) -> int:

@@ -61,6 +61,7 @@ Explicit overrides:
 | `event_staff_grants` | `event_id` | `events.id` | `CASCADE` |
 | `event_staff_grants` | `user_id` | `users.id` | `CASCADE` |
 | `event_registrations` | `event_id` | `events.id` | `CASCADE` |
+| `event_purchases` | `event_id` | `events.id` | `SET NULL` |
 | `event_song_submissions` | `hidden_by_registration_id` | `event_registrations.id` | `SET NULL` |
 | `registration_reminder_dismissals` | `registration_id` | `event_registrations.id` | `CASCADE` |
 | `registration_reminder_dismissals` | `user_id` | `users.id` | `CASCADE` |
@@ -318,6 +319,8 @@ Multi-day competition container.
 | `timezone` | `text` | NO | `America/Chicago` | IANA timezone; session timestamps displayed in this zone |
 | `season_year` | `text` | YES | — | Season the event belongs to (e.g. `"2027"`). Set on create from the body or derived from `start_date` (October 1 rollover, [ADR-0011](decisions/ADR-0011-season-year-rolls-over-october-1.md)); **not** recomputed when `start_date` changes. Reads fall back to deriving from `start_date` when null. Decides the Drive year folder for event copies |
 | `series` | `text` | YES | — | Migration 017. The run of events this one is an edition of (e.g. `"The Open"`), set by an admin; stored trimmed, matched case-insensitively. Null = in no series. The submission timeline compares an event with the earlier events of its series |
+| `initial_start_date` | `text` | YES | — | Migration 029. The first day the event was created with, or that an admin last moved it to: what an event manager's date changes are measured from ([ADR-0017](decisions/ADR-0017-buying-an-event.md)). Null: the one it has when an event manager first moves it |
+| `initial_end_date` | `text` | YES | — | Migration 029. The same for the last day |
 | `created_by` | `text` | YES | — | Admin who created the event |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |
@@ -960,6 +963,47 @@ Migration 026 (ADR-0016). One song on one person's planned list for an event and
 | `user_id` | `users.id` | CASCADE |
 
 **Indexes:** `idx_dj_song_entries_event` on `(event_id)`; `idx_dj_song_entries_list` on `(event_id, user_id, lower(division), position)`
+
+---
+
+### `event_purchases`
+
+Migration 030 (ADR-0017). One purchase of one event, paid on Stripe. Holds the event's details as the buyer entered them until the payment is confirmed, and the record of the payment after that. No card details.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `id` | `text` | NO | — | PK (UUID); carried by the Stripe session and payment as `purchase_id` |
+| `user_id` | `text` | NO | — | The buyer |
+| `name` | `text` | NO | — | Event name |
+| `start_date` | `text` | NO | — | YYYY-MM-DD |
+| `end_date` | `text` | NO | — | YYYY-MM-DD |
+| `timezone` | `text` | NO | — | IANA |
+| `amount` | `bigint` | NO | — | Price before discounts when started, in the currency's smallest unit |
+| `currency` | `text` | NO | — | ISO code, lower case |
+| `amount_paid` | `bigint` | YES | — | What was paid; null until then |
+| `status` | `text` | NO | `'pending'` | `pending`, `paid`, `failed`, `expired`, `refunded` or `disputed` |
+| `stripe_price_id` | `text` | NO | — | |
+| `stripe_session_id` | `text` | NO | — | UNIQUE. The Checkout session |
+| `stripe_payment_intent_id` | `text` | YES | — | UNIQUE. The payment, once there is one |
+| `checkout_url` | `text` | NO | — | Where to pay |
+| `checkout_expires_at` | `bigint` | NO | — | When that stops working, epoch ms |
+| `event_id` | `text` | YES | — | UNIQUE. The event it made; null until paid, and once deleted |
+| `created_at` | `bigint` | NO | — | Epoch ms |
+| `updated_at` | `bigint` | NO | — | Epoch ms |
+| `paid_at` | `bigint` | YES | — | Epoch ms |
+| `next_check_at` | `bigint` | NO | `0` | Migration 031. When the scheduler next asks Stripe about it, while `pending`, epoch ms |
+| `email_next_at` | `bigint` | YES | — | Migration 031. When the buyer's email is next tried, epoch ms; null when there is nothing to send: not paid, sent or given up on |
+| `email_attempts` | `integer` | NO | `0` | Migration 031. How often that failed |
+| `emailed_at` | `bigint` | YES | — | Migration 031. When it was sent, epoch ms |
+
+**Foreign keys:**
+
+| Column | → Table | onDelete |
+|--------|---------|----------|
+| `user_id` | `users.id` | NO ACTION |
+| `event_id` | `events.id` | SET NULL |
+
+**Indexes:** `idx_event_purchases_user` on `(user_id, created_at DESC)`; `uq_event_purchases_pending`, unique on `(user_id)` where `status = 'pending'`: a person has at most one unpaid purchase
 
 ---
 

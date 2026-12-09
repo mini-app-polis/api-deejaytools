@@ -85,7 +85,7 @@ Applied in [`src/api_deejaytools/middleware.py`](../src/api_deejaytools/middlewa
 | Rate limit, feedback | `POST /v1/feedback` | **5 requests / minute** per caller, counted as well as the 300 above; **429** `too_many_requests` |
 | Deadline | `/v1/*` only | **30 s** default; **300 s** for paths starting with `/v1/songs/upload/`; **503** `request_timeout` |
 
-**Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned).
+**Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned). `POST /v1/webhooks/stripe` is exempt from rate limiting.
 
 CORS: origins from `DEEJAYTOOLS_CORS_ORIGINS` (comma-separated), default `http://localhost:5173`. Allowed headers: `Authorization`, `Content-Type`, and Sentry's trace headers `sentry-trace` and `baggage`.
 
@@ -180,7 +180,7 @@ Always **200**; there are no error responses.
 
 **Auth:** `x-tick-secret` header equal to `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps), compared in constant time
 
-**Purpose:** Manual trigger for one scheduler pass (`run_tick()` in `services/scheduler.py`): session status advance, active-queue auto-fill, starting due song builds in the background, then one batch of the Drive job queue ([DRIVE.md](./DRIVE.md#processing-process_drive_jobs-once-per-tick)). Responds after the pass finishes; errors inside the pass are logged, not returned.
+**Purpose:** Manual trigger for one scheduler pass (`run_tick()` in `services/scheduler.py`): session status advance, active-queue auto-fill, finishing event purchases whose webhook never came and emailing their buyers, starting due song builds in the background, then one batch of the Drive job queue ([DRIVE.md](./DRIVE.md#processing-process_drive_jobs-once-per-tick)). Responds after the pass finishes; errors inside the pass are logged, not returned.
 
 **Path params / Query params:** none
 
@@ -502,6 +502,8 @@ const createEvent = z.object({
 
 **Purpose:** Partially update an event. `season_year` is not recomputed when `start_date` changes. A change that moves the event's Drive folder (`<root>/<season_year>/Events/<name>/`: its name or season) queues a `share_event_folder` Drive job for each of the event's DJs and event managers, so they can read the new folder ([DRIVE.md](./DRIVE.md#job-kinds)).
 
+An event manager may move the first and the last day at most 30 days, either way, from the event's initial ones: the dates it was created with. An admin may move them anywhere, and the dates an admin sets become the initial ones ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)).
+
 **Path params:** `id`
 
 **Query params:** none
@@ -528,6 +530,7 @@ const patchEvent = z.object({
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
 | 400 | `BAD_REQUEST` | start_date must be on or before end_date | Combined dates invalid |
+| 403 | `FORBIDDEN` | An event can move at most 30 days from its initial dates (… to …). Ask an admin to move it further. | An event manager moves a date too far; nothing is saved |
 
 ---
 
@@ -554,6 +557,154 @@ const patchEvent = z.object({
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
+
+---
+
+## `routers/event_purchases.py` — `/v1/event-purchases`
+
+Buying an event ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)). A signed-in person enters the event's details and pays on Stripe's Checkout page; there is no event until the payment is confirmed. Amounts are in the currency's smallest unit (cents).
+
+A purchase in `data`:
+
+```json
+{
+  "id": "uuid",
+  "status": "pending",
+  "name": "Summer Fling",
+  "start_date": "2027-06-04",
+  "end_date": "2027-06-06",
+  "timezone": "America/New_York",
+  "amount": 9900,
+  "currency": "usd",
+  "amount_paid": null,
+  "checkout_url": "https://checkout.stripe.com/…",
+  "event_id": null,
+  "created_at": 1796688000000,
+  "updated_at": 1796688000000
+}
+```
+
+- `status`: `pending` (not paid, or the payment is being confirmed), `paid`, `failed`, `expired` (not paid in time, or replaced by a later purchase), `refunded` or `disputed`.
+- `amount` is the price before discounts; `amount_paid` is what was paid, null until then.
+- `checkout_url` is where to pay: null once the purchase is not `pending` or its page has run out.
+- `event_id` is the event it made: null until paid, and once that event is deleted.
+
+### GET /v1/event-purchases/offer
+
+**Auth:** public
+
+**Purpose:** What an event costs, and whether one can be bought now. Unavailable while any of the three Stripe settings is missing ([OPERATIONS.md](./OPERATIONS.md#buying-events)), or Stripe does not answer. The price is at most a minute old.
+
+**Path params / Query params / Request body:** none
+
+**Response:** `{ "available": true, "amount": 9900, "currency": "usd" }` in `data`. When `available` is false, `amount` and `currency` are null.
+
+---
+
+### POST /v1/event-purchases
+
+**Auth:** `deejaytools.event-purchases.write` (every signed-in person)
+
+**Purpose:** Start buying an event, and get the address to pay at. The price is Stripe's, read for this request, and never comes from the body.
+
+A person has one unpaid purchase at a time. Starting again:
+
+- for the same event at the same price, while its page can still be paid: answers the same purchase;
+- otherwise: closes the earlier page on Stripe, marks that purchase `expired` and starts a new one;
+- when the earlier one has been paid and is being confirmed: 409.
+
+After paying, Stripe sends the buyer to `<web app>/add-event?purchase=<id>`; after going back without paying, to the same address with `&cancelled=1`. The web app is the request's `Origin` when that is one of `DEEJAYTOOLS_CORS_ORIGINS`, and the first of those otherwise. Being sent there does not mean it was paid: read the purchase.
+
+**Path params / Query params:** none
+
+**Request body:**
+
+```typescript
+const startPurchase = z.object({
+  name: z.string().min(1),
+  start_date: dateString, // a real date
+  end_date: dateString, // a real date
+  timezone: ianaTimezone.default("America/Chicago"),
+});
+```
+
+**Response:** **201** — the purchase in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | … | Invalid body |
+| 400 | `BAD_REQUEST` | start_date must be on or before end_date | Date ordering |
+| 409 | `BAD_REQUEST` | Buying an event is not available right now | A Stripe setting is missing |
+| 409 | `BAD_REQUEST` | Your last payment is still being confirmed. Wait for it before starting another. | The caller's unpaid purchase has been paid, and the API has not recorded it yet |
+| 502 | `INTERNAL` | Stripe did not answer | Stripe is down, or refused the request; nothing is saved |
+
+---
+
+### GET /v1/event-purchases
+
+**Auth:** `deejaytools.event-purchases.read` (every signed-in person)
+
+**Purpose:** The caller's own purchases, newest first.
+
+**Path params / Query params / Request body:** none
+
+**Response:** Array of purchases in `data`.
+
+---
+
+### GET /v1/event-purchases/:id
+
+**Auth:** `deejaytools.event-purchases.read` (every signed-in person)
+
+**Purpose:** How one of the caller's purchases stands.
+
+**Path params:** `id`
+
+**Query params / Request body:** none
+
+**Response:** The purchase in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 404 | `NOT_FOUND` | Purchase not found | Unknown id, or someone else's (an admin's included) |
+
+---
+
+## `routers/webhooks.py` — `/v1/webhooks`
+
+### POST /v1/webhooks/stripe
+
+**Auth:** Stripe's signature: a `Stripe-Signature` header over the exact body, made with `DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET` at most 5 minutes ago. No other credential is read. Not rate limited
+
+**Purpose:** Stripe says that something happened to a payment ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)). Only the event's type and the id it is about are read; the API then asks Stripe how that payment stands, and brings the purchase in line:
+
+| Stripe event | Purchase |
+|--------------|----------|
+| `checkout.session.completed`, `checkout.session.async_payment_succeeded` | Paid, at the price it was started with: creates the event, makes the buyer its event manager, and is `paid`. Not paid yet: stays `pending` |
+| `checkout.session.async_payment_failed` | `failed` |
+| `checkout.session.expired` | `expired` |
+| `charge.refunded` | `refunded` when refunded in full; the event stays. Refunded in part: unchanged |
+| `charge.dispute.created`, `charge.dispute.closed` | `disputed` until decided, then `paid` (won) or `refunded` (lost); the event stays |
+
+Safe to deliver more than once, at once or out of order: one payment makes one event. Any other event, or one about something else sold on the same Stripe account, is accepted and ignored. Stripe delivers again after any answer but a 2xx.
+
+**Path params / Query params:** none
+
+**Request body:** a Stripe event
+
+**Response:** `{ "received": true }` in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | Invalid signature | Not signed by Stripe with this secret, signed too long ago, or the Stripe keys are unset |
+| 400 | `BAD_REQUEST` | Not a Stripe event | Signed, but not a JSON object |
+| 502 | `INTERNAL` | Stripe did not answer | The payment could not be read; nothing is saved |
 
 ---
 

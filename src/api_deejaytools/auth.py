@@ -32,11 +32,15 @@ noted:
     GET  /v1/divisions
     GET  /v1/events
     GET  /v1/events/{id}
+    GET  /v1/event-purchases/offer
     GET  /v1/sessions               a credential is read, never required
     GET  /v1/sessions/{id}          a credential is read, never required
     GET  /v1/queue/{session_id}/active
     GET  /v1/queue/{session_id}/waiting
     POST /v1/feedback
+
+Stripe: ``POST /v1/webhooks/stripe``, gated by Stripe's signature over the body
+(routers/webhooks.py) and failing closed when the Stripe keys are unset.
 
 Operator: ``GET /internal/tick``, gated by TICK_SECRET (or
 TICK_SECRET_PREVIOUS during a rotation) and failing closed when TICK_SECRET is

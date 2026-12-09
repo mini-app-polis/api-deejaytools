@@ -159,7 +159,7 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools-event-dj",
         "deejaytools-event-manager",
     }
-    assert len(by_role["deejaytools-dancer"]) == 14
+    assert len(by_role["deejaytools-dancer"]) == 16
     assert len(by_role["deejaytools-admin"]) == 24
     assert not by_role["deejaytools-dancer"] & by_role["deejaytools-admin"]
     assert "deejaytools.delegation.act" in by_role["deejaytools-admin"]

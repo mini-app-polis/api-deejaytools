@@ -17,8 +17,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-import sentry_sdk
 from mini_app_polis.logger import (
     LOG_FAILURE,
     LOG_SUCCESS,
@@ -33,14 +31,10 @@ from ..config import get_settings
 from ..domain import full_name
 from ..models import SiteFeedback, User
 from . import notifications
+from .brevo import backoff_ms, send
 
 logger = get_logger()
 
-#: How long one Brevo call may take. Bounded: the route waits on it, and the
-#: scheduler's pass holds its batch while it runs.
-BREVO_TIMEOUT_SECONDS = 10.0
-
-BREVO_URL = "https://api.brevo.com/v3/smtp/email"
 SENDER_NAME = "DeejayTools Feedback"
 RULE = "═" * 31
 
@@ -58,12 +52,6 @@ DEFAULT_BATCH_SIZE = 5
 """Rows retried per pass. Each holds its row lock for up to one Brevo call."""
 
 FAULT_KEY = "feedback.email"
-
-
-def backoff_ms(attempts: int) -> int:
-    """Delay before the next try, given the attempts made so far:
-    ``min(60 s × 2^attempts, 30 min)``."""
-    return min(60_000 * 2**attempts, 30 * 60_000)
 
 
 def configured() -> bool:
@@ -147,8 +135,7 @@ def _payload(
 async def _send(row: SiteFeedback, signed_in: str) -> str | None:
     """Email ``row`` through Brevo. None when sent, else why not.
 
-    Never raises. A refusal or an unreachable Brevo is reported to Sentry
-    here; the caller records the outcome.
+    Never raises (``brevo.send``); the caller records the outcome.
     """
     settings = get_settings()
     key = settings.brevo_api_key
@@ -156,22 +143,7 @@ async def _send(row: SiteFeedback, signed_in: str) -> str | None:
     if not key or addresses is None:
         return "not configured"
     sender, recipient = addresses
-    try:
-        async with httpx.AsyncClient(timeout=BREVO_TIMEOUT_SECONDS) as client:
-            res = await client.post(
-                BREVO_URL,
-                headers={"api-key": key, "Content-Type": "application/json"},
-                json=_payload(row, sender, recipient, signed_in),
-            )
-    except httpx.HTTPError as exc:
-        sentry_sdk.capture_exception(exc)
-        return f"brevo_unreachable: {exc!r}"
-    if not res.is_success:
-        sentry_sdk.capture_message(
-            f"Brevo refused feedback email: {res.status_code}", level="error"
-        )
-        return f"brevo_error status={res.status_code} body={res.text!r}"
-    return None
+    return await send(key, _payload(row, sender, recipient, signed_in), "feedback")
 
 
 class FeedbackEmailFailed(Exception):
