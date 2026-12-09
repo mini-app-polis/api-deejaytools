@@ -175,7 +175,7 @@ class Setup:
         for endpoint in ours:
             if self.change(f"delete the webhook for {url}, its secret is not known"):
                 self.call("DELETE", f"/webhook_endpoints/{endpoint['id']}")
-        if not self.change(f"create the webhook for {url}, and store {WEBHOOK_SECRET}"):
+        if not self.change(f"create the webhook for {url}, and store the webhook secret"):
             return
         made = self.call(
             "POST",
