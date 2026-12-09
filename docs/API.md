@@ -560,6 +560,120 @@ const patchEvent = z.object({
 
 ---
 
+## `routers/event_purchases.py` — `/v1/event-purchases`
+
+Buying an event ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)). A signed-in person enters the event's details and pays on Stripe's Checkout page; there is no event until the payment is confirmed. Amounts are in the currency's smallest unit (cents).
+
+A purchase in `data`:
+
+```json
+{
+  "id": "uuid",
+  "status": "pending",
+  "name": "Summer Fling",
+  "start_date": "2027-06-04",
+  "end_date": "2027-06-06",
+  "timezone": "America/New_York",
+  "amount": 9900,
+  "currency": "usd",
+  "amount_paid": null,
+  "checkout_url": "https://checkout.stripe.com/…",
+  "event_id": null,
+  "created_at": 1796688000000,
+  "updated_at": 1796688000000
+}
+```
+
+- `status`: `pending` (not paid, or the payment is being confirmed), `paid`, `failed`, `expired` (not paid in time, or replaced by a later purchase), `refunded` or `disputed`.
+- `amount` is the price before discounts; `amount_paid` is what was paid, null until then.
+- `checkout_url` is where to pay: null once the purchase is not `pending` or its page has run out.
+- `event_id` is the event it made: null until paid, and once that event is deleted.
+
+### GET /v1/event-purchases/offer
+
+**Auth:** public
+
+**Purpose:** What an event costs, and whether one can be bought now. Unavailable while any of the three Stripe settings is missing ([OPERATIONS.md](./OPERATIONS.md#buying-events)), or Stripe does not answer. The price is at most a minute old.
+
+**Path params / Query params / Request body:** none
+
+**Response:** `{ "available": true, "amount": 9900, "currency": "usd" }` in `data`. When `available` is false, `amount` and `currency` are null.
+
+---
+
+### POST /v1/event-purchases
+
+**Auth:** `deejaytools.event-purchases.write` (every signed-in person)
+
+**Purpose:** Start buying an event, and get the address to pay at. The price is Stripe's, read for this request, and never comes from the body.
+
+A person has one unpaid purchase at a time. Starting again:
+
+- for the same event at the same price, while its page can still be paid: answers the same purchase;
+- otherwise: closes the earlier page on Stripe, marks that purchase `expired` and starts a new one;
+- when the earlier one has been paid and is being confirmed: 409.
+
+After paying, Stripe sends the buyer to `<web app>/add-event?purchase=<id>`; after going back without paying, to the same address with `&cancelled=1`. The web app is the request's `Origin` when that is one of `DEEJAYTOOLS_CORS_ORIGINS`, and the first of those otherwise. Being sent there does not mean it was paid: read the purchase.
+
+**Path params / Query params:** none
+
+**Request body:**
+
+```typescript
+const startPurchase = z.object({
+  name: z.string().min(1),
+  start_date: dateString, // a real date
+  end_date: dateString, // a real date
+  timezone: ianaTimezone.default("America/Chicago"),
+});
+```
+
+**Response:** **201** — the purchase in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | … | Invalid body |
+| 400 | `BAD_REQUEST` | start_date must be on or before end_date | Date ordering |
+| 409 | `BAD_REQUEST` | Buying an event is not available right now | A Stripe setting is missing |
+| 409 | `BAD_REQUEST` | Your last payment is still being confirmed. Wait for it before starting another. | The caller's unpaid purchase has been paid, and the API has not recorded it yet |
+| 502 | `INTERNAL` | Stripe did not answer | Stripe is down, or refused the request; nothing is saved |
+
+---
+
+### GET /v1/event-purchases
+
+**Auth:** `deejaytools.event-purchases.read` (every signed-in person)
+
+**Purpose:** The caller's own purchases, newest first.
+
+**Path params / Query params / Request body:** none
+
+**Response:** Array of purchases in `data`.
+
+---
+
+### GET /v1/event-purchases/:id
+
+**Auth:** `deejaytools.event-purchases.read` (every signed-in person)
+
+**Purpose:** How one of the caller's purchases stands.
+
+**Path params:** `id`
+
+**Query params / Request body:** none
+
+**Response:** The purchase in `data`.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 404 | `NOT_FOUND` | Purchase not found | Unknown id, or someone else's (an admin's included) |
+
+---
+
 ## Event staff — `/v1/events/:id/staff`
 
 Per-event staff roles ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). A role is `coordinator`, `dj` or `event-manager`, held on one event. These routes are event-scoped: allowed by the scope held through a role (an admin's, on any event) or granted on the event in the path.

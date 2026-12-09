@@ -33,6 +33,34 @@ the unprefixed `CORS_ORIGINS` is not read. Without `DEEJAYTOOLS_CORS_ORIGINS`
 the service allows only `http://localhost:5173`, so the web app's requests
 fail in the browser.
 
+The first origin is also where a buyer is sent back to after Stripe's payment
+page when their request names no allowed origin.
+
+## Buying events
+
+[ADR-0017](decisions/ADR-0017-buying-an-event.md). Three settings, in Doppler
+for each environment; test-mode values in development, live ones in
+production:
+
+| Setting | What it is |
+|---------|------------|
+| `DEEJAYTOOLS_STRIPE_SECRET_KEY` | Secret key, or a restricted one that can read Prices and write Checkout Sessions |
+| `DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET` | Signing secret of the webhook endpoint |
+| `DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID` | The price an event is sold at: active, one-time, a fixed amount |
+
+Without all three, buying is unavailable (`GET /v1/event-purchases/offer`
+answers `available: false`) and everything else works. To stop selling, unset
+the price.
+
+To change the price, make a new price in Stripe and change
+`DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID`: a Stripe price's amount cannot be edited.
+A purchase started at the old price can still be paid at it until its page
+runs out, within a day.
+
+When Stripe refuses a call or does not answer, the log has
+`event_offer_failed` or `event_purchase_failed` with Stripe's reason, and
+Sentry has the error.
+
 ## Workers and database connections
 
 The container runs `WEB_CONCURRENCY` uvicorn workers, 2 by default (the

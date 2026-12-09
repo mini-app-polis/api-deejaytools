@@ -99,6 +99,39 @@ class Event(Base):
     initial_end_date: Mapped[str | None] = mapped_column(Text)
 
 
+class EventPurchase(Base):
+    """One purchase of one event, paid on Stripe (migration 030, ADR-0017).
+
+    Holds the event's details until the payment is confirmed, and the record
+    of the payment after that.
+    """
+
+    __tablename__ = "event_purchases"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    name: Mapped[str] = mapped_column(Text)
+    start_date: Mapped[str] = mapped_column(Text)
+    end_date: Mapped[str] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(Text)
+    # The price before discounts, in the currency's smallest unit (cents).
+    amount: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(Text)
+    amount_paid: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    stripe_price_id: Mapped[str] = mapped_column(Text)
+    stripe_session_id: Mapped[str] = mapped_column(Text)
+    stripe_payment_intent_id: Mapped[str | None] = mapped_column(Text)
+    checkout_url: Mapped[str] = mapped_column(Text)
+    checkout_expires_at: Mapped[int] = mapped_column(BigInteger)
+    event_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("events.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+    paid_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class EventStaffGrant(Base):
     """A person's staff role on one event (ADR-0012).
 

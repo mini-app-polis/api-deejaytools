@@ -93,6 +93,7 @@ _TABLE_WORDS = {
     "fx_songs": "FX pool songs",
     "event_fx_songs": "event FX songs",
     "dj_song_entries": "DJ songs",
+    "event_purchases": "event purchases",
 }
 
 

@@ -39,6 +39,9 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
 | `PATCH /v1/auth/me` | `deejaytools.profile.write` |
 | `GET /v1/events`, `GET /v1/events/{id}` | public |
+| `GET /v1/event-purchases/offer` | public |
+| `POST /v1/event-purchases` | `deejaytools.event-purchases.write` |
+| `GET /v1/event-purchases`, `GET /v1/event-purchases/{id}` | `deejaytools.event-purchases.read`, the caller's own |
 | `GET /v1/events/{id}/entities` | `deejaytools.entities.read` |
 | `POST /v1/events` | `deejaytools.events.write` |
 | `PATCH`/`DELETE /v1/events/{id}` | `deejaytools.events.write` on the event |

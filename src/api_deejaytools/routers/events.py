@@ -121,13 +121,18 @@ Timezone = Annotated[str, AfterValidator(_timezone)]
 Series = Annotated[str, trimmed(max_length=100)]
 
 
-class CreateEventBody(ZodModel):
-    """Body of ``POST /v1/events``."""
+class EventDetailsBody(ZodModel):
+    """What every new event needs, created by an admin or bought."""
 
     name: NonEmptyStr = Field(..., description="Event name.")
     start_date: DateString = Field(..., description="First day, YYYY-MM-DD, local.")
     end_date: DateString = Field(..., description="Last day, YYYY-MM-DD, local.")
     timezone: Timezone = Field(DEFAULT_TIMEZONE, description="IANA timezone.")
+
+
+class CreateEventBody(EventDetailsBody):
+    """Body of ``POST /v1/events``."""
+
     season_year: SeasonYear | None = Field(
         None, description="Season; omit to derive from start_date."
     )
@@ -214,6 +219,14 @@ class DeletedResponse(Envelope[DeletedData]):
     """Delete confirmation envelope."""
 
     data: DeletedData = Field(..., description="Confirmation.")
+
+
+def require_dates_in_order(start_date: str, end_date: str) -> None:
+    """Refuse (400) an event that ends before it starts."""
+    if start_date > end_date:
+        raise api_error(
+            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
+        )
 
 
 def compute_status(start_date: str, end_date: str, timezone: str) -> str:
@@ -496,10 +509,7 @@ async def create_event(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Create an event."""
-    if body.start_date > body.end_date:
-        raise api_error(
-            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
-        )
+    require_dates_in_order(body.start_date, body.end_date)
     now = now_ms()
     row = Event(
         id=str(uuid.uuid4()),
@@ -548,10 +558,7 @@ async def patch_event(
     row = await _load(session, id)
     start_date = body.start_date or row.start_date
     end_date = body.end_date or row.end_date
-    if start_date > end_date:
-        raise api_error(
-            400, ErrorCode.BAD_REQUEST, "start_date must be on or before end_date"
-        )
+    require_dates_in_order(start_date, end_date)
     folder = event_folder_path(row.name, row.season_year, row.start_date)
     _move_dates(row, start_date, end_date, admin=is_admin(caller))
     for field in ("name", "timezone", "season_year"):
