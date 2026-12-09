@@ -25,6 +25,17 @@ from ..config import Settings
 API = "https://api.stripe.com/v1"
 #: The version the answers read here are in, whatever the account's default.
 API_VERSION = "2024-06-20"
+#: What the webhook endpoint is subscribed to (ADR-0017;
+#: scripts/setup_stripe.py).
+WEBHOOK_EVENTS = (
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+    "checkout.session.async_payment_failed",
+    "checkout.session.expired",
+    "charge.refunded",
+    "charge.dispute.created",
+    "charge.dispute.closed",
+)
 #: Starting a purchase makes up to five calls inside the request's 30 s.
 TIMEOUT_SECONDS = 5.0
 #: How long the public offer may show a price read earlier.

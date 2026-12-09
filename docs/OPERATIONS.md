@@ -56,8 +56,26 @@ keys.
 The webhook endpoint in Stripe is `https://api.deejaytools.com/v1/webhooks/stripe`
 in production, subscribed to the events listed in ADR-0017.
 
-To change the price, make a new price in Stripe and change
-`DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID`: a Stripe price's amount cannot be edited.
+### Setting it up
+
+`scripts/setup_stripe.py` makes the product, the price and the webhook endpoint
+in the Stripe account, turns off buy now, pay later there, and stores the
+webhook's secret and the price's id in Doppler. The key goes in first, copied
+from Stripe (Developers, API keys; in test mode for dev):
+
+```bash
+pbpaste | tr -d '\r\n' | doppler secrets set DEEJAYTOOLS_STRIPE_SECRET_KEY -p api-deejaytools -c dev > /dev/null
+doppler run -- uv run python scripts/setup_stripe.py --price 99 --dry-run
+doppler run -- uv run python scripts/setup_stripe.py --price 99
+```
+
+For production, the live key and `prd` (`doppler run -c prd -- …`). The setup
+needs more than the service does, so a restricted key can replace the secret
+key afterwards. Redeploy the service for it to read the new values.
+
+To change the price, run the script with the new one: it makes a new Stripe
+price, as an amount cannot be edited, and changes
+`DEEJAYTOOLS_STRIPE_EVENT_PRICE_ID`.
 A purchase started at the old price can still be paid at it until its page
 runs out, within a day.
 
