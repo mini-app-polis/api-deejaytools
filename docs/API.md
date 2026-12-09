@@ -712,6 +712,20 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 ---
 
+## `routers/audio_check_files.py` — `/v1/audio-check-files`
+
+### GET /v1/audio-check-files/:token
+
+**Auth:** the token: a link the API made for SH Labs' AI detection (`services/audio_links.py`, [ADR-0019](./decisions/ADR-0019-audio-checks.md)) that expires ten minutes after it was made. No other credential is read. Not in the OpenAPI document: the web app never calls it.
+
+**Purpose:** Serves the one file the link was made for, for SH Labs to fetch: a stored song, streamed from its Drive file, or a file on the API's own disk. Drive sharing is never changed.
+
+**Response 200:** the file's bytes, `Cache-Control: no-store`; a song's `Content-Type` is detected from its bytes (`audio_format`).
+
+**Errors:** **400** when the token is shorter than 16 or longer than 128 characters; **404** when no link has the token, the link has expired, the song is deleted or has no Drive file, or the file is gone from disk.
+
+---
+
 ## Event staff — `/v1/events/:id/staff`
 
 Per-event staff roles ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). A role is `coordinator`, `dj` or `event-manager`, held on one event. These routes are event-scoped: allowed by the scope held through a role (an admin's, on any event) or granted on the event in the path.

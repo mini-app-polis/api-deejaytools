@@ -137,6 +137,26 @@ class Settings(BaseSettings):
             return None
         return email, key
 
+    # AI detection for the audio checks (ADR-0019): SH Labs fetches each
+    # file from a short-lived link on this API, so it needs the API's own
+    # public address. With either unset, files are measured as usual and
+    # their AI result is recorded as not configured.
+    SHLABS_API_KEY: str | None = Field(
+        default=None, description="SH Labs AI music detection API key."
+    )
+    DEEJAYTOOLS_API_PUBLIC_URL: str | None = Field(
+        default=None,
+        description="This API's public address, such as https://api.deejaytools.com.",
+    )
+
+    @property
+    def ai_detection(self) -> tuple[str, str] | None:
+        """``(api_key, public_url)`` when AI detection is configured, the
+        address without a trailing slash; None when either is unset."""
+        key = (self.SHLABS_API_KEY or "").strip()
+        url = (self.DEEJAYTOOLS_API_PUBLIC_URL or "").strip().rstrip("/")
+        return (key, url) if key and url else None
+
     # Buying an event (ADR-0017). With any of the three unset, buying is
     # unavailable and nothing else changes. Test-mode values in development,
     # live ones in production.

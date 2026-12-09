@@ -38,6 +38,7 @@ from .routers import (
     admin_registration_songs,
     admin_songs,
     admin_users,
+    audio_check_files,
     auth,
     checkins,
     divisions,
@@ -236,6 +237,7 @@ def _build_app() -> FastAPI:
         runs.router,
         admin_checkins.router,
         webhooks.router,
+        audio_check_files.router,
     )
     for router in routers:
         app.include_router(router)

@@ -189,6 +189,22 @@ filter.
 The tests run the same programs, so CI installs the runner's own copy
 through the pipeline's `system-packages` input.
 
+### AI detection
+
+The same files are sent to SH Labs' AI music detection (ADR-0019). SH Labs
+fetches each file from a link on this API that expires after ten minutes
+(`GET /v1/audio-check-files/{token}`), so it needs the API's public address.
+Two settings, in Doppler for each environment:
+
+| Setting | What it is |
+|---------|------------|
+| `SHLABS_API_KEY` | The SH Labs API key, one per environment |
+| `DEEJAYTOOLS_API_PUBLIC_URL` | This API's address: `https://api.deejaytools.com` in production, `https://api-dev.deejaytools.com` in development |
+
+With either unset, files are measured as usual and their AI result is "not
+configured". An SH Labs error is kept as the AI result's error and never
+affects the other measurements.
+
 ## Sleeping when idle
 
 Development is unused most of the time, and an always-on service is billed
