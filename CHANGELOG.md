@@ -1,3 +1,17 @@
+# [1.67.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.66.0...v1.67.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **audio-checks:** give the audio check file route a description and a literal /v1 prefix ([4f064d6](https://github.com/mini-app-polis/api-deejaytools/commit/4f064d6c7d08da2641eb1e003f4bcf462bb2f49f))
+* **audio-checks:** register the audio check file route and declare the SH Labs settings ([66b0c33](https://github.com/mini-app-polis/api-deejaytools/commit/66b0c338bfeed5033a3bee9fec28687e85d05b44))
+
+
+### Features
+
+* **audio-checks:** check every song from the scheduler and show results to owners and admins ([66c3c12](https://github.com/mini-app-polis/api-deejaytools/commit/66c3c129aabb26a5609b225f1dcf4e96b6680095))
+* **audio-checks:** measure a song file with FFmpeg and send it to SH Labs for AI detection ([2dc022a](https://github.com/mini-app-polis/api-deejaytools/commit/2dc022aabb685e900e9610eb1d7cd415f9034f1a))
+
 # [1.66.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.65.1...v1.66.0) (2026-12-09)
 
 
