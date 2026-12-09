@@ -172,6 +172,23 @@ The Dockerfile sets two glibc variables against this:
 A worker that still grows upload after upload with both set points at
 something holding the bytes, not the allocator.
 
+## FFmpeg
+
+The image installs FFmpeg to measure songs for the audio checks: `ffprobe`
+reads a file's codec, sample rate, bit depth and bitrate, and `ffmpeg`'s
+`ebur128` filter with `peak=true` measures integrated and short-term
+loudness and true peak (ITU-R BS.1770).
+
+It is Debian's `ffmpeg` package for the release the base image is built on
+(bookworm, FFmpeg 5.1), installed without recommended packages. The base
+image is pinned by digest, so the FFmpeg release moves only when that
+digest moves; Debian's security updates to it arrive with the next build.
+The build fails if `ffprobe` is missing or `ffmpeg` has no `ebur128`
+filter.
+
+The tests run the same programs, so CI installs the runner's own copy
+through the pipeline's `system-packages` input.
+
 ## Sleeping when idle
 
 Development is unused most of the time, and an always-on service is billed

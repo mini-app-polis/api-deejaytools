@@ -30,6 +30,12 @@
 # arenas, and a worker holds its busiest moment's memory until it restarts
 # (docs/OPERATIONS.md, "Memory").
 #
+# FFmpeg measures uploaded songs for the audio checks (docs/OPERATIONS.md,
+# "FFmpeg"): ffprobe reads the format, and ffmpeg's ebur128 filter with
+# peak=true measures loudness and true peak. It is Debian's package for the
+# release the pinned base image is built on, so moving the base digest is
+# what moves it; the build fails if the binaries or the filter are missing.
+#
 # SOURCE_COMMIT is the commit the image is built from, which GET /version
 # reports: the build stage passes it as a build argument, and the deploy
 # stage sets it on the Railway service, which passes a service variable to
@@ -38,6 +44,13 @@
 FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /usr/local/bin/uv
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v ffprobe \
+    && ffmpeg -hide_banner -version | head -n 1 \
+    && ffmpeg -hide_banner -filters | grep -qw ebur128
 
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
