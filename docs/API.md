@@ -712,6 +712,34 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 ---
 
+## `routers/audio_checks.py` — `/v1/audio-checks`
+
+### POST /v1/audio-checks
+
+**Auth:** `deejaytools.songs.write`: any signed-in user.
+
+**Purpose:** Check a file against the music standard before uploading it ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)). Nothing is kept: the file is measured, judged against the current standard, sent to SH Labs' AI detection unless opted out, answered, and deleted. Nothing goes to Drive, `songs` or `song_audio_checks`.
+
+**Request body:** `multipart/form-data`, chunked as `POST /v1/songs/upload/chunk`:
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `chunk` | File | yes | At most 10 MB |
+| `upload_id` | UUID string | yes | Groups chunks |
+| `chunk_index` | integer | yes | 0-based |
+| `total_chunks` | integer | yes | 1-30 |
+| `total_bytes` | integer | no | When sent, the file must arrive exactly this size |
+| `original_filename` | string | no | At most 255 characters; its extension is the one the extension rule compares |
+| `ai_detection_opt_out` | `"true"` \| `"false"` | no | `"true"`: not sent to SH Labs (`ai.status` `opted_out`); `"false"`: sent. Left out: not sent (`not_asked`) |
+
+**Response:** chunks before the last: `{ received: true, complete: false }`. The final chunk: the check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)) with `status` `checked`.
+
+**Limits:** 10 checks an hour per user, counted in `rate_limit_windows` when a check's first chunk arrives (**429** `RATE_LIMITED`, with `Retry-After`); 2 checks in progress at once (**429** `TOO_MANY_CHECKS`); the file at most 110 MB, as for song uploads. A check's staging untouched for an hour is swept.
+
+**Errors:** **400** for an invalid field (`Invalid upload_id`, `Invalid chunk_index`, `Invalid total_chunks (max 30)`, `chunk_index out of range`, `Missing chunk field`, `Invalid total_bytes`, `ai_detection_opt_out must be true or false`), `File exceeds 100 MB limit`, a file that arrived short of `total_bytes`, or one that is not audio ("This file could not be read as audio. ..."); **409** `CHUNK_MISSING` when the final chunk arrives without the others.
+
+---
+
 ## `routers/audio_check_files.py` — `/v1/audio-check-files`
 
 ### GET /v1/audio-check-files/:token

@@ -1,0 +1,291 @@
+"""``POST /v1/audio-checks``: check a file against the music standard
+without saving it (ADR-0019, docs/AUDIO-CHECKS.md).
+
+A signed-in user sends a file in chunks, as a song upload does. The final
+chunk measures it, judges it against the current standard, sends it to SH
+Labs' AI detection unless the upload opted out, and answers with the
+result. The file is deleted once answered: nothing goes to Drive, to the
+songs table or to song_audio_checks.
+
+Checks are counted per user in ``rate_limit_windows`` when a check starts
+(its first chunk), and a user has a bounded number of checks in progress.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from pydantic import Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
+
+from ..auth import Caller, require_scope
+from ..clock import now_ms
+from ..database import get_db_session
+from ..errors import Envelope, ErrorResponse, api_error, bad_request, success
+from ..middleware import PostgresWindows
+from ..models import SongAudioCheck
+from ..services import audio_checks
+from ..services.audio_format import detect_audio_format, extension_for
+from ..song_audio_checks import AudioCheckData, audio_check_wire
+from ..validation import FILENAME_MAX
+from ..zod_coerce import js_trim
+from .song_uploads import (
+    _DIGITS,
+    _UUID,
+    MAX_ASSEMBLED_BYTES,
+    MAX_CHUNK_BYTES,
+    _remove,
+    _staging_dir,
+)
+
+router = APIRouter(prefix="/v1/audio-checks", tags=["audio-checks"])
+
+CHECK_TMP_BASE = Path("/tmp/dj-audio-checks")
+"""Staging for checks in progress, one directory per caller and check."""
+
+CHECKS_PER_HOUR = 10
+"""Checks one user may start in an hour."""
+
+CHECK_WINDOW_SECONDS = 60 * 60
+
+MAX_CHECKS_IN_PROGRESS = 2
+"""Checks one user may have staged at once; a new one past this is 429."""
+
+STALE_SECONDS = 60 * 60
+"""A check's staging untouched for this long is swept."""
+
+_windows = PostgresWindows()
+
+
+class AudioCheckResponse(Envelope[AudioCheckData]):
+    """A file's check; with the final chunk only."""
+
+    data: AudioCheckData = Field(..., description="The check.")
+
+
+def _sweep_stale() -> None:
+    cutoff = time.time() - STALE_SECONDS
+    try:
+        entries = list(CHECK_TMP_BASE.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.stat().st_mtime < cutoff:
+                _remove(entry)
+        except OSError:
+            continue
+
+
+def _text(form: Any, key: str) -> str | None:
+    value = form.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _extension(original: str | None, head: bytes) -> str | None:
+    if original and "." in original:
+        ext = original.rsplit(".", 1)[1].strip().lower()
+        if ext:
+            return ext
+    return extension_for(detect_audio_format(head))
+
+
+@router.post(
+    "",
+    response_model=None,
+    summary="Check a file against the music standard without saving it",
+    description=(
+        "Chunked like POST /v1/songs/upload/chunk: upload_id (UUID), "
+        "chunk_index, total_chunks (1-30), chunk (at most 10 MB), optional "
+        "total_bytes, original_filename and ai_detection_opt_out on every "
+        "chunk. Chunks before the last answer { received: true, complete: "
+        "false }. The final chunk answers the check, judged against the "
+        "current standard, with SH Labs' AI detection unless "
+        "ai_detection_opt_out is true (not sent at all when it is left out). "
+        "The file is then deleted; nothing is stored. 10 checks an hour per "
+        "user, 2 in progress at once. Requires deejaytools.songs.write."
+    ),
+    responses={
+        200: {
+            "model": AudioCheckResponse,
+            "description": (
+                "The check, on the final chunk; { received: true, complete: "
+                "false } before it."
+            ),
+        },
+        400: {"model": ErrorResponse, "description": "Invalid chunk or not audio."},
+        401: {"model": ErrorResponse, "description": "Missing or invalid token."},
+        403: {"model": ErrorResponse, "description": "Lacks the scope."},
+        409: {"model": ErrorResponse, "description": "A chunk is missing."},
+        429: {"model": ErrorResponse, "description": "Too many checks."},
+    },
+)
+async def check_audio(
+    request: Request,
+    caller: Caller = Depends(require_scope("deejaytools.songs.write")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    asyncio.get_running_loop().run_in_executor(None, _sweep_stale)
+    form = await request.form(max_part_size=MAX_CHUNK_BYTES * 2)
+    upload_id = js_trim(_text(form, "upload_id") or "")
+    chunk_index = js_trim(_text(form, "chunk_index") or "")
+    total_chunks = js_trim(_text(form, "total_chunks") or "")
+    original = js_trim(_text(form, "original_filename") or "") or None
+    opt_out_sent = _text(form, "ai_detection_opt_out")
+    total_bytes_raw = _text(form, "total_bytes")
+    chunk = form.get("chunk")
+
+    if not _UUID.fullmatch(upload_id):
+        raise bad_request("Invalid upload_id")
+    if not _DIGITS.fullmatch(chunk_index):
+        raise bad_request("Invalid chunk_index")
+    if not _DIGITS.fullmatch(total_chunks) or not 1 <= int(total_chunks) <= 30:
+        raise bad_request("Invalid total_chunks (max 30)")
+    index, total = int(chunk_index), int(total_chunks)
+    if index >= total:
+        raise bad_request("chunk_index out of range")
+    if not isinstance(chunk, UploadFile):
+        raise bad_request("Missing chunk field")
+    if original is not None and len(original) > FILENAME_MAX:
+        raise bad_request(f"original_filename is at most {FILENAME_MAX} characters")
+    if opt_out_sent not in (None, "true", "false"):
+        raise bad_request("ai_detection_opt_out must be true or false")
+    total_bytes: int | None = None
+    if total_bytes_raw is not None:
+        if not _DIGITS.fullmatch(js_trim(total_bytes_raw)):
+            raise bad_request("Invalid total_bytes")
+        total_bytes = int(js_trim(total_bytes_raw))
+
+    data = await chunk.read()
+    if len(data) > MAX_CHUNK_BYTES:
+        raise bad_request("Chunk exceeds 10 MB limit")
+    directory = _staging_dir(CHECK_TMP_BASE, caller.user_id, upload_id)
+    if index != total - 1 and len(data) * (total - 1) + 1 > MAX_ASSEMBLED_BYTES:
+        _remove(directory)
+        raise bad_request("File exceeds 100 MB limit")
+
+    if not directory.exists():
+        prefix = f"{caller.user_id}_"
+        try:
+            staged = sum(
+                1 for d in CHECK_TMP_BASE.iterdir() if d.name.startswith(prefix)
+            )
+        except OSError:
+            staged = 0
+        if staged >= MAX_CHECKS_IN_PROGRESS:
+            raise api_error(
+                429,
+                "TOO_MANY_CHECKS",
+                f"You have {MAX_CHECKS_IN_PROGRESS} checks in progress. "
+                "Wait for one to finish before starting another.",
+            )
+        # A check is counted once, when its first chunk is staged.
+        retry_after = await _windows.take(
+            f"audio-checks:{caller.user_id}",
+            CHECKS_PER_HOUR,
+            CHECK_WINDOW_SECONDS,
+            time.time(),
+        )
+        if retry_after is not None:
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": (
+                            f"You can check {CHECKS_PER_HOUR} files an hour. "
+                            "Please try again later."
+                        ),
+                    }
+                },
+            )
+
+    def stage() -> int:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"chunk_{index:06d}"
+        others = sum(
+            f.stat().st_size
+            for f in directory.iterdir()
+            if f.name.startswith("chunk_") and f.name != target.name
+        )
+        if others + len(data) > MAX_ASSEMBLED_BYTES:
+            _remove(directory)
+            return -1
+        target.write_bytes(data)
+        return others + len(data)
+
+    staged_bytes = await asyncio.to_thread(stage)
+    if staged_bytes < 0:
+        raise bad_request("File exceeds 100 MB limit")
+    if index != total - 1:
+        return success({"received": True, "complete": False})
+
+    try:
+        names = sorted(
+            p.name for p in directory.iterdir() if p.name.startswith("chunk_")
+        )
+        if len(names) != total:
+            raise api_error(
+                409,
+                "CHUNK_MISSING",
+                f"Expected {total} chunks but only received {len(names)}. "
+                "Please retry the check.",
+            )
+        if total_bytes is not None and staged_bytes != total_bytes:
+            raise bad_request(
+                "The file didn't arrive complete. Please retry the check."
+            )
+        head = (directory / names[0]).read_bytes()[:16]
+        extension = _extension(original, head)
+        path = directory / f"file.{extension or 'bin'}"
+
+        def assemble() -> None:
+            with path.open("wb") as out:
+                for name in names:
+                    out.write((directory / name).read_bytes())
+                    (directory / name).unlink()
+
+        await asyncio.to_thread(assemble)
+        measured = await audio_checks.measure(path)
+        if measured.error is not None:
+            raise bad_request(
+                "This file could not be read as audio. Check that it is an "
+                "MP3, AAC, WAV, AIFF or FLAC file."
+            )
+        if opt_out_sent is None:
+            ai = audio_checks.AiDetection(status="not_asked")
+        else:
+            ai = await audio_checks.detect_ai(
+                session, opted_out=opt_out_sent == "true", file_path=path
+            )
+    finally:
+        await asyncio.to_thread(_remove, directory)
+
+    row = SongAudioCheck(
+        song_id="",
+        extension=extension,
+        codec=measured.codec,
+        container=measured.container,
+        sample_rate_hz=measured.sample_rate_hz,
+        bit_depth=measured.bit_depth,
+        bitrate_bps=measured.bitrate_bps,
+        channels=measured.channels,
+        duration_s=measured.duration_s,
+        integrated_lufs=measured.integrated_lufs,
+        true_peak_dbtp=measured.true_peak_dbtp,
+        max_short_term_lufs=measured.max_short_term_lufs,
+        loudness_range_lu=measured.loudness_range_lu,
+        error=None,
+        ai_status=ai.status,
+        ai_response=ai.response,
+        ai_error=ai.error,
+        checked_at=now_ms(),
+    )
+    return success(audio_check_wire(row))

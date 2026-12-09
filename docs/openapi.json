@@ -12363,6 +12363,96 @@
           }
         }
       }
+    },
+    "/v1/audio-checks": {
+      "post": {
+        "tags": [
+          "audio-checks"
+        ],
+        "summary": "Check a file against the music standard without saving it",
+        "description": "Chunked like POST /v1/songs/upload/chunk: upload_id (UUID), chunk_index, total_chunks (1-30), chunk (at most 10 MB), optional total_bytes, original_filename and ai_detection_opt_out on every chunk. Chunks before the last answer { received: true, complete: false }. The final chunk answers the check, judged against the current standard, with SH Labs' AI detection unless ai_detection_opt_out is true (not sent at all when it is left out). The file is then deleted; nothing is stored. 10 checks an hour per user, 2 in progress at once. Requires deejaytools.songs.write.",
+        "operationId": "check_audio_v1_audio_checks_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The check, on the final chunk; { received: true, complete: false } before it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioCheckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid chunk or not audio.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Lacks the scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A chunk is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13145,6 +13235,25 @@
         ],
         "title": "AudioCheckData",
         "description": "A song's audio check."
+      },
+      "AudioCheckResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AudioCheckData",
+            "description": "The check."
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta",
+            "description": "Semantic value for meta."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "AudioCheckResponse",
+        "description": "A file's check; with the final chunk only."
       },
       "AudioCheckRule": {
         "properties": {
