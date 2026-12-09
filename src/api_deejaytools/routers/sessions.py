@@ -73,7 +73,15 @@ from ..models import (
     SessionDivision,
 )
 from ..services import change_feed
-from ..validation import JsInt, JsNumber, NonEmptyStr, NonNegativeJsInt, ZodModel
+from ..validation import (
+    JsInt,
+    JsNumber,
+    NonEmptyTitle,
+    NonNegativeJsInt,
+    ShortText,
+    TitleText,
+    ZodModel,
+)
 from ..zod_coerce import js_trim
 from ..zod_types import QueryStr, documents_zod_query, parse_zod_query, zod_body
 
@@ -89,7 +97,7 @@ SessionStatus = Literal[
 class DivisionItem(ZodModel):
     """One division of a session, as sent."""
 
-    division_name: str = Field(
+    division_name: TitleText = Field(
         ...,
         description=(
             "Division name: one of the event's divisions (ADR-0018), Other "
@@ -111,8 +119,8 @@ class CreateSessionBody(ZodModel):
     """Body of ``POST /v1/sessions``. Times are epoch milliseconds."""
 
     event_id: str | None = Field(None, description="Event the session belongs to.")
-    name: NonEmptyStr = Field(..., description="Session name.")
-    date: str | None = Field(None, description="Display date.")
+    name: NonEmptyTitle = Field(..., description="Session name.")
+    date: ShortText | None = Field(None, description="Display date.")
     checkin_opens_at: JsNumber = Field(..., description="Check-in opens, epoch ms.")
     floor_trial_starts_at: JsNumber = Field(
         ..., description="Floor trial starts, epoch ms."
@@ -136,8 +144,8 @@ class PatchSessionBody(ZodModel):
 
     _NULLABLE: ClassVar[frozenset[str]] = frozenset({"date", "event_id"})
 
-    name: NonEmptyStr | None = Field(None, description="Session name.")
-    date: str | None = Field(None, description="Display date; null clears it.")
+    name: NonEmptyTitle | None = Field(None, description="Session name.")
+    date: ShortText | None = Field(None, description="Display date; null clears it.")
     event_id: str | None = Field(None, description="Event; null detaches it.")
     checkin_opens_at: JsNumber | None = Field(None, description="Epoch ms.")
     floor_trial_starts_at: JsNumber | None = Field(None, description="Epoch ms.")

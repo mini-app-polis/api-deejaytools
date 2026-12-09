@@ -57,7 +57,7 @@ from ..queue import (
     next_bottom_position,
 )
 from ..queue.audit import record_queue_event
-from ..validation import NonEmptyStr, ZodModel
+from ..validation import NonEmptyName, NonEmptyStr, NonEmptyTitle, NoteText, ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import QueryStr, zod_body, zod_query
 
@@ -76,12 +76,14 @@ class InjectBody(ZodModel):
     _NULLABLE: ClassVar[frozenset[str]] = frozenset({"notes"})
 
     sessionId: NonEmptyStr = Field(..., description="Session to inject into.")
-    divisionName: NonEmptyStr = Field(..., description="Division.")
-    leaderFirstName: NonEmptyStr = Field(..., description="Stub leader first name.")
-    leaderLastName: NonEmptyStr = Field(..., description="Stub leader last name.")
-    followerFirstName: NonEmptyStr = Field(..., description="Stub follower first name.")
-    followerLastName: NonEmptyStr = Field(..., description="Stub follower last name.")
-    notes: str | None = Field(None, description="Notes; blank is stored as null.")
+    divisionName: NonEmptyTitle = Field(..., description="Division.")
+    leaderFirstName: NonEmptyName = Field(..., description="Stub leader first name.")
+    leaderLastName: NonEmptyName = Field(..., description="Stub leader last name.")
+    followerFirstName: NonEmptyName = Field(
+        ..., description="Stub follower first name."
+    )
+    followerLastName: NonEmptyName = Field(..., description="Stub follower last name.")
+    notes: NoteText | None = Field(None, description="Notes; blank is stored as null.")
 
 
 class InjectedPair(BaseModel):

@@ -130,6 +130,10 @@ In this table, the third column is the **trigger** (when the error fires), not a
 
 Unless noted, assume these apply to every scoped endpoint below.
 
+### Text length limits
+
+Every free-text field a person types is capped (`validation.py`; `VALIDATION_ERROR` `Too big: expected string to have <=N characters` past it): a person's or group's name at 100 characters; an event's or session's name, a routine name, a personal descriptor, a song's display name and a division at 200; an original filename at 255; check-in notes, admin check-in notes and a queue action's reason at 1000; a session's display date and a song's season year at 50. Typed divisions (Other) and an event's own divisions are at most 100, and an event has at most 50 of its own. The chunked upload form applies the same limits to its fields (400 `BAD_REQUEST` `<field> is at most N characters`). Fields capped where they are defined (DJ songs, registrations, FX, feedback, profile) keep their own limits.
+
 ---
 
 ## App-level routes (`routers/meta.py`, `routers/internal.py`)

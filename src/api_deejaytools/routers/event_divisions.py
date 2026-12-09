@@ -100,6 +100,7 @@ class PutEventDivisionsBody(ZodModel):
 
     shared: list[str] = Field(
         ...,
+        max_length=100,
         description=(
             "Shared divisions the event runs, by name; Other is always offered "
             "and cannot be sent."
@@ -107,6 +108,7 @@ class PutEventDivisionsBody(ZodModel):
     )
     own: list[str] = Field(
         ...,
+        max_length=MAX_OWN_DIVISIONS,
         description=(
             "The event's own divisions, in order: names not on the shared list, "
             f"at most {OTHER_DIVISION_MAX_LENGTH} characters each, at most "

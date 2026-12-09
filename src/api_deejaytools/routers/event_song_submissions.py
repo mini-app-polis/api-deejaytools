@@ -57,7 +57,7 @@ from ..submissions import (
     slot_taken_message,
     submission_division_label,
 )
-from ..validation import NonEmptyStr, ZodModel
+from ..validation import NonEmptyStr, TitleText, ZodModel
 from ..zod_coerce import js_trim
 from ..zod_types import QueryStr, zod_body, zod_query
 
@@ -79,7 +79,7 @@ class CreateSubmissionBody(ZodModel):
     song_id: NonEmptyStr = Field(
         ..., description="One of the caller's songs, or one shared with them."
     )
-    division: str | None = Field(
+    division: TitleText | None = Field(
         None,
         description=(
             "This event only: overrides the song's division. One of the "

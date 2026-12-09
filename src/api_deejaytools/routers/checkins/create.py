@@ -59,7 +59,7 @@ from ...queue import (
 )
 from ...queue.audit import record_queue_event
 from ...song_records import shared_with
-from ...validation import NonEmptyStr, ZodModel
+from ...validation import NonEmptyStr, NoteText, ZodModel
 from ...zod_coerce import js_trim
 from ...zod_types import trimmed, zod_body
 from .common import AUTH
@@ -109,7 +109,7 @@ class CreateCheckinBody(ZodModel):
         None, description="Admins only: the user to check in for (trimmed)."
     )
     songId: NonEmptyStr = Field(..., description="The song to dance to.")
-    notes: str | None = Field(None, description="Notes for the floor manager.")
+    notes: NoteText | None = Field(None, description="Notes for the floor manager.")
 
     @model_validator(mode="after")
     def _one_entity(self) -> CreateCheckinBody:
