@@ -20,9 +20,11 @@ from ..errors import not_found
 from ..models import Song
 from ..services import drive
 from ..services.audio_format import detect_audio_format
-from ..services.audio_links import PATH, resolve_link
+from ..services.audio_links import resolve_link
 
-router = APIRouter(prefix=PATH, tags=["audio-checks"])
+# The literal path, as services/audio_links.PATH builds the links: the
+# conformance rules read a router's prefix from its source.
+router = APIRouter(prefix="/v1/audio-check-files", tags=["audio-checks"])
 
 #: Not cached by Cloudflare or anything between: each link is for one fetch.
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -32,6 +34,12 @@ _NO_STORE = {"Cache-Control": "no-store"}
     "/{token}",
     include_in_schema=False,
     summary="One file, at a short-lived link for AI detection",
+    description=(
+        "Serves the one file a short-lived link was made for, for SH Labs' AI "
+        "detection to fetch (ADR-0019): a stored song streamed from Drive, or "
+        "a file on the API's disk. Gated by the token alone; 404 when the "
+        "link is unknown or expired, or the file is gone."
+    ),
     response_model=None,
 )
 async def get_audio_check_file(
