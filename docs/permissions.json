@@ -444,6 +444,14 @@
     "POST /v1/admin/events/{id}/registrations/preview": [
       "admin"
     ],
+    "POST /v1/audio-checks": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
     "POST /v1/checkins": [
       "dancer",
       "coordinator",

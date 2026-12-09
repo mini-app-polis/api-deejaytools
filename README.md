@@ -75,6 +75,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `POST /v1/event-song-submissions`, `DELETE /v1/event-song-submissions/{id}` | `deejaytools.submissions.write` |
 | `GET /v1/songs`, `GET /v1/songs/{id}` | `deejaytools.songs.read` |
 | `POST /v1/songs`, `PATCH`/`DELETE /v1/songs/{id}` | `deejaytools.songs.write` |
+| `POST /v1/audio-checks` | `deejaytools.songs.write`: any signed-in user checks a file without saving it (ADR-0019) |
 | `POST /v1/songs/upload/chunk` | `deejaytools.songs.write`; acting for another user (`on_behalf_of_user_id`) also needs `deejaytools.delegation.act` (an event's DJ or event manager only for people connected to that event) |
 | `POST /v1/checkins` | `deejaytools.checkins.write`; on behalf of another user also `deejaytools.delegation.act` (an event's DJ or event manager only for people connected to that event) |
 | `DELETE /v1/checkins/{id}` | `deejaytools.checkins.write`; withdraws the caller's own check-in only |
