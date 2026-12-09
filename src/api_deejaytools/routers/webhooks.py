@@ -54,8 +54,8 @@ class ReceivedResponse(Envelope[Received]):
 class StripeDelivery(BaseModel):
     """A delivery whose signature was checked, and the keys it was checked with."""
 
-    keys: stripe.StripeKeys
-    event: dict[str, Any]
+    keys: stripe.StripeKeys = Field(..., description="The keys it was checked with.")
+    event: dict[str, Any] = Field(..., description="The Stripe event, as sent.")
 
 
 def require_stripe_signature() -> Callable[[Request], Awaitable[StripeDelivery]]:
