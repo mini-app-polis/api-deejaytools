@@ -60,6 +60,7 @@ from ..errors import (
     success,
     success_list,
 )
+from ..event_divisions import load_event_divisions, not_run_message
 from ..models import (
     Checkin,
     Event,
@@ -89,7 +90,11 @@ class DivisionItem(ZodModel):
     """One division of a session, as sent."""
 
     division_name: str = Field(
-        ..., description="Division name. Blank and 'Other' are skipped."
+        ...,
+        description=(
+            "Division name: one of the event's divisions (ADR-0018), Other "
+            "included. Blank names are skipped."
+        ),
     )
     is_priority: bool | None = Field(
         None, description="Priority division; default false."
@@ -398,11 +403,25 @@ async def _outside_event(
     return None
 
 
+async def _check_event_runs(
+    db: AsyncSession, event_id: str | None, items: list[DivisionItem]
+) -> None:
+    """Refuse a division the session's event does not run, when the event
+    chose its divisions (ADR-0018); one that did not keeps any name."""
+    divisions = await load_event_divisions(db, event_id)
+    if not divisions.chosen:
+        return
+    for d in items:
+        name = js_trim(d.division_name)
+        if name and not divisions.runs(name):
+            raise bad_request(not_run_message(name))
+
+
 def _division_rows(session_id: str, items: list[DivisionItem]) -> list[dict[str, Any]]:
     rows = []
     for i, d in enumerate(items):
         name = js_trim(d.division_name)
-        if not name or name == "Other":
+        if not name:
             continue
         rows.append(
             {
@@ -611,6 +630,7 @@ async def create_session(
         )
         if problem:
             raise bad_request(problem)
+        await _check_event_runs(db, body.event_id, body.divisions)
 
     session_id = str(uuid.uuid4())
     db.add(
@@ -658,7 +678,9 @@ async def put_divisions(
     db: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Upsert a session's divisions."""
-    floor = change_feed.snapshot(await _load(db, id))
+    loaded = await _load(db, id)
+    await _check_event_runs(db, loaded.event_id, body.divisions)
+    floor = change_feed.snapshot(loaded)
     # Upsert by (session_id, division_name) rather than delete-and-reinsert:
     # check-ins reference division rows (fk_checkins_session_division, ON
     # DELETE RESTRICT), so a rebuild fails once a session has any.

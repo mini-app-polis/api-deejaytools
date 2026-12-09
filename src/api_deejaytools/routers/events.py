@@ -36,7 +36,6 @@ from ..clock import now_ms
 from ..database import get_db_session
 from ..domain import (
     DEFAULT_TIMEZONE,
-    DIVISIONS,
     canonical_timezone,
     entity_display,
     entity_name_pair,
@@ -56,9 +55,11 @@ from ..errors import (
     success_list,
 )
 from ..event_creation import new_event
+from ..event_divisions import EventDivisions, load_event_divisions
 from ..models import (
     Checkin,
     Event,
+    EventDivision,
     EventFxSong,
     EventSongSubmission,
     ManagedPartnership,
@@ -364,11 +365,12 @@ async def get_event(
 UNSPECIFIED_DIVISION = "Unspecified"
 
 
-def _division_order(division: str) -> int:
-    """Canonical position; Unspecified sorts last, unknown divisions before it."""
+def _division_order(divisions: EventDivisions, division: str) -> int:
+    """The event's order (ADR-0018); Unspecified sorts last, divisions the
+    event does not run before it."""
     if division == UNSPECIFIED_DIVISION:
-        return len(DIVISIONS) + 1
-    return DIVISIONS.index(division) if division in DIVISIONS else len(DIVISIONS)
+        return len(divisions.divisions) + 1
+    return divisions.position(division)
 
 
 @router.get(
@@ -486,8 +488,9 @@ async def event_entities(
         }
         for division, entities in by_division.items()
     ]
+    order = await load_event_divisions(session, id)
     divisions.sort(
-        key=lambda d: (_division_order(d["division"]), locale_key(d["division"]))
+        key=lambda d: (_division_order(order, d["division"]), locale_key(d["division"]))
     )
     return success_list(divisions)
 
@@ -635,6 +638,7 @@ async def delete_event(
             event_division_run_limits.c.event_id == id
         )
     )
+    await session.execute(delete(EventDivision).where(EventDivision.event_id == id))
     # Its staff rows and every explicit grant on event:<id>, together.
     await purge_event_staff(session, id)
     await session.execute(delete(Event).where(Event.id == id))
@@ -654,6 +658,7 @@ async def delete_event(
             "event_song_submissions",
             "event_fx_songs",
             "event_division_run_limits",
+            "event_divisions",
             "event_staff_grants",
         ],
     )

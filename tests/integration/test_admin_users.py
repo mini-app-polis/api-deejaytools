@@ -572,6 +572,7 @@ async def test_submissions_for_a_user_and_event(
         "song_id",
         "song_label",
         "division",
+        "other_division",
         "round",
         "created_at",
     }

@@ -89,6 +89,7 @@ _TABLE_WORDS = {
     "session_divisions": "session divisions",
     "drive_jobs": "Drive jobs",
     "event_division_run_limits": "division run limits",
+    "event_divisions": "event divisions",
     "fx_categories": "FX categories",
     "fx_songs": "FX pool songs",
     "event_fx_songs": "event FX songs",

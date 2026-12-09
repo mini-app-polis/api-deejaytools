@@ -20,7 +20,7 @@ from mini_app_polis.logger import (
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...domain import season_year_from_date_string
+from ...domain import division_label, season_year_from_date_string
 from ...models import Event, EventSongSubmission, Song
 from ...zod_coerce import js_trim
 from .. import drive
@@ -41,7 +41,9 @@ async def _fetch_submission_context(db: AsyncSession, submission_id: str) -> Any
             Song.original_filename,
             Song.processed_filename,
             Song.division,
+            Song.other_division,
             EventSongSubmission.division.label("submission_division"),
+            EventSongSubmission.other_division.label("submission_other_division"),
             EventSongSubmission.round.label("submission_round"),
             Event.name.label("event_name"),
             Event.season_year.label("event_season_year"),
@@ -61,14 +63,21 @@ async def _fetch_submission_context(db: AsyncSession, submission_id: str) -> Any
 def _submission_filename(row: Any) -> str:
     # Imported here: submissions imports routers.events, which imports this
     # package for its enqueue helpers.
-    from ...submissions import resolve_submission_filename
+    from ...submissions import resolve_submission_filename, submission_division_label
 
+    # The filename's division segment is what each division reads as: the
+    # typed division for Other (ADR-0018).
     return resolve_submission_filename(
         processed_filename=row.processed_filename,
         original_filename=row.original_filename,
         song_id=row.song_id,
-        song_division=row.division,
-        division=row.submission_division,
+        song_division=division_label(row.division, row.other_division),
+        division=submission_division_label(
+            row.submission_division,
+            row.submission_other_division,
+            row.division,
+            row.other_division,
+        ),
     )
 
 

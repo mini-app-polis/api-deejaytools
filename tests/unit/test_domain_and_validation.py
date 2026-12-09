@@ -22,7 +22,7 @@ from api_deejaytools.validation import Email, JsInt, JsNumber, ZodModel
 
 def test_divisions_flat_order() -> None:
     assert DIVISIONS[:3] == ("Classic", "Showcase", "Rising Star Classic")
-    assert DIVISIONS[-1] == "My Division Is Not Listed"
+    assert DIVISIONS[-1] == "Other"
     assert len(DIVISIONS) == 17
 
 

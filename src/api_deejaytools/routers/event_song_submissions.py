@@ -31,9 +31,15 @@ from ..errors import (
     ErrorCode,
     ErrorResponse,
     api_error,
+    bad_request,
     error_body,
     success,
     success_list,
+)
+from ..event_divisions import (
+    load_event_divisions,
+    not_run_message,
+    typed_other_division,
 )
 from ..models import Event, EventSongSubmission, Partner, Song
 from ..services import change_feed
@@ -49,10 +55,11 @@ from ..submissions import (
     lock_entity_slot,
     map_submission_row,
     slot_taken_message,
+    submission_division_label,
 )
 from ..validation import NonEmptyStr, ZodModel
 from ..zod_coerce import js_trim
-from ..zod_types import Division, QueryStr, zod_body, zod_query
+from ..zod_types import QueryStr, zod_body, zod_query
 
 logger = get_logger()
 
@@ -72,8 +79,19 @@ class CreateSubmissionBody(ZodModel):
     song_id: NonEmptyStr = Field(
         ..., description="One of the caller's songs, or one shared with them."
     )
-    division: Division | None = Field(
-        None, description="This event only: overrides the song's division."
+    division: str | None = Field(
+        None,
+        description=(
+            "This event only: overrides the song's division. One of the "
+            "event's divisions (GET /v1/events/{id}/divisions)."
+        ),
+    )
+    other_division: str | None = Field(
+        None,
+        description=(
+            "Required when division is Other: the division, typed in "
+            "(ADR-0018). Ignored otherwise."
+        ),
     )
     round: SubmissionRound | None = Field(
         None,
@@ -93,6 +111,10 @@ class SubmissionData(BaseModel):
     song_label: str = Field(..., description="Structured song label.")
     division: str | None = Field(
         None, description="The override, else the song's division."
+    )
+    other_division: str | None = Field(
+        None,
+        description="The typed division when division is Other, else null.",
     )
     round: str = Field(..., description="Rounds the song is entered for.")
     created_at: int = Field(..., description="Submitted, epoch ms.")
@@ -224,6 +246,7 @@ async def create_submission(
                 Song.partner_id,
                 Song.managed_partnership_id,
                 Song.division,
+                Song.other_division,
             )
             .outerjoin(Partner, Partner.id == Song.partner_id)
             .where(
@@ -248,6 +271,21 @@ async def create_submission(
     division = body.division if body.division is not None else song.division
     normalized = js_trim(division or "")
     round_ = body.round if body.round is not None else DEFAULT_ROUND
+    divisions = await load_event_divisions(session, body.event_id)
+    if body.division is not None and not divisions.runs(normalized):
+        raise bad_request(not_run_message(normalized))
+    if body.division is None and divisions.chosen and not divisions.runs(normalized):
+        # The song's own division is not one this event runs: the entry
+        # has to name one of the event's (ADR-0018).
+        raise bad_request(not_run_message(normalized))
+    other_division = (
+        typed_other_division(normalized, body.other_division)
+        if body.division is not None
+        else None
+    )
+    label = submission_division_label(
+        body.division, other_division, song.division, song.other_division
+    )
 
     # Rounds are an Open-only affordance for Classic; refused rather than
     # coerced, so a client sending one it is not entitled to finds out.
@@ -274,11 +312,11 @@ async def create_submission(
         session,
         event_id=body.event_id,
         entity=slot_entity,
-        division=normalized,
+        division=label,
         round_=round_,
         song_id=song.id,
     ):
-        raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(normalized))
+        raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(label))
 
     submission_id = str(uuid.uuid4())
     try:
@@ -291,6 +329,7 @@ async def create_submission(
                 # Only an override the client sent is stored, normalized; the
                 # song's own division stays the source of truth otherwise.
                 division=(normalized or None) if body.division is not None else None,
+                other_division=other_division,
                 round=body.round,
                 created_at=now_ms(),
             )

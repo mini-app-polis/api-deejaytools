@@ -278,7 +278,8 @@ Uploaded or metadata-only music records tied to a user (and optional partner or 
 | `drive_file_id` | `text` | YES | — | Google Drive file id after successful upload; null while pending or for legacy rows |
 | `drive_folder_id` | `text` | YES | — | Google Drive folder id for the song's season/division tree |
 | `processed_filename` | `text` | YES | — | Canonical Drive filename after processing (e.g. `Leader_Follower_division_2026_routine_v01.mp3`); legacy rows use `"[Legacy] …"` prefix |
-| `division` | `text` | YES | — | Competition division label |
+| `division` | `text` | YES | — | Competition division label: one of `GET /v1/divisions` for an upload. `Other` replaced `My Division Is Not Listed` (migration 033) |
+| `other_division` | `text` | YES | — | Migration 033 ([ADR-0018](decisions/ADR-0018-event-divisions.md)). The division typed in when `division` is `Other`: it names the processed file and its tags, while the file sits in the `Other` folder. Null otherwise, and for an Other song stored before the migration |
 | `routine_name` | `text` | YES | — | Routine title segment in processed filename |
 | `personal_descriptor` | `text` | YES | — | Optional disambiguator in processed filename |
 | `season_year` | `text` | YES | — | Season year string (e.g. `"2026"`), fixed when the upload is accepted, from its UTC date (rolls over at 00:00 UTC on October 1, [ADR-0011](decisions/ADR-0011-season-year-rolls-over-october-1.md)) |
@@ -354,6 +355,7 @@ Links a song to an event so it can be used for check-in at that event.
 | `drive_copy_file_id` | `text` | YES | — | Drive id of the per-event copy. Null until the queued `copy` job succeeds (and stays null when the song has no Drive file). See [DRIVE.md](./DRIVE.md#drive_jobs-queue) |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `hidden_by_registration_id` | `text` | YES | — | Migration 010. The scratched `event_registrations` entry that hides it from `GET /v1/events/:id/entities`; it stays submitted otherwise. Null = listed |
+| `other_division` | `text` | YES | — | Migration 033. The division typed in when `division` (the override) is `Other`; null otherwise. An Other song entered without an override uses the song's `other_division` |
 
 **Primary key:** `id`
 
@@ -432,6 +434,29 @@ One floor-trial time block (check-in window + floor trial window).
 
 ---
 
+### `event_divisions`
+
+Migration 033 ([ADR-0018](decisions/ADR-0018-event-divisions.md)). The divisions an event runs. An event with no rows has not chosen, and runs the whole shared list (`domain.DIVISION_GROUPS`). `Other` is never stored: every event offers it, last. Read through `event_divisions.load_event_divisions`, written by `PUT /v1/events/:id/divisions`, which replaces an event's rows.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `id` | `text` | NO | — | PK |
+| `event_id` | `text` | NO | — | |
+| `division_name` | `text` | NO | — | A shared division's name, or one of the event's own |
+| `is_own` | `boolean` | NO | — | False: chosen from the shared list, ordered by it. True: the event's own, ordered by `sort_order` |
+| `sort_order` | `integer` | NO | `0` | The order an event's own divisions were added in |
+| `created_at` | `bigint` | NO | — | Epoch ms |
+
+**Primary key:** `id`
+
+**Foreign keys:** `event_id` → `events.id` (CASCADE)
+
+**Unique constraints:** `uq_event_divisions_event_division` on `(event_id, division_name)`
+
+**Indexes:** `idx_event_divisions_event_id`
+
+---
+
 ### `session_divisions`
 
 Divisions configured for check-in on a specific session.
@@ -474,6 +499,7 @@ Append-only record of one check-in submission (intent to run in a session + divi
 | `initial_queue` | `initial_queue` | NO | — | Snapshot: `priority` or `non_priority` at check-in time |
 | `notes` | `text` | YES | — | Dancer instructions for the deejay |
 | `created_at` | `bigint` | NO | — | Epoch ms |
+| `other_division` | `text` | YES | — | Migration 033. For an `Other` check-in, the division typed in (the event entry's, else the song's), shown on the queue; Other entries run as one division. Null otherwise |
 
 **Primary key:** `id`
 

@@ -26,6 +26,7 @@ from ...cache import invalidate_queue_cache
 from ...clock import now_ms
 from ...database import get_db_session
 from ...db_errors import driver_message
+from ...domain import OTHER_DIVISION
 from ...errors import (
     Envelope,
     ErrorCode,
@@ -302,10 +303,29 @@ async def create_checkin(
     ):
         raise conflict(LIVE_ENTRY_MSG)
 
+    # The division typed in for an Other entry (ADR-0018), shown on the
+    # queue: the event entry's, else the song's.
+    other_division: str | None = None
+    if js_trim(body.divisionName) == OTHER_DIVISION:
+        song_row = (
+            await db.execute(
+                select(Song.division, Song.other_division).where(Song.id == body.songId)
+            )
+        ).first()
+        if song_row is not None:
+            other_division = (
+                song_row.other_division
+                if js_trim(song_row.division or "") == OTHER_DIVISION
+                else None
+            )
     if session.event_id is not None:
         submission = (
             await db.execute(
-                select(EventSongSubmission.id)
+                select(
+                    EventSongSubmission.id,
+                    EventSongSubmission.division,
+                    EventSongSubmission.other_division,
+                )
                 .where(
                     EventSongSubmission.event_id == session.event_id,
                     EventSongSubmission.song_id == body.songId,
@@ -323,6 +343,12 @@ async def create_checkin(
                 )
             )
             raise bad_request(NOT_SUBMITTED_MSG)
+        if (
+            submission.division is not None
+            and js_trim(body.divisionName) == OTHER_DIVISION
+        ):
+            # Entered under an override: its typed division wins.
+            other_division = submission.other_division
 
     try:
         ctx = await load_admission_context(db, body.sessionId, body.divisionName)
@@ -361,6 +387,7 @@ async def create_checkin(
                 initial_queue=initial_queue,
                 notes=body.notes,
                 created_at=now,
+                other_division=other_division,
             )
         )
         position = await next_bottom_position(db, body.sessionId, initial_queue)

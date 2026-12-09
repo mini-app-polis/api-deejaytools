@@ -6,7 +6,7 @@ files.
 
 The decisions behind it are in [docs/decisions/](docs/decisions/):
 ADR-0007 (the service), ADR-0008 (authorization), ADR-0009 (migrations),
-ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles), ADR-0016 (DJ song lists) and ADR-0017 (buying an event).
+ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles), ADR-0016 (DJ song lists), ADR-0017 (buying an event) and ADR-0018 (an event's divisions).
 The behavior spec is ADR-0006 and [docs/API.md](docs/API.md),
 [docs/SCHEMA.md](docs/SCHEMA.md), [docs/DRIVE.md](docs/DRIVE.md) and
 [docs/AUDIO-TAGGING.md](docs/AUDIO-TAGGING.md). See
@@ -39,6 +39,8 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
 | `PATCH /v1/auth/me` | `deejaytools.profile.write` |
 | `GET /v1/events`, `GET /v1/events/{id}` | public |
+| `GET /v1/events/{id}/divisions` | public |
+| `PUT /v1/events/{id}/divisions` | `deejaytools.events.write` on the event |
 | `GET /v1/event-purchases/offer` | public |
 | `POST /v1/event-purchases` | `deejaytools.event-purchases.write` |
 | `GET /v1/event-purchases`, `GET /v1/event-purchases/{id}` | `deejaytools.event-purchases.read`, the caller's own |

@@ -37,7 +37,7 @@ from starlette.datastructures import UploadFile
 from ..auth import Caller, authorize_delegation, require_scope
 from ..clock import now_ms
 from ..database import get_db_session
-from ..domain import song_entity_key
+from ..domain import DIVISIONS, OTHER_DIVISION, song_entity_key
 from ..errors import (
     Envelope,
     ErrorCode,
@@ -45,6 +45,11 @@ from ..errors import (
     api_error,
     bad_request,
     success,
+)
+from ..event_divisions import (
+    load_event_divisions,
+    not_run_message,
+    typed_other_division,
 )
 from ..models import Event, EventSongSubmission, Partner, Song, SongUpload, Team, User
 from ..services import song_builds
@@ -64,6 +69,7 @@ from ..submissions import (
     lock_entity_slot,
     map_submission_row,
     slot_taken_message,
+    submission_division_label,
 )
 from ..zod_coerce import js_number, js_trim
 
@@ -313,6 +319,8 @@ async def _upload_chunk(
         else "song.mp3"
     )
     division = js_trim(_text(form, "division") or "")
+    # Typed in for Other (ADR-0018); read for Other only.
+    other_division_sent = _trimmed_or_none(form, "other_division")
     partner_id = _trimmed_or_none(form, "partner_id")
     managed_partnership_id = _trimmed_or_none(form, "managed_partnership_id")
     routine_name = _trimmed_or_none(form, "routine_name")
@@ -337,6 +345,13 @@ async def _upload_chunk(
         raise bad_request("Invalid upload_id")
     if not division:
         raise bad_request("division is required")
+    # A song's division is one of the shared list's; an upload submitted to an
+    # event may name one of that event's own, checked once the event is read
+    # (ADR-0018).
+    if not submit_to_event and division not in DIVISIONS:
+        raise bad_request(f"{division} is not a division")
+    if division == OTHER_DIVISION:
+        typed_other_division(division, other_division_sent)
     if not _is_int(chunk_index) or chunk_index < 0:
         raise bad_request("Invalid chunk_index")
     if not _is_int(total_chunks) or not 1 <= total_chunks <= 30:
@@ -496,6 +511,10 @@ async def _upload_chunk(
             if not await assert_partner_owned(db, effective_user_id, partner_id):
                 raise refuse("Partner not found or does not belong to you")
 
+    # The song's division and typed division, and the event entry's override.
+    song_division = division
+    song_other_division = typed_other_division(division, other_division_sent)
+    submission_division: str | None = None
     if submit_event_id is not None:
         # The partner comes from the dancer's partner list (kind partner),
         # and the slot is checked before anything is saved.
@@ -511,6 +530,17 @@ async def _upload_chunk(
             raise api_error(404, ErrorCode.NOT_FOUND, "Event not found")
         if round_ != DEFAULT_ROUND and not is_open_event(event.name):
             raise refuse("Round selection is only available for The Open")
+        event_divisions = await load_event_divisions(db, submit_event_id)
+        if not event_divisions.runs(division):
+            raise refuse(not_run_message(division))
+        if division in event_divisions.own:
+            # One of the event's own divisions: the song is an Other song
+            # under that name, entered in the event under the division itself.
+            submission_division = division
+            song_division, song_other_division = OTHER_DIVISION, division
+        slot_label = submission_division_label(
+            submission_division, None, song_division, song_other_division
+        )
         slot_entity = song_entity_key(
             effective_user_id,
             None if managed_partnership_id else partner_id,
@@ -522,11 +552,11 @@ async def _upload_chunk(
             db,
             event_id=submit_event_id,
             entity=slot_entity,
-            division=division,
+            division=slot_label,
             round_=round_,
         ):
             _remove(upload_dir)
-            raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(division))
+            raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(slot_label))
 
     # Claimed by renaming: of two requests with the final chunk, one assembles.
     try:
@@ -642,7 +672,8 @@ async def _upload_chunk(
         display_name=routine_name or original_name or None,
         original_filename=original_name,
         processed_filename=None,
-        division=division or None,
+        division=song_division or None,
+        other_division=song_other_division,
         routine_name=routine_name,
         personal_descriptor=personal_descriptor,
         season_year=None,
@@ -677,7 +708,8 @@ async def _upload_chunk(
     )
     submission_id: str | None = None
     if submit_event_id is not None:
-        # The song's own division (no override) and the round sent, if any.
+        # The song's own division (no override) unless it is one of the
+        # event's own, and the round sent, if any.
         submission_id = str(uuid.uuid4())
         db.add(
             EventSongSubmission(
@@ -685,7 +717,7 @@ async def _upload_chunk(
                 event_id=submit_event_id,
                 song_id=song.id,
                 submitted_by_user_id=effective_user_id,
-                division=None,
+                division=submission_division,
                 round=round_sent,
                 created_at=now,
             )

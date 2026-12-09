@@ -22,9 +22,27 @@ DIVISION_GROUPS: tuple[tuple[str, ...], ...] = (
     ("Exhibition", "Superstar"),
     ("Carolina Shag Divisions",),
     ("Teams", "Cabaret"),
-    ("My Division Is Not Listed",),
+    ("Other",),
 )
 DIVISIONS: tuple[str, ...] = tuple(d for group in DIVISION_GROUPS for d in group)
+
+# Every event offers Other, last; choosing it means typing the division
+# (ADR-0018). An event chooses its divisions from the rest of the list.
+OTHER_DIVISION = "Other"
+CHOOSABLE_DIVISIONS: tuple[str, ...] = tuple(
+    d for d in DIVISIONS if d != OTHER_DIVISION
+)
+OTHER_DIVISION_MAX_LENGTH = 100
+
+
+def division_label(division: str | None, other_division: str | None) -> str:
+    """What a division reads as: the typed division for Other, when there is
+    one, else the division itself, trimmed."""
+    name = js_trim(division or "")
+    if name == OTHER_DIVISION:
+        return js_trim(other_division or "") or name
+    return name
+
 
 DEFAULT_TIMEZONE = "America/Chicago"
 
