@@ -1,3 +1,15 @@
+# [1.64.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.63.0...v1.64.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **events:** link buyers to the site they bought their event on ([c5ed4f1](https://github.com/mini-app-polis/api-deejaytools/commit/c5ed4f151cb742b76fd08a032779d5b3564fe60f))
+
+
+### Features
+
+* **events:** let event managers add others, up to three ([faf809f](https://github.com/mini-app-polis/api-deejaytools/commit/faf809f76bbca9ce594e4313ad8a496fb75f9d68))
+
 # [1.63.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.62.0...v1.63.0) (2026-12-09)
 
 
