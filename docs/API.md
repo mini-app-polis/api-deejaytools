@@ -778,9 +778,11 @@ The division folders inside the event's shared Drive folder, so each division's 
 **Auth:** `deejaytools.queue.read` on the event (its DJs, event managers, admins: the people the folder is shared with). **Response:** `{ folder_id, url }` of the event's `FX/` folder ([ADR-0015](./decisions/ADR-0015-fx-music.md)) inside its shared Drive folder, read from Drive on each call; both null until the folder is shared and an FX song has been copied into it. **Errors:** `404` "Event not found", `502` "Google Drive did not answer".
 ### PUT /v1/events/:id/staff/:user_id/:role
 
-**Auth:** `deejaytools.staff.write` on the event. Granting `event-manager` needs the scope through a role (admin).
+**Auth:** `deejaytools.staff.write` on the event: its event managers, and admins.
 
 **Purpose:** Grant the role on the event: the staff row plus the role's scopes as explicit grants on `event:<id>`. A person's first `dj` or `event-manager` role on the event also queues a `share_event_folder` Drive job, which shares the event's Drive folder with their email as a reader ([DRIVE.md](./DRIVE.md#job-kinds)). Idempotent: a grant already held is returned unchanged.
+
+An event has at most 3 event managers, whoever adds them.
 
 **Request body:** none
 
@@ -791,15 +793,16 @@ The division folders inside the event's shared Drive folder, so each division's 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
 | 400 | `VALIDATION_ERROR` | … | `role` is not one of the three |
-| 403 | `FORBIDDEN` | Admin access required | Scope not held on this event, or `event-manager` without it through a role |
+| 403 | `FORBIDDEN` | Admin access required | Scope not held on this event |
 | 404 | `NOT_FOUND` | Event not found | Unknown event id |
 | 404 | `NOT_FOUND` | User not found | No `users` row for `user_id` |
+| 409 | `BAD_REQUEST` | An event can have at most 3 event managers | A fourth `event-manager` |
 
 ---
 
 ### DELETE /v1/events/:id/staff/:user_id/:role
 
-**Auth:** as `PUT`.
+**Auth:** `deejaytools.staff.write` on the event. Revoking `event-manager` needs the scope through a role (admin): an event manager can add another, and none can put one out, or step down alone.
 
 **Purpose:** Revoke the role on the event, with each of its explicit grants no other role the person still holds on the event carries. Revoking their last `dj` or `event-manager` role on the event queues an `unshare_event_folder` Drive job. Idempotent.
 
@@ -809,7 +812,7 @@ The division folders inside the event's shared Drive folder, so each division's 
 { "data": { "deleted": true }, "meta": { "version": "…", "count": 1, "total": 1 } }
 ```
 
-**Errors:** as `PUT`.
+**Errors:** as `PUT`, without the 409; and 403 for `event-manager` without the scope through a role.
 
 ---
 

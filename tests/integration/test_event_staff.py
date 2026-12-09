@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -194,34 +195,94 @@ async def test_a_grant_on_event_a_does_not_reach_event_b(
     }
 
 
-async def test_only_an_admin_grants_or_revokes_event_manager(
+async def test_an_event_manager_adds_another_and_only_an_admin_removes_one(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:
     admin = await person("admin", admin=True)
     manager = await person("manager")
     other = await person("other")
     event_id = await _event(client, admin)
+    elsewhere = await _event(client, admin)
     await _grant(client, admin, event_id, manager.id, "event-manager")
 
     res = await _grant(client, manager, event_id, other.id, "event-manager")
-    assert res.status_code == 403
-    revoke = await client.delete(
-        _url(event_id, manager.id, "event-manager"), headers=manager.headers
-    )
-    assert revoke.status_code == 403
-    assert {
-        r["user_id"]
-        for r in await db.fetch(
-            "SELECT user_id FROM event_staff_grants WHERE role = 'event-manager'"
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["granted_by"] == manager.id
+    # The same role, on this event only.
+    third = await person("third")
+    assert (await _grant(client, other, event_id, third.id, "dj")).status_code == 200
+    for refused in (manager, other):
+        res = await _grant(client, refused, elsewhere, third.id, "event-manager")
+        assert res.status_code == 403
+
+    # Nobody puts a manager out, themselves included, but an admin.
+    for caller, target in ((other, manager), (manager, other), (manager, manager)):
+        res = await client.delete(
+            _url(event_id, target.id, "event-manager"), headers=caller.headers
         )
-    } == {manager.id}
+        assert res.status_code == 403
     denied = await db.fetchval(
         "SELECT count(*) FROM identity_audit_events WHERE subject = $1"
         " AND resource = $2 AND NOT allowed",
-        manager.id,
-        f"event:{event_id}/staff/{other.id}/event-manager",
+        other.id,
+        f"event:{event_id}/staff/{manager.id}/event-manager",
     )
     assert denied == 1
+    res = await client.delete(
+        _url(event_id, other.id, "event-manager"), headers=admin.headers
+    )
+    assert res.status_code == 200
+
+
+async def test_a_dj_or_coordinator_adds_no_event_manager(
+    client: httpx.AsyncClient, person: Callable
+) -> None:
+    admin, other = await person("admin", admin=True), await person("other")
+    event_id = await _event(client, admin)
+    for role in ("dj", "coordinator"):
+        staff = await person(role)
+        await _grant(client, admin, event_id, staff.id, role)
+        res = await _grant(client, staff, event_id, other.id, "event-manager")
+        assert res.status_code == 403
+
+
+async def test_an_event_has_at_most_three_event_managers(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    people = [await person(f"m{n}") for n in range(5)]
+    event_id = await _event(client, admin)
+    for someone in people[:2]:
+        await _grant(client, admin, event_id, someone.id, "event-manager")
+
+    # Two for the last place: one gets it.
+    both = await asyncio.gather(
+        *(
+            _grant(client, people[0], event_id, someone.id, "event-manager")
+            for someone in people[2:4]
+        )
+    )
+    assert sorted(res.status_code for res in both) == [200, 409]
+
+    # Full for an admin too.
+    res = await _grant(client, admin, event_id, people[4].id, "event-manager")
+    assert (res.status_code, res.json()["error"]) == (
+        409,
+        {
+            "code": "BAD_REQUEST",
+            "message": "An event can have at most 3 event managers",
+        },
+    )
+    # Not for another role, another event, or one who is a manager already.
+    for event, someone, role in (
+        (event_id, people[4], "dj"),
+        (await _event(client, admin), people[4], "event-manager"),
+        (event_id, people[0], "event-manager"),
+    ):
+        res = await _grant(client, admin, event, someone.id, role)
+        assert res.status_code == 200, res.text
+    count = "SELECT count(*) FROM event_staff_grants WHERE event_id = $1 AND role = $2"
+    assert await db.fetchval(count, event_id, "event-manager") == 3
 
 
 async def test_revoke_removes_access(

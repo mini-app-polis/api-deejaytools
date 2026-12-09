@@ -56,7 +56,7 @@ the same shape, sharing the schema and never the rows.
 | `deejaytools-admin` | Admins, in addition to `deejaytools-dancer` | the admin scopes below |
 | `deejaytools-event-coordinator` | One person on one event, by an admin | ADR-0012's role table |
 | `deejaytools-event-dj` | One person on one event, by an admin | ADR-0012's role table |
-| `deejaytools-event-manager` | One person on one event, by an admin | ADR-0012's role table |
+| `deejaytools-event-manager` | One person on one event, by an admin, by one of its event managers, or by buying the event (ADR-0017) | ADR-0012's role table |
 
 The three event roles are per-event staff roles, defined in
 [ADR-0012](ADR-0012-per-event-staff-roles.md). They are never granted as a
@@ -126,7 +126,7 @@ the new service **fails closed**: unset secret, endpoint refuses.
 | `deejaytools.testdata.write` | `POST /v1/admin/checkins`, `DELETE /v1/admin/checkins/test` |
 | `deejaytools.delegation.act` | Acting for another user: `on_behalf_of_user_id` on `POST /v1/checkins` and `POST /v1/songs/upload/chunk` (see below; event-scoped: a check-in's session's event, an upload's `event_id`) |
 | `deejaytools.staff.read` | `GET /v1/events/:id/staff` (event-scoped) |
-| `deejaytools.staff.write` | `PUT`, `DELETE /v1/events/:id/staff/:userId/:role` (event-scoped; granting or revoking `event-manager` needs the scope through a role, ADR-0012) |
+| `deejaytools.staff.write` | `PUT`, `DELETE /v1/events/:id/staff/:userId/:role` (event-scoped; revoking `event-manager` needs the scope through a role, ADR-0012) |
 
 That is 8 public, 1 operator, 2 authenticated-only, 30 dancer and 34 admin:
 all 75.
