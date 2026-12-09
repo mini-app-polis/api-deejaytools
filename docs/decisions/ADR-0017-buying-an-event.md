@@ -127,7 +127,8 @@ The webhook endpoint subscribes to:
   new dancer scopes `deejaytools.event-purchases.write` and
   `deejaytools.event-purchases.read`. A person sees only their own.
 - `POST /v1/events` stays admin-only. A purchase is the one other way an
-  event is created, and the one way event manager is granted without an admin.
+  event is created. The buyer can then add other event managers, up to 3 on the
+  event, but not remove one: that is an admin's (ADR-0012).
 
 ## Consequences
 
@@ -141,5 +142,5 @@ The webhook endpoint subscribes to:
 - The same holds for looking up an account by its exact email, which still
   returns one account or none, with the email masked.
 - Stripe being down stops purchases and nothing else.
-- Steps that still need an admin, such as a second event manager, now stand
+- Steps that still need an admin, such as an event's own divisions, now stand
   in a paying organizer's way, and are worth closing for every event.

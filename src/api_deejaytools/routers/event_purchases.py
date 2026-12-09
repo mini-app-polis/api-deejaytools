@@ -156,14 +156,6 @@ def map_purchase(row: EventPurchase) -> dict[str, Any]:
     }
 
 
-def _site(request: Request) -> str:
-    """The web app's address: where the request came from when that is one of
-    ours, so a payment started on a site comes back to it."""
-    origins = get_settings().DEEJAYTOOLS_CORS_ORIGINS
-    origin = request.headers.get("origin")
-    return (origin if origin in origins else origins[0]).rstrip("/")
-
-
 def _report(what: str, exc: stripe.StripeError) -> None:
     sentry_sdk.capture_exception(exc)
     logger.error(with_log_prefix(LOG_FAILURE, f"{what}: {exc}"))
@@ -303,7 +295,8 @@ async def start_purchase(
         if unpaid is not None:
             return success(map_purchase(unpaid))
         purchase_id = str(uuid.uuid4())
-        back = f"{_site(request)}{RETURN_PATH}?purchase={purchase_id}"
+        site = event_purchases.web_app(request.headers.get("origin"))
+        back = f"{site}{RETURN_PATH}?purchase={purchase_id}"
         # The row is committed only with its page's address. If that fails the
         # buyer never learns the address, so it cannot be paid unrecorded.
         page = await stripe.create_checkout_session(
@@ -336,6 +329,7 @@ async def start_purchase(
         status="pending",
         stripe_price_id=price.id,
         stripe_session_id=page.id,
+        site=site,
         checkout_url=page.url,
         checkout_expires_at=page.expires_at,
         created_at=now,

@@ -795,20 +795,21 @@ async def authorize_staff_change(
     role: str,
     session: AsyncSession,
     request: Request,
+    revoke: bool = False,
 ) -> None:
     """The second decision a staff grant or revoke makes, on the change itself.
 
     The route has allowed ``deejaytools.staff.write`` on the event. This
     decides the particular change, through the same authorize-and-audit
-    path: granting or revoking ``event-manager`` needs the scope through a
-    role (an admin's), not through a grant on the event, so an event
-    manager cannot make another. The audit record's resource names the
+    path: revoking ``event-manager`` needs the scope through a role (an
+    admin's), not through a grant on the event, so an event manager can add
+    another but none can put one out. The audit record's resource names the
     change: ``event:<event_id>/staff/<user_id>/<role>``. A deny is 403
     FORBIDDEN, as for any missing scope. Call it before any write.
     """
     store = _store(session)
     roles = await store.load_roles()
-    if role == EVENT_MANAGER:
+    if role == EVENT_MANAGER and revoke:
         decision = decide(caller.principal, STAFF_WRITE_SCOPE, roles)
     else:
         decision = decide(

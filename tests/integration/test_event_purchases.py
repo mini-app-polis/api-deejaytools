@@ -154,7 +154,11 @@ async def test_the_buyer_comes_back_to_the_site_they_started_on(
     monkeypatch.setattr(
         get_settings(),
         "DEEJAYTOOLS_CORS_ORIGINS",
-        ["https://one.example.test", "https://two.example.test"],
+        [
+            "http://localhost:5173",
+            "https://one.example.test",
+            "https://two.example.test",
+        ],
     )
     for origin, expected in (
         ("https://two.example.test", "https://two.example.test/"),

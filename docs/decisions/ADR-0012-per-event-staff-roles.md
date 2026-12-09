@@ -96,8 +96,10 @@ them global.
   it stays admin-only, and an event manager cannot create events. Anyone
   can buy one (ADR-0017).
 - `deejaytools.staff.write` (new): grant and revoke coordinator and DJ on
-  the event. Only an admin grants or revokes event manager, apart from the
-  grant a purchase makes (ADR-0017). To add someone
+  the event, and grant event manager. Only an admin revokes event manager, so
+  nobody can put out the person who runs the event, or who paid for it
+  (ADR-0017). An event has at most 3 event managers, whoever adds them. To add
+  someone
   new to the event, whom the name search cannot find, the holder looks them
   up by their exact email (`GET /v1/events/:id/people/by-email`): one
   account or none, never a list, with the email masked.
@@ -115,7 +117,7 @@ emails whole on the same routes.
 
 `POST /v1/events`; every `/v1/admin/*` route (users, roles, the song
 library, every event's submissions, Drive jobs and test check-ins); acting
-on behalf with no event; granting or revoking event manager; and any
+on behalf with no event; revoking event manager; and any
 global read without an event filter. No staff role gets an admin page or an
 `/v1/admin/*` route.
 
@@ -136,7 +138,7 @@ global read without an event filter. No staff role gets an admin page or an
 
   The admin role gains `deejaytools.staff.read` and
   `deejaytools.staff.write` globally. An event manager holds both on its
-  events, and its grant and revoke are refused for the `event-manager` role.
+  events, and its revoke is refused for the `event-manager` role.
 - A grant writes the `event_staff_grants` row and, in the same transaction,
   one `identity_explicit_grants` row per scope of the role, with resource
   `event:<event_id>`. `granted_by` on those rows names the role and the

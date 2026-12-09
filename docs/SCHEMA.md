@@ -985,6 +985,7 @@ Migration 030 (ADR-0017). One purchase of one event, paid on Stripe. Holds the e
 | `stripe_price_id` | `text` | NO | — | |
 | `stripe_session_id` | `text` | NO | — | UNIQUE. The Checkout session |
 | `stripe_payment_intent_id` | `text` | YES | — | UNIQUE. The payment, once there is one |
+| `site` | `text` | YES | — | Migration 032. The web app's address it was started on; the buyer's links go there. Null when it predates the column |
 | `checkout_url` | `text` | NO | — | Where to pay |
 | `checkout_expires_at` | `bigint` | NO | — | When that stops working, epoch ms |
 | `event_id` | `text` | YES | — | UNIQUE. The event it made; null until paid, and once deleted |

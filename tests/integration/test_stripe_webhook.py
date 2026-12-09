@@ -530,6 +530,42 @@ async def test_the_buyer_is_emailed_a_link_to_their_event_once(
     assert (await _purchase(db))["emailed_at"] is not None
 
 
+async def test_the_buyers_links_go_to_the_site_they_bought_on(
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    shop: FakeStripe,  # noqa: F811
+    db: asyncpg.Connection,
+    brevo: Any,
+    discord_posts: Posts,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not to whichever is listed first, a developer's own machine included."""
+    monkeypatch.setattr(
+        get_settings(),
+        "DEEJAYTOOLS_CORS_ORIGINS",
+        [
+            "http://localhost:5173",
+            "https://one.example.test",
+            "https://two.example.test",
+        ],
+    )
+    buyer = await person()
+    buyer.headers["Origin"] = "https://two.example.test"
+    purchase = await _bought(client, buyer, shop)
+    path = f"/events/{purchase['event_id']}/manage"
+    await _send()
+    email = json.loads(brevo.calls.last.request.content)
+    assert f"https://two.example.test{path}" in email["textContent"]
+    (post,) = await discord_posts.channel(discord.CHANNEL_ACTIVITY)
+    assert f"https://two.example.test{path}" in post["description"]
+
+    # One from before the site was kept.
+    await db.execute("UPDATE event_purchases SET site = NULL, email_next_at = 0")
+    await _send()
+    email = json.loads(brevo.calls.last.request.content)
+    assert f"https://one.example.test{path}" in email["textContent"]
+
+
 async def test_a_refused_email_is_retried_and_given_up_on(
     client: httpx.AsyncClient,
     person: Callable[..., Any],

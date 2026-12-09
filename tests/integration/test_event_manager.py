@@ -1,8 +1,9 @@
 """The event manager's routes, event-scoped (ADR-0012): the event and its staff.
 
 An event manager of event A edits and deletes A (``deejaytools.events.write``
-on ``event:<A>``), lists A's staff and grants and revokes its coordinators
-and DJs. It is refused on event B, on the event-manager role anywhere, on
+on ``event:<A>``), lists A's staff, grants and revokes its coordinators and
+DJs, and grants event managers. It is refused on event B, on revoking an
+event manager anywhere, on
 creating an event and on every ``/v1/admin`` route. A DJ or coordinator of A
 does not carry ``events.write``; a plain dancer holds none of it; an admin
 holds it all through a role. Each decision is audited.
@@ -354,12 +355,11 @@ async def test_the_event_manager_runs_their_events_staff(
         await _revoke(client, w.manager, w.event_a, w.dj.id, "dj")
     ).status_code == 200
 
-    # On B, nothing; event manager, nowhere.
+    # On B, nothing; an event manager's place, nowhere.
     refused = [
         await _grant(client, w.manager, w.event_b, carol.id, "dj"),
         await _grant(client, w.manager, w.event_b, carol.id, "coordinator"),
         await _revoke(client, w.manager, w.event_b, carol.id, "dj"),
-        await _grant(client, w.manager, w.event_a, carol.id, "event-manager"),
         await _grant(client, w.manager, w.event_b, carol.id, "event-manager"),
         await _revoke(client, w.manager, w.event_a, w.manager.id, "event-manager"),
         await _revoke(client, w.manager, w.event_b, carol.id, "event-manager"),

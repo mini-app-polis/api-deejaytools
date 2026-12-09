@@ -6,8 +6,8 @@ held through a role (an admin's) allows on any event, a grant of it on
 ``event:<id>`` allows on that event only. Listing needs
 ``deejaytools.staff.read``; granting and revoking need
 ``deejaytools.staff.write``, and a second decision on the change itself,
-which keeps the event-manager role an admin's to give (``auth``'s
-``authorize_staff_change``).
+which keeps the event-manager role an admin's to take away (``auth``'s
+``authorize_staff_change``). An event has at most ``MAX_EVENT_MANAGERS``.
 
 ``/v1/events/{id}/drive-folder`` is the event's shared Drive folder, for the
 people it is shared with: the event's DJs and event managers (and admins);
@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import (
+    EVENT_MANAGER,
     Caller,
     EventRef,
     StaffRole,
@@ -46,7 +47,7 @@ from ..errors import (
     success_list,
 )
 from ..event_connections import email_for_caller
-from ..models import DriveJob, Event, User
+from ..models import DriveJob, Event, EventStaffGrant, User
 from ..services import drive
 from ..services.drive_jobs import SHARE_EVENT_FOLDER
 from ..staff import grant_event_role, list_event_staff, revoke_event_role
@@ -117,6 +118,9 @@ class DriveFolderResponse(Envelope[DriveFolderData]):
 
 DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/{folder_id}"
 
+#: How many event managers an event can have, whoever adds them.
+MAX_EVENT_MANAGERS = 3
+
 EventId = Annotated[str, Path(description="Event id.")]
 UserId = Annotated[str, Path(description="users.id of the staff member.")]
 RoleName = Annotated[StaffRole, Path(description="coordinator, dj or event-manager.")]
@@ -141,6 +145,31 @@ def _shown(grant: dict[str, Any], caller: Caller) -> dict[str, Any]:
 async def _require_event(session: AsyncSession, event_id: str) -> None:
     if await session.get(Event, event_id) is None:
         raise api_error(404, ErrorCode.NOT_FOUND, "Event not found")
+
+
+async def _require_room_for_manager(
+    session: AsyncSession, event_id: str, user_id: str
+) -> None:
+    """Refuse (409) one event manager too many. Holds the event's row until the
+    grant is committed, so two at once cannot both take the last place. Someone
+    who is one already is not another."""
+    await session.execute(
+        select(Event.id).where(Event.id == event_id).with_for_update()
+    )
+    managers = set(
+        await session.scalars(
+            select(EventStaffGrant.user_id).where(
+                EventStaffGrant.event_id == event_id,
+                EventStaffGrant.role == EVENT_MANAGER,
+            )
+        )
+    )
+    if user_id not in managers and len(managers) >= MAX_EVENT_MANAGERS:
+        raise api_error(
+            409,
+            ErrorCode.BAD_REQUEST,
+            f"An event can have at most {MAX_EVENT_MANAGERS} event managers",
+        )
 
 
 async def _target_email(session: AsyncSession, user_id: str) -> str:
@@ -367,9 +396,15 @@ async def _shared_folder_id(session: AsyncSession, event_id: str) -> str | None:
         "Puts the user on the event's staff in the role, with the role's "
         "scopes on this event only. Idempotent: granting a role already held "
         "changes nothing. Requires deejaytools.staff.write on the event; "
-        "event-manager is granted only by an admin."
+        "an event has at most 3 event managers."
     ),
-    responses=CHANGE,
+    responses={
+        **CHANGE,
+        409: {
+            "model": ErrorResponse,
+            "description": "The event has as many event managers as it can.",
+        },
+    },
 )
 async def grant_staff(
     id: EventId,
@@ -392,6 +427,8 @@ async def grant_staff(
     )
     await _require_event(session, id)
     email = await _target_email(session, user_id)
+    if role == EVENT_MANAGER:
+        await _require_room_for_manager(session, id, user_id)
     try:
         grant = await grant_event_role(
             session,
@@ -438,6 +475,7 @@ async def revoke_staff(
         role=role,
         session=session,
         request=request,
+        revoke=True,
     )
     await _require_event(session, id)
     await _target_email(session, user_id)
