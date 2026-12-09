@@ -1,0 +1,128 @@
+{
+  "version": "2027.1",
+  "name": "Competition music standard, 2027 season",
+  "formats": [
+    {
+      "id": "wav",
+      "kind": "lossless",
+      "codecs": ["pcm_*"],
+      "containers": ["wav"],
+      "extensions": ["wav"]
+    },
+    {
+      "id": "aiff",
+      "kind": "lossless",
+      "codecs": ["pcm_*"],
+      "containers": ["aiff"],
+      "extensions": ["aiff", "aif"]
+    },
+    {
+      "id": "flac",
+      "kind": "lossless",
+      "codecs": ["flac"],
+      "containers": ["flac"],
+      "extensions": ["flac"]
+    },
+    {
+      "id": "mp3",
+      "kind": "lossy",
+      "codecs": ["mp3"],
+      "containers": ["mp3"],
+      "extensions": ["mp3"]
+    },
+    {
+      "id": "aac",
+      "kind": "lossy",
+      "codecs": ["aac"],
+      "containers": ["mov", "mp4", "m4a", "aac"],
+      "extensions": ["m4a", "aac", "mp4"]
+    }
+  ],
+  "rules": [
+    {
+      "id": "format",
+      "label": "File format",
+      "applies_to": "all",
+      "check": "known_format",
+      "severity": "flag"
+    },
+    {
+      "id": "extension",
+      "label": "File extension",
+      "applies_to": "all",
+      "check": "extension_matches",
+      "severity": "flag"
+    },
+    {
+      "id": "sample_rate_lossless",
+      "label": "Sample rate",
+      "applies_to": "lossless",
+      "measurement": "sample_rate_hz",
+      "check": "equals",
+      "value": 48000,
+      "unit": "Hz",
+      "severity": "flag"
+    },
+    {
+      "id": "bit_depth",
+      "label": "Bit depth",
+      "applies_to": "lossless",
+      "measurement": "bit_depth",
+      "check": "equals",
+      "value": 24,
+      "unit": "bit",
+      "severity": "flag"
+    },
+    {
+      "id": "sample_rate_lossy",
+      "label": "Sample rate",
+      "applies_to": "lossy",
+      "measurement": "sample_rate_hz",
+      "check": "equals",
+      "value": 48000,
+      "unit": "Hz",
+      "severity": "flag"
+    },
+    {
+      "id": "bitrate",
+      "label": "Bitrate",
+      "applies_to": "lossy",
+      "measurement": "bitrate_bps",
+      "check": "at_least",
+      "value": 256000,
+      "unit": "bps",
+      "severity": "flag"
+    },
+    {
+      "id": "integrated_loudness",
+      "label": "Integrated loudness",
+      "applies_to": "all",
+      "measurement": "integrated_lufs",
+      "check": "within",
+      "value": -16.0,
+      "tolerance": 1.0,
+      "unit": "LUFS",
+      "severity": "flag"
+    },
+    {
+      "id": "true_peak",
+      "label": "True peak",
+      "applies_to": "all",
+      "measurement": "true_peak_dbtp",
+      "check": "at_most",
+      "value": -1.0,
+      "unit": "dBTP",
+      "severity": "flag"
+    },
+    {
+      "id": "max_short_term_loudness",
+      "label": "Maximum short-term loudness",
+      "applies_to": "all",
+      "measurement": "max_short_term_lufs",
+      "check": "at_most",
+      "value": -10.0,
+      "unit": "LUFS",
+      "severity": "flag"
+    }
+  ]
+}

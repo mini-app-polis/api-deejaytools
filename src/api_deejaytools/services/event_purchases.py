@@ -340,9 +340,7 @@ def _email(row: EventPurchase, event_id: str, sender: str, to: str) -> dict[str,
             "and you are its event manager.\n\n"
             f"Set it up here:\n{event_link(row, event_id)}\n\n"
             "From there you can add floor trial sessions, bring in your "
-            "registration list, and add your DJs and coordinators.\n\n"
-            "The event is already public. You can change its name whenever you "
-            "like, and move its dates by up to 30 days.\n"
+            "registration list, and add your DJs and coordinators.\n"
         ),
     }
 
