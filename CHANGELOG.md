@@ -1,3 +1,18 @@
+# [1.63.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.62.0...v1.63.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **tests:** stop waiting for builds from spinning on a finished one ([96ede19](https://github.com/mini-app-polis/api-deejaytools/commit/96ede191237c06184bb4d73bdf6f69cdd55d0d03))
+
+
+### Features
+
+* **events:** add a script that sets up Stripe for selling events ([7d9cd34](https://github.com/mini-app-polis/api-deejaytools/commit/7d9cd34c837f042016654d9c219ef34d5cbd6d4b))
+* **events:** create a bought event when Stripe confirms the payment ([bf7ae5f](https://github.com/mini-app-polis/api-deejaytools/commit/bf7ae5f7b27738d86a426c27aed845b2929ecda9))
+* **events:** limit how far an event manager can move an event's dates ([d83733c](https://github.com/mini-app-polis/api-deejaytools/commit/d83733c9bb96cd387240ca1162f73f77c6f72fd7))
+* **events:** start buying an event on Stripe Checkout ([7b4c11c](https://github.com/mini-app-polis/api-deejaytools/commit/7b4c11c809ea413d6c8e298cda3c94f6f3870b7c))
+
 # [1.62.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.61.0...v1.62.0) (2026-12-08)
 
 
