@@ -114,7 +114,10 @@ async def test_shape_order_and_partners(
             "full_name": "Bob Jones",
             "linked_user_email": f"bob.{bob.id}@example.test",
         },
+        # Not checked yet (ADR-0019); the admin role reads every song's.
+        "audio_check": first["audio_check"],
     }
+    assert first["audio_check"]["status"] == "pending"
     assert second["is_legacy"] is True
     assert second["partner"] is None
     assert second["song_label"] == "[Legacy] old.mp3"

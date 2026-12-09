@@ -334,6 +334,10 @@ async def _upload_chunk(
     entity_name = js_trim(_text(form, "entity_name") or "")
     team_id = js_trim(_text(form, "team_id") or "")
     submit_to_event = _text(form, "submit_to_event") == "true"
+    # The AI detection choice (ADR-0019): "true" opts this upload out of
+    # SH Labs, "false" sends it. Left out: the form did not offer the
+    # choice, so the file is never sent either.
+    ai_opt_out_sent = _text(form, "ai_detection_opt_out")
     # The rounds a submit_to_event entry is for; stored only when sent.
     round_sent = _trimmed_or_none(form, "round")
     chunk = form.get("chunk")
@@ -346,6 +350,8 @@ async def _upload_chunk(
         raise bad_request("Invalid upload_id")
     if not division:
         raise bad_request("division is required")
+    if ai_opt_out_sent not in (None, "true", "false"):
+        raise bad_request("ai_detection_opt_out must be true or false")
     # Free text is capped, as in the JSON bodies (validation.py).
     for field, value, limit in (
         ("original_filename", original_name, FILENAME_MAX),
@@ -687,6 +693,9 @@ async def _upload_chunk(
         other_division=song_other_division,
         routine_name=routine_name,
         personal_descriptor=personal_descriptor,
+        ai_detection_opt_out=(
+            None if ai_opt_out_sent is None else ai_opt_out_sent == "true"
+        ),
         season_year=None,
         drive_file_id=None,
         drive_folder_id=None,

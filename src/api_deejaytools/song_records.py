@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .labels import partnership_label
 from .models import ManagedPartnership, Partner, Song, User
+from .song_audio_checks import AudioCheckData
 from .zod_coerce import js_trim
 
 LEGACY_PREFIX = "[Legacy] "
@@ -303,5 +304,14 @@ class SongData(BaseModel):
             "True when the caller is not the owner but the song's partner, "
             "linked to their account: they may read it, submit it to events "
             "and check it in, but only the owner may change or delete it."
+        ),
+    )
+    audio_check: AudioCheckData | None = Field(
+        None,
+        description=(
+            "The song's audio check against the music standard (ADR-0019): "
+            "on the list and single reads, for the song's owner, and for "
+            "every song when the caller holds deejaytools.audio-checks.read "
+            "(admins). Null for anyone else and on other routes."
         ),
     )

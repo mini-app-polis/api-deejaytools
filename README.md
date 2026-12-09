@@ -88,7 +88,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/divisions` | public |
 | `GET /v1/admin/users`, `GET /v1/admin/users/{id}/partners`, `GET /v1/admin/users/{id}/event-song-submissions` | `deejaytools.users.read` |
 | `PATCH /v1/admin/users/{id}/role` | `deejaytools.users.write` |
-| `GET /v1/admin/songs` | `deejaytools.library.read` |
+| `GET /v1/admin/songs` | `deejaytools.library.read`; each song's `audio_check` also needs `deejaytools.audio-checks.read` (admins, ADR-0019) |
 | `GET /v1/admin/event-song-submissions` | `deejaytools.entries.read` |
 | `PATCH /v1/admin/event-song-submissions/{id}` | `deejaytools.entries.write` — moves an entry to another division of its event |
 | `GET /v1/admin/events/{id}/registrations` | `deejaytools.registrations.read` |

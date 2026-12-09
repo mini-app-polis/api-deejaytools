@@ -12497,6 +12497,17 @@
               }
             ],
             "description": "The partner, if any."
+          },
+          "audio_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AudioCheckData"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The song's audio check (ADR-0019) when the caller holds deejaytools.audio-checks.read (admins); otherwise only on the caller's own songs, null on the rest."
           }
         },
         "type": "object",
@@ -12979,6 +12990,260 @@
         ],
         "title": "AssociationsResponse",
         "description": "A partner's associations."
+      },
+      "AudioCheckAi": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "checked",
+              "opted_out",
+              "not_asked",
+              "not_configured",
+              "error"
+            ],
+            "title": "Status",
+            "description": "Whether the file was checked, and if not, why."
+          },
+          "response": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response",
+            "description": "SH Labs' answer as it gave it; set when checked."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why there is no answer, on error."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "AudioCheckAi",
+        "description": "SH Labs' AI detection, as it reported it: information, never a flag."
+      },
+      "AudioCheckData": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "checked",
+              "error"
+            ],
+            "title": "Status",
+            "description": "pending: not checked yet. error: the file could not be measured (see error). checked: results below."
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At",
+            "description": "When it was checked, epoch ms."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why the file could not be measured."
+          },
+          "standard_version": {
+            "type": "string",
+            "title": "Standard Version",
+            "description": "The version of the standard the results were judged against."
+          },
+          "format_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Id",
+            "description": "The standard's format, if known."
+          },
+          "flagged": {
+            "type": "integer",
+            "title": "Flagged",
+            "description": "How many rules flag the file.",
+            "default": 0
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/AudioCheckRule"
+            },
+            "type": "array",
+            "title": "Rules",
+            "description": "Every rule that applies, judged."
+          },
+          "measurements": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Measurements",
+            "description": "What was measured, as measured."
+          },
+          "ai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AudioCheckAi"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SH Labs' AI detection."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "standard_version"
+        ],
+        "title": "AudioCheckData",
+        "description": "A song's audio check."
+      },
+      "AudioCheckRule": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id",
+            "description": "The rule's id in the standard."
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "The rule's name, ready to show."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "flag",
+              "unmeasured"
+            ],
+            "title": "Status",
+            "description": "pass, flag, or unmeasured when the value could not be read."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "flag",
+              "note"
+            ],
+            "title": "Severity",
+            "description": "The rule's severity."
+          },
+          "check": {
+            "type": "string",
+            "title": "Check",
+            "description": "How the value is compared: equals, at_least, at_most, within, known_format or extension_matches."
+          },
+          "measured": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measured",
+            "description": "The value compared: a number, or a format id or extension."
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "The standard's target or limit."
+          },
+          "tolerance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tolerance",
+            "description": "For within: the tolerance."
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "The unit of value and measured."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "label",
+          "status",
+          "severity",
+          "check"
+        ],
+        "title": "AudioCheckRule",
+        "description": "One rule of the standard, judged for this song."
       },
       "BackfillData": {
         "properties": {
@@ -18085,6 +18350,17 @@
             "title": "Shared With Me",
             "description": "True when the caller is not the owner but the song's partner, linked to their account: they may read it, submit it to events and check it in, but only the owner may change or delete it.",
             "default": false
+          },
+          "audio_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AudioCheckData"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The song's audio check against the music standard (ADR-0019): on the list and single reads, for the song's owner, and for every song when the caller holds deejaytools.audio-checks.read (admins). Null for anyone else and on other routes."
           }
         },
         "type": "object",
