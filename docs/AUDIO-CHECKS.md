@@ -40,6 +40,15 @@ Not checked: mono or stereo, and loudness range. The standard recommends a
 lossless file at its sample rate and bit depth, and leaves loudness range
 unrestricted.
 
+## AI detection
+
+AI detection is not a rule and has no row above. When a file is measured it
+is also sent to SH Labs' AI music detection, unless it was uploaded with the
+opt-out, and SH Labs' response is stored and shown as SH Labs reports it:
+information, never a flag (ADR-0019). An opted-out file's AI result is "not
+checked (opted out)"; an SH Labs error is stored as the AI result's error and
+does not affect the other measurements.
+
 ## How each value is measured
 
 - **Codec, container, sample rate, bit depth, bitrate**: `ffprobe`'s format

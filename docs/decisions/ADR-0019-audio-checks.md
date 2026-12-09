@@ -58,6 +58,29 @@ A signed-in user can check a file without uploading it as a song. The file
 is measured, judged and deleted; nothing is kept and nothing goes to Drive.
 Checks are rate limited per user.
 
+### AI detection is information, from SH Labs
+
+Each file is also sent to SH Labs' AI music detection when it is measured.
+Its result (prediction, probability, confidence and the rest of its
+response) is stored as SH Labs returns it and passed to the user as SH Labs
+reports it. It is not a rule of the standard: there is no threshold, flag
+or requirement of ours, and a result never affects a song anywhere.
+
+- **The file reaches SH Labs by a signed link.** SH Labs fetches audio from
+  a URL and takes no upload. The API serves the one file at a short-lived
+  signed URL that expires within minutes, and passes that URL to SH Labs.
+  Drive sharing is never changed.
+- **Opting out is per upload, chosen at upload time.** Each upload (a song,
+  or a file on the check page) carries its own choice, which cannot be
+  changed later. An opted-out file is never sent, and its AI result is
+  recorded as not checked (opted out). The upload form says in a line that
+  the file is sent to SH Labs for an informational AI check unless the
+  user opts out, and the Privacy page names SH Labs.
+- **An SH Labs failure fails only the AI result.** It is stored as the AI
+  result's error; the file's other measurements are kept as usual.
+- The key is `SHLABS_API_KEY`, in the service's Doppler config for each
+  environment.
+
 ### FFmpeg measures
 
 `ffprobe` reads the format and `ffmpeg`'s `ebur128` filter measures
@@ -75,6 +98,11 @@ thread on a temporary file, never in the request path of a song upload.
 - Songs uploaded before measuring existed are measured in the background,
   so results appear for them over time rather than at once.
 - The API image is larger by FFmpeg and its libraries.
+- Every file not opted out is sent to a third party, SH Labs, whose
+  retention of submitted audio its documentation does not state. Users are
+  told on the upload form and the Privacy page, and can opt out per upload.
+- SH Labs' free plan limits requests per minute, day and month, so AI
+  results can lag behind the other measurements when many songs arrive.
 
 See [docs/AUDIO-CHECKS.md](../AUDIO-CHECKS.md) for each rule and how it is
 measured.
