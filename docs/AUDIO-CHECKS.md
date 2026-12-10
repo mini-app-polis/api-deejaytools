@@ -95,10 +95,18 @@ Every check is kept in `audio_checks` (docs/SCHEMA.md) indefinitely, with
 who checked, what (the file's name or the link), the measurements and the
 AI result. Nothing lists them back to the user.
 
+## Publishing the standard
+
+The standard is public as soon as it is defined: `GET /v1/audio-checks/standard`
+serves the current file, and the web app's Music standard page is built from
+it, with an explanation of each rule for dancers. A new version is published
+by the same change that defines it; nothing holds it for a season.
+
 ## Changing the standard
 
 1. Edit `src/api_deejaytools/audio_standard.json`: the value, and the
-   `version`.
+   `version`. Once deployed, the public standard and the Music standard page
+   show it.
 2. Run the unit tests. `tests/unit/test_audio_standard.py` reads every
    threshold from the file and tests each rule at, just inside and just
    outside it, so it needs no change for a new value.

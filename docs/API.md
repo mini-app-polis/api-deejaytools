@@ -738,6 +738,14 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 **Errors:** **400** for an invalid field (`Invalid upload_id`, `Invalid chunk_index`, `Invalid total_chunks (max 30)`, `chunk_index out of range`, `Missing chunk field`, `Invalid total_bytes`, `ai_detection_opt_out must be true or false`), `File exceeds 100 MB limit`, a file that arrived short of `total_bytes`, or one that is not audio ("This file could not be read as audio. ..."); **409** `CHUNK_MISSING` when the final chunk arrives without the others.
 
+### GET /v1/audio-checks/standard
+
+**Auth:** none: intentionally public (API-008, listed in `auth.py`). The standard is published for everyone who prepares competition music.
+
+**Purpose:** The current music standard, as `audio_standard.json` defines it ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)). The web app's Music standard page is built from it, so changing the file changes the page.
+
+**Response:** `{ version, name, formats: [{ id, kind, extensions }], rules: [{ id, label, applies_to, check, value, tolerance, unit }] }`. `kind` is `lossless` or `lossy`; `applies_to` is `all`, `lossless` or `lossy`; `check` is `known_format`, `extension_matches`, `equals`, `at_least`, `at_most` or `within`. `value`, `tolerance` and `unit` are null where the check has none.
+
 ### POST /v1/audio-checks/link
 
 **Auth:** `deejaytools.songs.write`: any signed-in user.
