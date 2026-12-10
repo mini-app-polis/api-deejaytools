@@ -5,6 +5,7 @@ detection choice is honoured, and when a failed check is tried again
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -155,6 +156,41 @@ async def test_a_song_is_measured_and_its_ai_result_kept(
     assert '"Human Made"' in row["ai_response"]
     assert len(sh_labs) == 1
     assert row["checked_at"] > 0
+
+
+async def test_the_same_pass_stores_the_songs_waveform(
+    session: AsyncSession,
+    db: asyncpg.Connection,
+    person: Callable,
+    files: dict[str, bytes],
+    sh_labs: list[str],
+    tone: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = await person("alice")
+    files["f1"] = tone
+    await _song(db, alice.id, "s1", file_id="f1")
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_WAVEFORM_PEAKS", 40)
+    runs: list[list[str]] = []
+    run = audio_checks._run
+
+    def counted(args: list[str], timeout: int) -> Any:
+        runs.append(args)
+        return run(args, timeout)
+
+    monkeypatch.setattr(audio_checks, "_run", counted)
+
+    await audio_checks.check_songs(session)
+
+    row = await _row(db, "s1")
+    assert row is not None
+    peaks = json.loads(row["waveform_peaks"])
+    # A steady tone at amplitude 0.158: every stretch peaks there.
+    assert len(peaks) == 40
+    assert all(p == pytest.approx(0.158, abs=0.01) for p in peaks)
+    assert row["waveform_checked_at"] == row["checked_at"]
+    # One ffprobe and one ffmpeg: the waveform needs no decode of its own.
+    assert [args[0] for args in runs] == ["ffprobe", "ffmpeg"]
 
 
 async def test_new_uploads_come_first_one_a_tick_then_the_backlog(

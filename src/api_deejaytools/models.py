@@ -336,6 +336,10 @@ class SongAudioCheck(Base):
     max_short_term_lufs: Mapped[float | None] = mapped_column(Double)
     loudness_range_lu: Mapped[float | None] = mapped_column(Double)
     error: Mapped[str | None] = mapped_column(Text)
+    # Migration 038: the waveform My Content draws, from the same FFmpeg
+    # pass, and when it was last tried.
+    waveform_peaks: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    waveform_checked_at: Mapped[int | None] = mapped_column(BigInteger)
     ai_status: Mapped[str] = mapped_column(Text)
     ai_response: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     ai_error: Mapped[str | None] = mapped_column(Text)

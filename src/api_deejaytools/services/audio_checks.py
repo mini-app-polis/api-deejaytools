@@ -5,6 +5,11 @@ One ``ffprobe`` call reads the format and the first audio stream; one
 loudness and true peak (ITU-R BS.1770, EBU Tech 3342). Both read a file on
 disk, so a caller writes the song to a temporary file first.
 
+For an uploaded song the same ``ffmpeg`` pass also gives its waveform peaks:
+a second output of the one decode writes the audio as low-rate mono PCM,
+which :func:`waveform_peaks` reduces to ``DEEJAYTOOLS_WAVEFORM_PEAKS``
+values, so My Content draws a waveform without ever fetching the audio.
+
 :func:`measure_file` blocks while FFmpeg runs and is called from a worker
 thread (:func:`measure`), never in the request path of a song upload. It
 never raises for one bad file: a file FFmpeg cannot read, or FFmpeg itself
@@ -27,6 +32,7 @@ import json
 import re
 import subprocess
 import tempfile
+from array import array
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -60,6 +66,27 @@ the service's CPU, so ten minutes means FFmpeg is stuck, not slow."""
 _ERROR_MAX = 500
 """How much of FFmpeg's error output an error result keeps."""
 
+PEAK_SAMPLE_RATE_HZ = 8000
+"""The rate the waveform's PCM is written at. A drawn waveform needs only
+the envelope, and 8 kHz mono 16-bit keeps a ten-minute song under 10 MB in
+memory, where the file's own rate would be over 50 MB."""
+
+_PEAK_PCM = [
+    "-map",
+    "0:a:0",
+    "-ac",
+    "1",
+    "-ar",
+    str(PEAK_SAMPLE_RATE_HZ),
+    "-c:a",
+    "pcm_s16le",
+    "-f",
+    "s16le",
+    "pipe:1",
+]
+"""The output that writes the first audio stream to stdout as the PCM
+:func:`waveform_peaks` reads."""
+
 _SUMMARY_I = re.compile(r"Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+|-inf) LUFS")
 _SUMMARY_LRA = re.compile(r"Loudness range:\s*\n\s*LRA:\s*(-?[\d.]+|-inf) LU")
 _SUMMARY_PEAK = re.compile(r"True peak:\s*\n\s*Peak:\s*(-?[\d.]+|-inf) dBFS")
@@ -86,6 +113,7 @@ class AudioMeasurement:
     true_peak_dbtp: float | None = None
     max_short_term_lufs: float | None = None
     loudness_range_lu: float | None = None
+    waveform_peaks: tuple[float, ...] | None = None
     error: str | None = None
 
     def for_standard(self, extension: str | None) -> Measurements:
@@ -133,6 +161,27 @@ def _error(kind: str, detail: str | bytes | None) -> str:
 
 def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
+
+
+def waveform_peaks(pcm: bytes, count: int) -> tuple[float, ...] | None:
+    """The waveform of mono 16-bit little-endian ``pcm``: ``count`` values
+    from 0 to 1, each the largest absolute sample of one equal stretch of
+    the song, as a fraction of full scale, to three places. Not normalised,
+    so a quiet song draws quiet. Fewer values when there are fewer samples;
+    None when there are none.
+    """
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if not samples or count < 1:
+        return None
+    total = len(samples)
+    count = min(count, total)
+    peaks = []
+    for i in range(count):
+        stretch = samples[i * total // count : (i + 1) * total // count]
+        peak = max(max(stretch), -min(stretch))
+        peaks.append(round(min(peak / 32767, 1.0), 3))
+    return tuple(peaks)
 
 
 def probe(path: Path) -> AudioMeasurement:
@@ -187,12 +236,16 @@ def probe(path: Path) -> AudioMeasurement:
     )
 
 
-def measure_loudness(path: Path) -> AudioMeasurement:
+def measure_loudness(path: Path, *, peaks: int = 0) -> AudioMeasurement:
     """Integrated loudness, true peak, loudness range and the maximum
     short-term loudness, from one ebur128 pass over the first audio stream.
 
     The summary gives the first three; short-term loudness is the largest
     ``S:`` of the filter's per-frame lines, which it prints every 100 ms.
+
+    With ``peaks``, the same pass also gives that many waveform peaks: FFmpeg
+    decodes the stream once and feeds both outputs, so the waveform costs no
+    second decode. A waveform that cannot be read is None and never an error.
     """
     try:
         result = _run(
@@ -210,6 +263,7 @@ def measure_loudness(path: Path) -> AudioMeasurement:
                 "-f",
                 "null",
                 "-",
+                *(_PEAK_PCM if peaks > 0 else []),
             ],
             LOUDNESS_TIMEOUT_S,
         )
@@ -240,31 +294,52 @@ def measure_loudness(path: Path) -> AudioMeasurement:
         true_peak_dbtp=_level(peak.group(1)),
         loudness_range_lu=_level(lra.group(1)) if lra else None,
         max_short_term_lufs=max(short_terms) if short_terms else None,
+        waveform_peaks=waveform_peaks(result.stdout, peaks) if peaks > 0 else None,
     )
 
 
-def measure_file(path: Path) -> AudioMeasurement:
-    """Every measurement of the file at ``path``. Blocks; never raises.
+def measure_waveform(path: Path, peaks: int) -> tuple[float, ...] | None:
+    """Only the waveform peaks of the file at ``path``, for a song measured
+    before peaks were kept (services/song_waveforms.py): one decode, with no
+    loudness filter. None when FFmpeg cannot read it. Blocks; never raises.
+    """
+    try:
+        result = _run(
+            [FFMPEG, "-nostdin", "-nostats", "-hide_banner", "-i", str(path)]
+            + _PEAK_PCM,
+            LOUDNESS_TIMEOUT_S,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return waveform_peaks(result.stdout, peaks)
+
+
+def measure_file(path: Path, *, peaks: int = 0) -> AudioMeasurement:
+    """Every measurement of the file at ``path``, with ``peaks`` waveform
+    peaks when asked for. Blocks; never raises.
 
     The loudness pass runs only once the probe has found an audio stream.
     """
     probed = probe(path)
     if probed.error is not None:
         return probed
-    loudness = measure_loudness(path)
+    loudness = measure_loudness(path, peaks=peaks)
     return replace(
         probed,
         integrated_lufs=loudness.integrated_lufs,
         true_peak_dbtp=loudness.true_peak_dbtp,
         max_short_term_lufs=loudness.max_short_term_lufs,
         loudness_range_lu=loudness.loudness_range_lu,
+        waveform_peaks=loudness.waveform_peaks,
         error=loudness.error,
     )
 
 
-async def measure(path: Path) -> AudioMeasurement:
+async def measure(path: Path, *, peaks: int = 0) -> AudioMeasurement:
     """:func:`measure_file` in a worker thread."""
-    return await asyncio.to_thread(measure_file, path)
+    return await asyncio.to_thread(measure_file, path, peaks=peaks)
 
 
 async def detect_ai(
@@ -414,7 +489,9 @@ async def check_song(db: AsyncSession, song: Song) -> None:
             path = Path(directory) / f"song.{extension or 'bin'}"
             await asyncio.to_thread(path.write_bytes, data)
             del data
-            measured = await measure(path)
+            measured = await measure(
+                path, peaks=get_settings().DEEJAYTOOLS_WAVEFORM_PEAKS
+            )
 
     if song.ai_detection_opt_out is None:
         ai = shlabs.AiDetection(status="not_asked")
@@ -426,6 +503,7 @@ async def check_song(db: AsyncSession, song: Song) -> None:
             extension=extension,
         )
 
+    checked_at = now_ms()
     values = {
         "extension": extension,
         "codec": measured.codec,
@@ -440,10 +518,14 @@ async def check_song(db: AsyncSession, song: Song) -> None:
         "max_short_term_lufs": measured.max_short_term_lufs,
         "loudness_range_lu": measured.loudness_range_lu,
         "error": measured.error,
+        "waveform_peaks": (
+            list(measured.waveform_peaks) if measured.waveform_peaks else None
+        ),
+        "waveform_checked_at": checked_at,
         "ai_status": ai.status,
         "ai_response": ai.response,
         "ai_error": ai.error,
-        "checked_at": now_ms(),
+        "checked_at": checked_at,
     }
     await db.execute(
         insert(SongAudioCheck)

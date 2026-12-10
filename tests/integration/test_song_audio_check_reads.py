@@ -106,6 +106,56 @@ async def test_the_owner_sees_a_conformant_songs_check_with_every_rule(
     }
 
 
+async def test_the_owner_and_admins_see_the_waveform_and_no_one_else(
+    client: httpx.AsyncClient, db: asyncpg.Connection, person: Callable
+) -> None:
+    alice = await person("alice")
+    bea = await person("bea")
+    admin = await person("root", admin=True)
+    partner = await insert_partner(db, alice.id, first="Bea", last="Linked")
+    await db.execute(
+        "UPDATE partners SET linked_user_id = $1 WHERE id = $2", bea.id, partner
+    )
+    song = await insert_song(db, alice.id, partner_id=partner)
+    await _check(db, song)
+    await db.execute(
+        "UPDATE song_audio_checks SET waveform_peaks = '[0.1, 0.5, 0.25]'::jsonb"
+        " WHERE song_id = $1",
+        song,
+    )
+
+    assert (await _one(client, alice, song))["audio_check"]["waveform_peaks"] == [
+        0.1,
+        0.5,
+        0.25,
+    ]
+    assert (await _listed(client, alice))[song]["audio_check"]["waveform_peaks"] == [
+        0.1,
+        0.5,
+        0.25,
+    ]
+    admin_listed = await _listed(client, admin, "/v1/admin/songs")
+    assert admin_listed[song]["audio_check"]["waveform_peaks"] == [0.1, 0.5, 0.25]
+    # The linked partner reads the song, but not its check or its waveform.
+    assert (await _one(client, bea, song))["audio_check"] is None
+
+
+async def test_a_song_without_a_waveform_reads_null_not_an_error(
+    client: httpx.AsyncClient, db: asyncpg.Connection, person: Callable
+) -> None:
+    alice = await person("alice")
+    measured = await insert_song(db, alice.id)
+    await _check(db, measured)
+    pending = await insert_song(db, alice.id)
+
+    listed = await _listed(client, alice)
+
+    assert listed[measured]["audio_check"]["status"] == "checked"
+    assert listed[measured]["audio_check"]["waveform_peaks"] is None
+    assert listed[pending]["audio_check"]["status"] == "pending"
+    assert listed[pending]["audio_check"]["waveform_peaks"] is None
+
+
 async def test_a_song_not_checked_yet_is_pending(
     client: httpx.AsyncClient, db: asyncpg.Connection, person: Callable
 ) -> None:

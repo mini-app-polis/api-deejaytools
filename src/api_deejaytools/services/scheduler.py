@@ -6,7 +6,8 @@ of every running floor trial, retries site feedback whose email failed
 minute (``activity_feed``), finishes event purchases whose webhook never
 came and emails their buyers (``event_purchases``), then drains one batch of the Drive job queue,
 measures a few songs' lengths (``song_lengths``), checks one song's audio
-(``audio_checks``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
+(``audio_checks``), fills in the waveform of one song measured before
+waveforms were kept (``song_waveforms``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
 emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
@@ -55,6 +56,7 @@ from . import (
     session_tick,
     song_builds,
     song_lengths,
+    song_waveforms,
 )
 
 logger = get_logger()
@@ -300,6 +302,27 @@ async def run_tick() -> None:
         )
     else:
         notifications.clear_fault("scheduler.audio_checks")
+
+    try:
+        # After the checks: a song checked this tick has its waveform already.
+        async with maker() as db:
+            await song_waveforms.backfill_waveforms(db)
+    except Exception as exc:  # noqa: BLE001 - logged and reported
+        logger.error(
+            with_log_prefix(LOG_FAILURE, f"song_waveforms_tick_failed: {exc!r}")
+        )
+        with sentry_sdk.new_scope() as scope:
+            scope.set_level("error")
+            scope.set_tag("subsystem", "song_waveforms")
+            event_id = sentry_sdk.capture_exception(exc)
+        notifications.report_fault_once(
+            "scheduler.song_waveforms",
+            "scheduler · song waveforms",
+            exc,
+            event_id=event_id,
+        )
+    else:
+        notifications.clear_fault("scheduler.song_waveforms")
 
     if not _event_folder_sweep_due():
         return

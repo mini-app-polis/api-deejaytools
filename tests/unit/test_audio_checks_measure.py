@@ -26,6 +26,7 @@ from api_deejaytools.services.audio_checks import (
     measure,
     measure_file,
     measure_loudness,
+    measure_waveform,
     probe,
 )
 
@@ -270,3 +271,116 @@ async def test_measure_runs_in_a_worker_thread(tmp_path):
 
     assert m.codec == "flac"
     assert m.integrated_lufs == pytest.approx(_db(0.158), abs=LEVEL_TOLERANCE)
+
+
+# --- waveform peaks ---------------------------------------------------------------
+
+
+def _joined(tmp_path: Path, quiet: float, loud: float) -> Path:
+    """Ten seconds at ``quiet`` then ten at ``loud``."""
+    first = _tone(tmp_path / "a.wav", amplitude=quiet, seconds=10, codec=WAV_24)
+    second = _tone(tmp_path / "b.wav", amplitude=loud, seconds=10, codec=WAV_24)
+    joined = tmp_path / "joined.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(first),
+            "-i",
+            str(second),
+            "-filter_complex",
+            "[0:a][1:a]concat=n=2:v=0:a=1",
+            *WAV_24,
+            str(joined),
+        ],
+        check=True,
+    )
+    return joined
+
+
+@pytest.mark.parametrize(
+    ("name", "codec"),
+    [("t.wav", WAV_24), ("t.flac", FLAC_24), ("t.mp3", MP3_320), ("t.m4a", AAC_256)],
+)
+def test_the_loudness_pass_gives_the_waveform_too(tmp_path, name, codec):
+    path = _tone(tmp_path / name, amplitude=0.5, codec=codec)
+
+    m = measure_loudness(path, peaks=60)
+
+    assert m.error is None
+    assert m.waveform_peaks is not None and len(m.waveform_peaks) == 60
+    # Lossy codecs ring a little at the edges; the body is the tone's level.
+    body = m.waveform_peaks[2:-2]
+    assert all(p == pytest.approx(0.5, abs=0.03) for p in body)
+    assert m.integrated_lufs == pytest.approx(_db(0.5), abs=LEVEL_TOLERANCE)
+
+
+def test_the_waveform_follows_the_song_in_order(tmp_path):
+    m = measure_file(_joined(tmp_path, 0.05, 0.5), peaks=20)
+
+    assert m.waveform_peaks is not None
+    first, second = m.waveform_peaks[:10], m.waveform_peaks[10:]
+    assert all(p == pytest.approx(0.05, abs=0.01) for p in first[:-1])
+    assert all(p == pytest.approx(0.5, abs=0.02) for p in second[1:])
+
+
+def test_the_waveform_costs_no_second_ffmpeg_run(tmp_path, monkeypatch):
+    path = _tone(tmp_path / "t.wav", amplitude=0.158, codec=WAV_24)
+    runs: list[str] = []
+    run = audio_checks._run
+
+    def counted(args, timeout):
+        runs.append(args[0])
+        return run(args, timeout)
+
+    monkeypatch.setattr(audio_checks, "_run", counted)
+
+    m = measure_file(path, peaks=30)
+
+    assert runs == ["ffprobe", "ffmpeg"]
+    assert m.waveform_peaks is not None and len(m.waveform_peaks) == 30
+    assert m.integrated_lufs is not None
+
+
+def test_without_peaks_asked_for_there_is_no_waveform(tmp_path):
+    path = _tone(tmp_path / "t.wav", amplitude=0.158, codec=WAV_24)
+
+    assert measure_file(path).waveform_peaks is None
+    assert measure_loudness(path).waveform_peaks is None
+
+
+def test_silence_has_a_flat_waveform(tmp_path):
+    path = _tone(tmp_path / "t.wav", amplitude=0, codec=WAV_24)
+
+    assert measure_file(path, peaks=10).waveform_peaks == (0.0,) * 10
+
+
+def test_a_waveform_alone_for_a_song_measured_before(tmp_path):
+    path = _tone(tmp_path / "t.mp3", amplitude=0.5, codec=MP3_320)
+
+    peaks = measure_waveform(path, 25)
+
+    assert peaks is not None and len(peaks) == 25
+    assert all(p == pytest.approx(0.5, abs=0.03) for p in peaks[2:-2])
+
+
+def test_a_waveform_of_a_file_that_is_not_audio_is_none(tmp_path, monkeypatch):
+    path = tmp_path / "t.mp3"
+    path.write_bytes(b"not audio at all" * 100)
+
+    assert measure_waveform(path, 25) is None
+    monkeypatch.setattr(audio_checks, "FFMPEG", "ffmpeg-that-is-not-installed")
+    assert (
+        measure_waveform(_tone(tmp_path / "t.wav", amplitude=0.1, codec=WAV_24), 25)
+        is None
+    )
+
+
+async def test_measure_passes_the_peak_count_on(tmp_path):
+    path = _tone(tmp_path / "t.flac", amplitude=0.158, codec=FLAC_24)
+
+    m = await measure(path, peaks=12)
+
+    assert m.waveform_peaks is not None and len(m.waveform_peaks) == 12
