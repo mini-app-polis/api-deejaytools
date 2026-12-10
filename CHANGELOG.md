@@ -1,3 +1,10 @@
+## [1.68.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.68.0...v1.68.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **audio-checks:** name the file's format in the AI detection link and log SH Labs errors ([39ffd1e](https://github.com/mini-app-polis/api-deejaytools/commit/39ffd1e8940aed2e131d4a6218e24d09baf0cbdb))
+
 # [1.68.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.67.0...v1.68.0) (2026-12-09)
 
 
