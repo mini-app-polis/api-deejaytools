@@ -59,13 +59,18 @@ def parse_link(text: str) -> MusicLink | None:
         match = pattern.fullmatch(raw)
         if match:
             return MusicLink("spotify", match.group(1))
-    if "open.spotify.com" in raw.lower() or raw.lower().startswith("spotify:"):
-        # A Spotify address that is not a track (an album, a playlist).
+    if raw.lower().startswith("spotify:"):
+        # A Spotify URI that is not a track (an album, a playlist).
         return None
     compact = re.sub(r"[\s-]", "", raw).upper()
     if _ISRC.fullmatch(compact):
         return MusicLink("isrc", compact)
     parts = urlsplit(raw)
-    if parts.scheme.lower() in ("http", "https") and parts.hostname:
-        return MusicLink("url", raw)
-    return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    if host == "spotify.com" or host.endswith(".spotify.com"):
+        # A Spotify page that is not a track (an album, a playlist): judged
+        # by the address's host, never by where the text appears in it.
+        return None
+    return MusicLink("url", raw)
