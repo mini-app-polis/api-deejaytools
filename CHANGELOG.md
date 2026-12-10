@@ -1,3 +1,10 @@
+# [1.72.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.71.0...v1.72.0) (2026-12-10)
+
+
+### Features
+
+* **audio-checks:** store each song's waveform peaks from the measure pass and backfill older songs ([fdf4ed2](https://github.com/mini-app-polis/api-deejaytools/commit/fdf4ed20c8c0f3a8e97f2084354be5e5785476b0))
+
 # [1.71.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.70.0...v1.71.0) (2026-12-10)
 
 
