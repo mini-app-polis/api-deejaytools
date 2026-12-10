@@ -41,7 +41,10 @@ import logging
 import os
 import re
 import sys
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 import asyncpg
 
@@ -65,6 +68,23 @@ NO_TRANSACTION_MARKER = "-- migration:notransaction"
 # template's default named a file of its own history (deejaytools-api
 # ADR-0009 point 1). The BOOTSTRAP_EXCLUDE env var supplies the list.
 DEFAULT_BOOTSTRAP_EXCLUDE: tuple[str, ...] = ()
+
+# A database that Railway has put to sleep, or that is restarting, refuses
+# connections (or answers "the database system is starting up") for a few
+# seconds while it boots. The runner is the first thing a waking API does, so
+# it keeps trying for this long before it gives up and fails the deploy.
+CONNECT_DEADLINE_SECONDS = 60.0
+# One attempt's own limit, so a connection that hangs while the database
+# wakes is tried again rather than waited on for asyncpg's default minute.
+CONNECT_ATTEMPT_TIMEOUT_SECONDS = 10.0
+# The wait after the first failed attempt; it doubles up to the maximum.
+CONNECT_FIRST_DELAY_SECONDS = 0.5
+CONNECT_MAX_DELAY_SECONDS = 5.0
+
+# What a database that is not up yet raises: a refused, reset or timed-out
+# connection (OSError, which TimeoutError is) or Postgres' own "starting up"
+# refusal. Anything else, such as a wrong password, fails at once.
+NOT_UP_YET = (OSError, asyncpg.CannotConnectNowError)
 
 logger = logging.getLogger("apply_migrations")
 
@@ -259,8 +279,52 @@ async def _apply_one(conn: asyncpg.Connection, migration: Path) -> int:
     return elapsed_ms
 
 
+async def _connect(
+    database_url: str,
+    *,
+    connect: Callable[..., Awaitable[Any]] | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    deadline_seconds: float = CONNECT_DEADLINE_SECONDS,
+) -> Any:
+    """Connect, retrying while the database is still waking up.
+
+    Retries only the errors in ``NOT_UP_YET``, waiting
+    ``CONNECT_FIRST_DELAY_SECONDS`` and doubling up to
+    ``CONNECT_MAX_DELAY_SECONDS``, and raises the last one once
+    ``deadline_seconds`` have passed.
+    """
+    # Looked up at call time, so a test that patches asyncpg.connect is seen.
+    connect = connect or asyncpg.connect
+    give_up_at = clock() + deadline_seconds
+    delay = CONNECT_FIRST_DELAY_SECONDS
+    attempt = 1
+    while True:
+        try:
+            return await connect(database_url, timeout=CONNECT_ATTEMPT_TIMEOUT_SECONDS)
+        except NOT_UP_YET as exc:
+            remaining = give_up_at - clock()
+            if remaining <= 0:
+                logger.error(
+                    "Database still not accepting connections after %.0fs.",
+                    deadline_seconds,
+                )
+                raise
+            wait = min(delay, remaining)
+            logger.warning(
+                "Database not accepting connections yet (attempt %d, %s); "
+                "retrying in %.1fs.",
+                attempt,
+                type(exc).__name__,
+                wait,
+            )
+            await sleep(wait)
+            delay = min(delay * 2, CONNECT_MAX_DELAY_SECONDS)
+            attempt += 1
+
+
 async def _run(database_url: str, bootstrap: bool, bootstrap_exclude: set[str]) -> int:
-    conn = await asyncpg.connect(database_url)
+    conn = await _connect(database_url)
     try:
         # Serialize concurrent invocations via Postgres advisory lock.
         # pg_advisory_lock blocks until the lock is acquired; if a

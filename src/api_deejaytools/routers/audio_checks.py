@@ -14,9 +14,16 @@ answer carries the AI result, with every standard rule unmeasured.
 The standard itself (``GET /v1/audio-checks/standard``) is public, so the web
 app publishes it from the standard file rather than a copy.
 
-Every check is kept in ``audio_checks`` (migration 037) as history, and never
-listed back. Files and links together are counted per user in
-``rate_limit_windows``, a file when its first chunk arrives; a user also has
+An uploaded song (``POST /v1/audio-checks/songs/{id}``): its owner, or an
+admin, checks its stored file again, replacing its check in
+song_audio_checks. A song waits a configured number of hours after its last
+check, and one is checked at a time. The limits are public
+(``GET /v1/audio-checks/limits``), so the web app shows them as configured.
+
+Every file and link check is kept in ``audio_checks`` (migration 037) as
+history, and never listed back. Files, links and re-checks together are
+counted per user in ``rate_limit_windows``, a file when its first chunk
+arrives; a user also has
 a bounded number of file checks in progress.
 """
 
@@ -29,8 +36,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
@@ -39,13 +48,25 @@ from ..auth import Caller, require_scope
 from ..clock import now_ms
 from ..config import get_settings
 from ..database import get_db_session
-from ..errors import Envelope, ErrorResponse, api_error, bad_request, success
+from ..errors import (
+    Envelope,
+    ErrorCode,
+    ErrorResponse,
+    api_error,
+    bad_request,
+    success,
+)
 from ..middleware import PostgresWindows
-from ..models import AudioCheckRecord, SongAudioCheck
+from ..models import AudioCheckRecord, Song, SongAudioCheck
 from ..services import audio_checks
 from ..services.audio_format import detect_audio_format, extension_for
 from ..services.music_links import LINK_MAX, parse_link
-from ..song_audio_checks import AudioCheckData, audio_check_wire
+from ..song_audio_checks import (
+    AudioCheckData,
+    audio_check_wire,
+    can_read_every_audio_check,
+    recheck_wait_ms,
+)
 from ..validation import FILENAME_MAX
 from ..zod_coerce import js_trim
 from .song_uploads import (
@@ -123,6 +144,38 @@ class StandardResponse(Envelope[StandardData]):
     data: StandardData = Field(..., description="The standard.")
 
 
+class LimitsData(BaseModel):
+    """How many checks a user may make, and how often a song may be re-checked."""
+
+    checks_per_day: int = Field(
+        ...,
+        description=(
+            "Checks a user may make a day: files, links and song re-checks together."
+        ),
+    )
+    recheck_wait_hours: int = Field(
+        ..., description="Hours after its last check before a song can be re-checked."
+    )
+
+
+class LimitsResponse(Envelope[LimitsData]):
+    """The audio check limits."""
+
+    data: LimitsData = Field(..., description="The limits.")
+
+
+class RecheckBody(BaseModel):
+    """A re-check of an uploaded song."""
+
+    ai_detection_opt_out: bool = Field(
+        ...,
+        description=(
+            "true to leave SH Labs' AI detection out. Replaces the song's "
+            "stored choice."
+        ),
+    )
+
+
 class LinkCheckBody(BaseModel):
     """A song to check, given as a link."""
 
@@ -158,6 +211,11 @@ async def _take_check(user_id: str) -> JSONResponse | None:
             }
         },
     )
+
+
+async def _give_back_check(user_id: str) -> None:
+    """Uncount a check taken by ``_take_check`` that was then not made."""
+    await _windows.give_back(f"audio-checks:{user_id}")
 
 
 async def _keep(session: AsyncSession, record: AudioCheckRecord) -> None:
@@ -206,9 +264,10 @@ def _extension(original: str | None, head: bytes) -> str | None:
         "current standard, with SH Labs' AI detection unless "
         "ai_detection_opt_out is true (not sent at all when it is left out). "
         "The file is then deleted; the check is kept as history, never listed "
-        "back. 5 checks a day per user by default "
-        "(DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY), files and links together; 2 file "
-        "checks in progress at once. Requires deejaytools.songs.write."
+        "back. Counted against DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY checks a day "
+        "per user, with link checks and song re-checks (GET "
+        "/v1/audio-checks/limits); 2 file checks in progress at once. "
+        "Requires deejaytools.songs.write."
     ),
     responses={
         200: {
@@ -396,7 +455,7 @@ async def check_audio(
             checked_at=row.checked_at,
         ),
     )
-    return success(audio_check_wire(row))
+    return success(audio_check_wire(row, song=False))
 
 
 @router.get(
@@ -446,9 +505,9 @@ async def get_audio_standard() -> dict[str, Any]:
         "Sent to SH Labs' AI detection as SH Labs takes it (spotifyTrackId, "
         "isrc or audioUrl); the API never fetches it. Answers the check with "
         "the AI result and every standard rule unmeasured, since the file is "
-        "not measured. Counted with file checks: 5 a day per user by default. "
-        "The check "
-        "is kept as history, never listed back. Requires "
+        "not measured. Counted with file checks and song re-checks against "
+        "DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY (GET /v1/audio-checks/limits). The "
+        "check is kept as history, never listed back. Requires "
         "deejaytools.songs.write."
     ),
     responses={
@@ -495,4 +554,123 @@ async def check_audio_link(
         ai_error=ai.error,
         checked_at=checked_at,
     )
+    return success(audio_check_wire(row, song=False))
+
+
+@router.get(
+    "/limits",
+    response_model=LimitsResponse,
+    summary="The audio check limits",
+    description=(
+        "How many checks a user may make a day (files, links and song "
+        "re-checks together) and how many hours after its last check a song "
+        "can be checked again, as this API is configured. Intentionally "
+        "public: the web app shows them before sign-in."
+    ),
+)
+async def get_audio_check_limits() -> dict[str, Any]:
+    """The audio check limits. Intentionally public."""
+    settings = get_settings()
+    return success(
+        {
+            "checks_per_day": settings.DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY,
+            "recheck_wait_hours": settings.DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS,
+        }
+    )
+
+
+def _when(ms: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ms / 1000))
+
+
+@router.post(
+    "/songs/{id}",
+    response_model=AudioCheckResponse,
+    summary="Check an uploaded song again",
+    description=(
+        "Body { ai_detection_opt_out }. Measures the song's stored file "
+        "again (it is never changed) and asks SH Labs' AI detection again "
+        "unless ai_detection_opt_out is true; the choice replaces the song's "
+        "stored one. The new check replaces the song's check and is answered "
+        "with recheck_after set. For the song's owner, and for any song when "
+        "the caller's roles carry deejaytools.audio-checks.read. A song can "
+        "be checked again DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS after its "
+        "last check, for everyone (409 RECHECK_TOO_SOON); not while it is "
+        "being checked (409 CHECK_IN_PROGRESS). Counted against the caller's "
+        "DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY with file and link checks (GET "
+        "/v1/audio-checks/limits). Requires deejaytools.songs.write."
+    ),
+    responses={
+        400: {"model": ErrorResponse, "description": "The song has no file yet."},
+        401: {"model": ErrorResponse, "description": "Missing or invalid token."},
+        403: {"model": ErrorResponse, "description": "Lacks the scope."},
+        404: {
+            "model": ErrorResponse,
+            "description": "No such song the caller can check.",
+        },
+        409: {"model": ErrorResponse, "description": "Too soon, or being checked."},
+        429: {"model": ErrorResponse, "description": "Too many checks today."},
+    },
+)
+async def recheck_song(
+    body: RecheckBody,
+    id: str = PathParam(..., description="Song id."),
+    caller: Caller = Depends(require_scope("deejaytools.songs.write")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Check an uploaded song again."""
+    song = (
+        await session.execute(
+            select(Song).where(Song.id == id, Song.deleted_at.is_(None)).limit(1)
+        )
+    ).scalar_one_or_none()
+    if song is None or (
+        song.user_id != caller.user_id
+        and not await can_read_every_audio_check(session, caller)
+    ):
+        raise api_error(404, ErrorCode.NOT_FOUND, "Song not found")
+    if song.drive_file_id is None:
+        raise bad_request("This song has no file to check yet.")
+
+    wait_ms = recheck_wait_ms()
+    last = (
+        await session.execute(
+            select(SongAudioCheck.checked_at).where(SongAudioCheck.song_id == song.id)
+        )
+    ).scalar_one_or_none()
+    if last is not None and now_ms() < last + wait_ms:
+        raise api_error(
+            409,
+            ErrorCode.RECHECK_TOO_SOON,
+            f"This song can be checked again after {_when(last + wait_ms)}.",
+        )
+
+    # One check of a song at a time: the song's window lets one through per
+    # wait, so a second request while it is checked is refused.
+    song_key = f"audio-recheck:{song.id}"
+    if await _windows.take(song_key, 1, wait_ms / 1000, time.time()) is not None:
+        raise api_error(
+            409, ErrorCode.CHECK_IN_PROGRESS, "This song is already being checked."
+        )
+    refused = await _take_check(caller.user_id)
+    if refused is not None:
+        await _windows.give_back(song_key)
+        return refused
+
+    song_id = song.id
+    song.ai_detection_opt_out = body.ai_detection_opt_out
+    try:
+        await session.commit()
+        await audio_checks.check_song(session, song)
+    except Exception:
+        await _windows.give_back(song_key)
+        await _give_back_check(caller.user_id)
+        raise
+    row = (
+        await session.execute(
+            select(SongAudioCheck)
+            .where(SongAudioCheck.song_id == song_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     return success(audio_check_wire(row))

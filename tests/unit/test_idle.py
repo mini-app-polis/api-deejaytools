@@ -82,7 +82,10 @@ def test_the_engine_keeps_no_connections_when_sleeping_is_on(
 ) -> None:
     on = _settings(monkeypatch, ENVIRONMENT="development")
     monkeypatch.setattr(database, "get_settings", lambda: on)
-    assert database._pool_options() == {"poolclass": NullPool}
+    options = database._pool_options("postgresql://user@localhost/db")
+    assert options["poolclass"] is NullPool
+    # Each connect waits out a database that is waking too.
+    assert options["async_creator"].func is database.connect_waking
 
 
 def test_the_engine_pools_where_sleeping_is_off(
@@ -90,8 +93,9 @@ def test_the_engine_pools_where_sleeping_is_off(
 ) -> None:
     off = _settings(monkeypatch, ENVIRONMENT="production")
     monkeypatch.setattr(database, "get_settings", lambda: off)
-    options = database._pool_options()
+    options = database._pool_options("postgresql://user@localhost/db")
     assert "poolclass" not in options
+    assert "async_creator" not in options
     assert options["pool_size"] == 8
 
 

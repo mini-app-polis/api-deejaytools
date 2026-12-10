@@ -336,6 +336,22 @@ class PostgresWindows(WindowStore):
             return None
         return max(1, math.ceil(start + window - now))
 
+    _GIVE_BACK = text(
+        "UPDATE rate_limit_windows SET count = count - 1 WHERE key = :key AND count > 0"
+    )
+
+    async def give_back(self, key: str) -> None:
+        """Uncount one request taken against ``key`` in its current window,
+        for one that was let through but then not done. Never raises: if
+        the database cannot be reached the count stands."""
+        try:
+            async with self._engine().begin() as conn:
+                await conn.execute(self._GIVE_BACK, {"key": key})
+        except Exception as exc:  # noqa: BLE001 - best effort, logged
+            logger.warning(
+                with_log_prefix(LOG_WARNING, f"rate_limit_store_unavailable: {exc!r}")
+            )
+
 
 class RateLimitMiddleware:
     """Fixed window per caller on /v1/*: 300 requests a minute, and for the

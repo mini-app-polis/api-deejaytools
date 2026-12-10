@@ -148,13 +148,22 @@ class Settings(BaseSettings):
         default=None,
         description="This API's public address, such as https://api.deejaytools.com.",
     )
-    # Checks a user may make a day on the Check a song page, files and links
-    # together (ADR-0019). Development sets it high: its contract and e2e
+    # Checks a user may make a day, files and links on the Check a song page
+    # and re-checks of uploaded songs together (ADR-0019). Development sets it high: its contract and e2e
     # suites check songs as the same test users on every run.
     DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY: int = Field(
-        default=5,
+        default=3,
         ge=1,
-        description="Checks a user may make a day on the Check a song page.",
+        description=(
+            "Checks a user may make a day: files and links on the Check a "
+            "song page and re-checks of uploaded songs, together."
+        ),
+    )
+    # How long after its last check an uploaded song can be checked again.
+    DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS: int = Field(
+        default=24,
+        ge=1,
+        description="Hours after its last check before a song can be re-checked.",
     )
 
     @property
