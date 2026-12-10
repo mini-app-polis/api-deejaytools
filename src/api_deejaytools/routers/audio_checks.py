@@ -131,6 +131,7 @@ async def check_audio(
     caller: Caller = Depends(require_scope("deejaytools.songs.write")),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
+    """Take one chunk of a file to check; on the last, answer the check."""
     asyncio.get_running_loop().run_in_executor(None, _sweep_stale)
     form = await request.form(max_part_size=MAX_CHUNK_BYTES * 2)
     upload_id = js_trim(_text(form, "upload_id") or "")
