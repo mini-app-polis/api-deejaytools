@@ -58,6 +58,30 @@ def test_any_other_web_address_is_an_audio_url_sent_as_typed(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
+    [
+        "https://example.com/open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3",
+        "https://open.spotify.com.example.com/album/1DFixLWuPkv3KT3TnV35m3",
+        "https://example.com/?next=open.spotify.com",
+    ],
+)
+def test_spotify_is_judged_by_the_host_not_by_the_text(text: str) -> None:
+    assert parse_link(text) == MusicLink("url", text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://OPEN.SPOTIFY.COM/playlist/37i9dQZF1DXcBWIGoYBM5M",
+        "https://play.spotify.com/album/1DFixLWuPkv3KT3TnV35m3",
+        "https://spotify.com/",
+    ],
+)
+def test_any_spotify_page_that_is_not_a_track_is_refused(text: str) -> None:
+    assert parse_link(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
     ["", "   ", "my song", "ftp://example.com/a.mp3", "https://", "USRC1760783"],
 )
 def test_anything_else_is_not_a_link(text: str) -> None:
