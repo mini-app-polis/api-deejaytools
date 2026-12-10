@@ -47,6 +47,7 @@ async def get_audio_check_file(
     token: str = Path(..., min_length=16, max_length=128),
     session: AsyncSession = Depends(get_db_session),
 ) -> Response:
+    """Serve the file the link with ``token`` was made for; 404 otherwise."""
     target = await resolve_link(session, token)
     if target is None:
         raise not_found("File")
@@ -88,5 +89,6 @@ async def get_named_audio_check_file(
     filename: str = Path(..., max_length=64),
     session: AsyncSession = Depends(get_db_session),
 ) -> Response:
+    """Serve the link's file at a URL that names its format, for SH Labs."""
     del filename  # names the format for SH Labs; the token decides the file
     return await get_audio_check_file(token=token, session=session)
