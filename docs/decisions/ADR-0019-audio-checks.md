@@ -99,6 +99,17 @@ loudness and true peak (ITU-R BS.1770, EBU Tech 3342). The API's image
 installs FFmpeg (docs/OPERATIONS.md, "FFmpeg"). Measuring runs in a worker
 thread on a temporary file, never in the request path of a song upload.
 
+### Waveforms come from the same pass (amended December 2026)
+
+My Content draws each song's waveform from peaks computed when the song is
+measured, by a second output of the same `ffmpeg` decode, and stored with
+its check. The web app never downloads or decodes audio for it. The peaks
+are shown to the same people as the check, its owner and admins. Their
+count is a setting (`DEEJAYTOOLS_WAVEFORM_PEAKS`). Songs measured before
+are filled in by a scheduler backfill that runs only the waveform's decode:
+it is not a check, never calls SH Labs and never counts against anyone's
+checks.
+
 ## Consequences
 
 - A song that misses the standard is still accepted everywhere; nothing

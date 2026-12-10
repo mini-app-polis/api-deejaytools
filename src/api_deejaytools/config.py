@@ -166,6 +166,17 @@ class Settings(BaseSettings):
         description="Hours after its last check before a song can be re-checked.",
     )
 
+    # How many peaks a song's waveform has: values the web app draws on My
+    # Content, computed when the song is measured (docs/AUDIO-CHECKS.md). A
+    # change applies to songs measured after it; stored waveforms keep the
+    # count they were measured with.
+    DEEJAYTOOLS_WAVEFORM_PEAKS: int = Field(
+        default=200,
+        ge=16,
+        le=2000,
+        description="Peaks in each song's waveform, computed when it is measured.",
+    )
+
     @property
     def ai_detection(self) -> tuple[str, str] | None:
         """``(api_key, public_url)`` when AI detection is configured, the

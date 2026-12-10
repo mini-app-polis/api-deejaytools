@@ -58,6 +58,35 @@ does not affect the other measurements.
   Tech 3342. Integrated loudness is in LUFS, true peak in dBTP, short-term
   loudness in LUFS over three-second windows.
 
+## Waveforms
+
+Each uploaded song's waveform is drawn on My Content from peaks stored with
+its check, so the web app never downloads or decodes audio to draw it. The
+peaks come from the same `ffmpeg` pass as the loudness: FFmpeg decodes the
+file once and feeds both the `ebur128` filter and a second output that
+writes the audio as 8 kHz mono PCM, which is reduced to
+`DEEJAYTOOLS_WAVEFORM_PEAKS` numbers (docs/OPERATIONS.md): each the loudest
+sample of one equal stretch of the song, from 0 to 1 of full scale, in play
+order. They are not normalised, so a quiet song draws quiet. They are stored
+in `song_audio_checks.waveform_peaks` and served as the song's
+`audio_check.waveform_peaks` (docs/API.md), to the same people as the rest
+of the check: its owner and admins. A song with none reads null: the web
+app shows no waveform for it, not an error. A Check a song answer has none.
+
+A re-check measures the song again and replaces its waveform with the rest.
+A waveform that cannot be read never makes the check an error; the
+measurements stand without it.
+
+Songs measured before waveforms were kept get theirs from the scheduler's
+waveform backfill (`song_waveforms.backfill_waveforms`), one song a tick
+after the audio check: it downloads the stored file and runs only the
+waveform's decode. It is not a check: it never calls SH Labs, never changes
+the measurements, the AI result or `checked_at` (so `recheck_after` stays),
+and never counts against anyone's checks. A song whose check failed is left
+to that check's own retry. A file whose waveform cannot be read is tried
+again a day later. A new `DEEJAYTOOLS_WAVEFORM_PEAKS` applies to songs
+measured after it; stored waveforms keep their count.
+
 ## Measurements and results
 
 Measurements are stored as measured. A result is worked out from them and
