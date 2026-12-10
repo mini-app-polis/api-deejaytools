@@ -156,3 +156,31 @@ async def test_a_long_window_outlives_the_minute_limiters_pruning(
         == 0
     )
     await worker.aclose()
+
+
+async def test_a_count_given_back_frees_its_place(db: asyncpg.Connection) -> None:
+    clock = Clock()
+    store = PostgresWindows()
+    assert await store.take("audio-recheck:s1", 1, 60, clock.now) is None
+    assert await store.take("audio-recheck:s1", 1, 60, clock.now) is not None
+
+    await store.give_back("audio-recheck:s1")
+    await store.give_back("audio-recheck:s1")
+    await store.give_back("no-such-key")
+
+    assert (
+        await db.fetchval(
+            "SELECT count FROM rate_limit_windows WHERE key = 'audio-recheck:s1'"
+        )
+        == 0
+    )
+    assert await store.take("audio-recheck:s1", 1, 60, clock.now) is None
+
+
+async def test_giving_back_to_an_unreachable_store_never_raises(
+    db: asyncpg.Connection,
+) -> None:
+    def broken() -> AsyncEngine:
+        raise OSError("database down")
+
+    await PostgresWindows(engine=broken).give_back("audio-recheck:s1")

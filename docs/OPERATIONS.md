@@ -195,13 +195,17 @@ The same files are sent to SH Labs' AI music detection (ADR-0019). SH Labs
 fetches each file from a link on this API that expires after ten minutes
 (`GET /v1/audio-check-files/{token}/audio.{extension}`), so it needs the API's public
 address. An SH Labs error is logged as `ai_detection_failed`, with its answer.
-Two settings, in Doppler for each environment:
+The settings, in Doppler for each environment:
 
 | Setting | What it is |
 |---------|------------|
 | `SHLABS_API_KEY` | The SH Labs API key, one per environment |
 | `DEEJAYTOOLS_API_PUBLIC_URL` | This API's address: `https://api.deejaytools.com` in production, `https://api-dev.deejaytools.com` in development |
-| `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` | Checks a user may make a day on the Check a song page, files and links together. 5 unless set; development sets 200, since its contract and e2e suites check songs as the same test users on every run |
+| `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` | Checks a user may make a day: files and links on the Check a song page and re-checks of uploaded songs, together. 3 unless set; development sets 200, since its contract and e2e suites check songs as the same test users on every run |
+| `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS` | Hours after its last check before an uploaded song can be checked again, for admins too. 24 unless set |
+
+The web app shows both as configured (`GET /v1/audio-checks/limits`): change
+them here, never in the web app.
 
 With either unset, files are measured as usual and their AI result is "not
 configured". An SH Labs error is kept as the AI result's error and never
@@ -220,6 +224,21 @@ boots it again on the next request, which waits for the boot and may get a
 - once a worker has had no request for 3 minutes, its scheduler skips its
   passes and its cache bus closes its connection; the next request makes
   both carry on, and the bus drops the worker's cache when it reconnects.
+
+The database may be asleep too, and refuses connections for a few seconds
+while it boots. Every connect that may meet it waits it out, retrying
+refused, reset and timed-out connections and Postgres' "starting up"
+refusal (waiting 0.5 seconds, doubling to 5, each attempt limited to 10),
+and failing at once on anything else, such as a wrong password:
+
+- at boot, the migration runner and the principal backfill
+  (`scripts/apply_migrations.py` and `scripts/backfill_principals.py`, up to
+  60 seconds each), so a boot that wakes the database does not exit and cost
+  a restart;
+- where sleeping is on, each connection the engine opens (`connect_waking`
+  in `src/api_deejaytools/database.py`, up to 30 seconds), so the request
+  that wakes it waits rather than failing. Production's pool connects as
+  before.
 
 It is on when `SLEEP_WHEN_IDLE` is unset and `ENVIRONMENT` is
 `development`, and `SLEEP_WHEN_IDLE` turns it on or off anywhere. Production

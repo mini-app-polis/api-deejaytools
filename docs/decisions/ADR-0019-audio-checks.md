@@ -52,6 +52,11 @@ A song's audio check is shown to the song's owner and to admins. Event
 staff do not see it: the check is advice to the dancer, not a judgement the
 event acts on.
 
+The owner and admins can also check an uploaded song again (amended
+December 2026). A re-check counts against the caller's daily checks, and a
+song waits a configured number of hours after its last check, admins too,
+so SH Labs is not asked about the same file over and over.
+
 ### Any signed-in user can check a file before uploading
 
 A signed-in user can check a file without uploading it as a song. The file

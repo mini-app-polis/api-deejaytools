@@ -76,14 +76,15 @@ that cannot be downloaded or measured is stored with its error, and checked
 again a day later; so is one whose AI result failed or was not configured.
 
 The AI detection choice is made per upload (`ai_detection_opt_out` on
-`POST /v1/songs/upload/chunk`). A song uploaded before the choice was
-offered is never sent; its AI result is "not asked".
+`POST /v1/songs/upload/chunk`), and again on a re-check, which replaces it.
+A song uploaded before the choice was offered is not sent until it is
+re-checked; its AI result is "not asked".
 
 ## Checking a song before uploading it
 
-Signed-in users check a song on the web app's Check a song page, five times
-a day by default (`DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY`), files and links
-together. A file (`POST /v1/audio-checks`) is
+Signed-in users check a song on the web app's Check a song page,
+`DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` times a day (docs/OPERATIONS.md), files,
+links and song re-checks together. A file (`POST /v1/audio-checks`) is
 measured and judged like a stored song, sent to SH Labs, answered and
 deleted. A link (`POST /v1/audio-checks/link`), for a song there is no file
 for yet, is a Spotify track link, an ISRC or a direct audio URL: SH Labs
@@ -94,6 +95,23 @@ opt-out: sending the song to SH Labs is its purpose, and it says so.
 Every check is kept in `audio_checks` (docs/SCHEMA.md) indefinitely, with
 who checked, what (the file's name or the link), the measurements and the
 AI result. Nothing lists them back to the user.
+
+## Checking an uploaded song again
+
+A song's owner, and an admin, can check an uploaded song again from its
+audio check dialog (`POST /v1/audio-checks/songs/{id}`), whether it was
+checked before or not, for instance to ask SH Labs again after a failed
+answer or with a changed choice. The stored file is measured again and
+never changed, the AI question is asked again and the answer replaces the
+song's stored choice, and the new check replaces the song's check.
+
+A re-check counts against the caller's day with the Check a song page's
+checks. A song can be checked again `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`
+after its last check, by the scheduler or by a re-check, admins included;
+until then the dialog says when (`recheck_after` on song reads). A song is
+checked once at a time. Both limits are served publicly
+(`GET /v1/audio-checks/limits`), so the web app never writes a number of its
+own.
 
 ## Publishing the standard
 

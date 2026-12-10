@@ -35,6 +35,7 @@ noted:
     GET  /v1/events/{id}/divisions
     GET  /v1/event-purchases/offer
     GET  /v1/audio-checks/standard
+    GET  /v1/audio-checks/limits
     GET  /v1/sessions               a credential is read, never required
     GET  /v1/sessions/{id}          a credential is read, never required
     GET  /v1/queue/{session_id}/active

@@ -216,6 +216,9 @@ UPDATE_PERMISSIONS=1 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:
 - `scripts/backfill_principals.py` runs next, on every deploy: it writes this
   environment's issuer row, makes every `users` row a principal, and grants
   each `deejaytools-dancer`. It never grants `deejaytools-admin`. Idempotent.
+- Both scripts wait up to 60 seconds for a database that is still waking
+  from sleep or restarting, and fail at once on any other connect error
+  (docs/OPERATIONS.md, "Sleeping when idle").
 
 **First deploy against an existing database** (once per environment): set
 `BOOTSTRAP_MIGRATIONS=true` and `BOOTSTRAP_EXCLUDE` to every migration after

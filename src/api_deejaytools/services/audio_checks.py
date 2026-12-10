@@ -394,12 +394,15 @@ async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
     )
     checked = 0
     for song in songs:
-        await _check_song(db, song)
+        await check_song(db, song)
         checked += 1
     return checked
 
 
-async def _check_song(db: AsyncSession, song: Song) -> None:
+async def check_song(db: AsyncSession, song: Song) -> None:
+    """Check one song now and store the result, replacing its check. The
+    stored file is downloaded, never changed. Never raises for the file:
+    one that cannot be downloaded or measured is stored with its error."""
     extension: str | None = None
     try:
         data = await drive.download_file(str(song.drive_file_id))

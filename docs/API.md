@@ -734,7 +734,7 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 **Response:** chunks before the last: `{ received: true, complete: false }`. The final chunk: the check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)) with `status` `checked`.
 
-**Limits:** 5 checks a day per user by default (`DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY`, docs/OPERATIONS.md), files and links together, counted in `rate_limit_windows` when a file check's first chunk arrives (**429** `RATE_LIMITED`, with `Retry-After`); 2 file checks in progress at once (**429** `TOO_MANY_CHECKS`); the file at most 110 MB, as for song uploads. A check's staging untouched for an hour is swept.
+**Limits:** `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` checks a day per user (docs/OPERATIONS.md, [GET /v1/audio-checks/limits](#get-v1audio-checkslimits)), files, links and song re-checks together, counted in `rate_limit_windows` when a file check's first chunk arrives (**429** `RATE_LIMITED`, with `Retry-After`); 2 file checks in progress at once (**429** `TOO_MANY_CHECKS`); the file at most 110 MB, as for song uploads. A check's staging untouched for an hour is swept.
 
 **Errors:** **400** for an invalid field (`Invalid upload_id`, `Invalid chunk_index`, `Invalid total_chunks (max 30)`, `chunk_index out of range`, `Missing chunk field`, `Invalid total_bytes`, `ai_detection_opt_out must be true or false`), `File exceeds 100 MB limit`, a file that arrived short of `total_bytes`, or one that is not audio ("This file could not be read as audio. ..."); **409** `CHUNK_MISSING` when the final chunk arrives without the others.
 
@@ -756,9 +756,31 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 **Response:** the check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)) with `status` `checked`, the AI result, and every standard rule `unmeasured`: the file itself is not measured. `ai.status` is `not_configured` without an SH Labs key.
 
-**Limits:** counted with file checks: 5 a day per user by default (**429** `RATE_LIMITED`, with `Retry-After`). A link that is refused is not counted.
+**Limits:** counted with file checks and song re-checks against `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` (**429** `RATE_LIMITED`, with `Retry-After`). A link that is refused is not counted.
 
 **Errors:** **400** for a missing or too long `link`, or one that is none of the three, an album or playlist link included ("Give a Spotify track link, an ISRC or a direct link to an audio file.").
+
+### GET /v1/audio-checks/limits
+
+**Auth:** none: intentionally public (API-008, listed in `auth.py`). The web app shows the limits on the Check a song page.
+
+**Purpose:** The audio check limits as this API is configured (docs/OPERATIONS.md), so the web app never writes a number of its own.
+
+**Response:** `{ checks_per_day, recheck_wait_hours }`: `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` and `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`.
+
+### POST /v1/audio-checks/songs/{id}
+
+**Auth:** `deejaytools.songs.write`, for the song's owner; for any song when the caller's roles carry `deejaytools.audio-checks.read` (the admin role's). Anyone else, the song's linked partner included, gets **404**.
+
+**Purpose:** Check an uploaded song again ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)), whether it was checked before or not. The stored file is downloaded from Drive, never changed, measured and judged as the scheduler does, and sent to SH Labs unless the caller opts out. The new check replaces the song's `song_audio_checks` row.
+
+**Request body:** JSON `{ ai_detection_opt_out }`: a boolean. It replaces the song's stored choice.
+
+**Response:** the new check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)), with `recheck_after` set.
+
+**Limits:** a song can be checked again `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS` after its last check, by the scheduler or a re-check, for admins too (**409** `RECHECK_TOO_SOON`, saying when). One check of a song at a time (**409** `CHECK_IN_PROGRESS`). Counted against the caller's `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` with file and link checks (**429** `RATE_LIMITED`, with `Retry-After`); a refused re-check is not counted.
+
+**Errors:** **400** when the song has no file yet ("This song has no file to check yet."); **404** for a missing or deleted song, or one the caller cannot check.
 
 ---
 
@@ -3105,6 +3127,7 @@ Bypasses check-in time window.
 | `rules[]` | Each rule that applies: `rule_id`, `label`, `status` (`pass`, `flag`, `unmeasured`), `severity`, `check`, `measured`, and the standard's `value`, `tolerance` and `unit` |
 | `measurements` | What was measured, as measured |
 | `ai` | SH Labs' AI detection as it reported it: `status` (`checked`, `opted_out`, `not_asked`, `not_configured`, `error`), `response`, `error`. Information, never a flag |
+| `recheck_after` | When the song can be checked again ([POST /v1/audio-checks/songs/{id}](#post-v1audio-checkssongsid)), epoch ms: its last check plus `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`. Null when not checked yet, and on a Check a song answer |
 
 ---
 

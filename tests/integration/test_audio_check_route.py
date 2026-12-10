@@ -221,7 +221,8 @@ async def test_checks_are_limited_per_user_a_day(
 
     assert res.status_code == 429
     assert res.json()["error"]["code"] == "RATE_LIMITED"
-    assert "5 songs a day" in res.json()["error"]["message"]
+    per_day = get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY
+    assert f"{per_day} songs a day" in res.json()["error"]["message"]
     assert int(res.headers["Retry-After"]) > 60 * 60
     assert (await _check(client, bob, tone, parts=1)).status_code == 200
 

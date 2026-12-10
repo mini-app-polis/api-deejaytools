@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .audio_standard import Measurements, evaluate, load_standard
 from .auth import Caller
+from .config import get_settings
 from .models import SongAudioCheck
 
 READ_SCOPE = "deejaytools.audio-checks.read"
@@ -86,6 +87,14 @@ class AudioCheckData(BaseModel):
         default_factory=dict, description="What was measured, as measured."
     )
     ai: AudioCheckAi | None = Field(None, description="SH Labs' AI detection.")
+    recheck_after: int | None = Field(
+        None,
+        description=(
+            "For an uploaded song: when it can be checked again, epoch ms "
+            "(its last check plus DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS). Null "
+            "when it has not been checked yet, and on a Check a song answer."
+        ),
+    )
 
 
 MEASURED = (
@@ -117,13 +126,26 @@ async def can_read_every_audio_check(db: AsyncSession, caller: Caller) -> bool:
     return found.first() is not None
 
 
-def audio_check_wire(row: SongAudioCheck | None) -> dict[str, Any]:
-    """One song's check, judged against the current standard."""
+def recheck_wait_ms() -> int:
+    """How long after its last check a song can be checked again, in ms."""
+    return get_settings().DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS * 60 * 60 * 1000
+
+
+def audio_check_wire(
+    row: SongAudioCheck | None, *, song: bool = True
+) -> dict[str, Any]:
+    """One check, judged against the current standard. ``song`` is false
+    for a Check a song answer, which is never checked again."""
     standard = load_standard()
     if row is None:
         return AudioCheckData(
             status="pending", standard_version=standard.version
         ).model_dump()
+    recheck_after = (
+        row.checked_at + recheck_wait_ms()
+        if song and row.checked_at is not None
+        else None
+    )
     measurements = {name: getattr(row, name) for name in MEASURED}
     ai = AudioCheckAi(
         status=row.ai_status, response=row.ai_response, error=row.ai_error
@@ -136,6 +158,7 @@ def audio_check_wire(row: SongAudioCheck | None) -> dict[str, Any]:
             standard_version=standard.version,
             measurements=measurements,
             ai=ai,
+            recheck_after=recheck_after,
         ).model_dump()
     evaluation = evaluate(
         Measurements(
@@ -173,6 +196,7 @@ def audio_check_wire(row: SongAudioCheck | None) -> dict[str, Any]:
         ],
         measurements=measurements,
         ai=ai,
+        recheck_after=recheck_after,
     ).model_dump()
 
 

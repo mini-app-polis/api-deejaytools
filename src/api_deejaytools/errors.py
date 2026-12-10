@@ -64,6 +64,8 @@ class ErrorCode:
     CLIENT_CLOSED_REQUEST = "CLIENT_CLOSED_REQUEST"
     INTERNAL = "INTERNAL"
     EMAIL_BELONGS_TO_ANOTHER_ACCOUNT = "EMAIL_BELONGS_TO_ANOTHER_ACCOUNT"
+    RECHECK_TOO_SOON = "RECHECK_TOO_SOON"
+    CHECK_IN_PROGRESS = "CHECK_IN_PROGRESS"
 
 
 #: The error envelope every failure answers with: the fleet's shared model
