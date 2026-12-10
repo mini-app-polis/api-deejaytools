@@ -441,10 +441,10 @@ async def test_a_temporary_file_is_gone_after_the_check(
     seen: list[Path] = []
     real = audio_checks.measure
 
-    async def spy(path: Path) -> audio_checks.AudioMeasurement:
+    async def spy(path: Path, **kwargs: Any) -> audio_checks.AudioMeasurement:
         seen.append(path)
         assert path.is_file()
-        return await real(path)
+        return await real(path, **kwargs)
 
     monkeypatch.setattr(audio_checks, "measure", spy)
     alice = await person("alice")

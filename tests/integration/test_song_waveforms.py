@@ -136,6 +136,8 @@ async def test_a_measured_song_gets_its_waveform_and_nothing_else_changes(
     files["f1"] = tone
     await _measured(db, alice.id, "s1", file_id="f1")
     before = await _row(db, "s1")
+    windows = await db.fetchval("SELECT count(*) FROM rate_limit_windows")
+    checks = await db.fetchval("SELECT count(*) FROM audio_checks")
 
     assert await song_waveforms.backfill_waveforms(session) == 1
 
@@ -148,9 +150,10 @@ async def test_a_measured_song_gets_its_waveform_and_nothing_else_changes(
     for column in ("codec", "integrated_lufs", "ai_status", "ai_response"):
         assert after[column] == before[column], column
     assert after["checked_at"] == CHECKED_AT
-    # Never counted against anyone's daily checks.
-    assert await db.fetchval("SELECT count(*) FROM rate_limit_windows") == 0
-    assert await db.fetchval("SELECT count(*) FROM audio_checks") == 0
+    # Never counted against anyone's daily checks: setting up the user may
+    # count a request, so compare with the counts before the backfill.
+    assert await db.fetchval("SELECT count(*) FROM rate_limit_windows") == windows
+    assert await db.fetchval("SELECT count(*) FROM audio_checks") == checks
 
 
 async def test_one_song_a_tick_newest_first_and_only_those_that_need_one(
