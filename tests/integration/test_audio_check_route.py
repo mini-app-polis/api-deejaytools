@@ -539,3 +539,26 @@ async def test_the_days_limit_is_a_setting(
     ]
 
     assert codes == [200, 200, 429]
+
+
+async def test_the_standard_is_public_and_comes_from_the_standard_file(
+    client: httpx.AsyncClient,
+) -> None:
+    from api_deejaytools.audio_standard import load_standard
+
+    standard = load_standard()
+
+    res = await client.get("/v1/audio-checks/standard")
+
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert (data["version"], data["name"]) == (standard.version, standard.name)
+    assert [f["id"] for f in data["formats"]] == [f.id for f in standard.formats]
+    assert [r["id"] for r in data["rules"]] == [r.id for r in standard.rules]
+    for served, rule in zip(data["rules"], standard.rules, strict=True):
+        assert served["check"] == rule.check
+        assert served["value"] == getattr(rule, "value", None)
+        assert served["tolerance"] == getattr(rule, "tolerance", None)
+        assert served["unit"] == getattr(rule, "unit", None)
+    wav = next(f for f in data["formats"] if f["id"] == "wav")
+    assert (wav["kind"], wav["extensions"]) == ("lossless", ["wav"])

@@ -11,6 +11,9 @@ A link (``POST /v1/audio-checks/link``): a Spotify track, an ISRC or a direct
 audio URL, sent to SH Labs as it takes it and never fetched by the API. The
 answer carries the AI result, with every standard rule unmeasured.
 
+The standard itself (``GET /v1/audio-checks/standard``) is public, so the web
+app publishes it from the standard file rather than a copy.
+
 Every check is kept in ``audio_checks`` (migration 037) as history, and never
 listed back. Files and links together are counted per user in
 ``rate_limit_windows``, a file when its first chunk arrives; a user also has
@@ -31,6 +34,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
+from ..audio_standard import load_standard
 from ..auth import Caller, require_scope
 from ..clock import now_ms
 from ..config import get_settings
@@ -73,6 +77,50 @@ class AudioCheckResponse(Envelope[AudioCheckData]):
     """A file's check; with the final chunk only."""
 
     data: AudioCheckData = Field(..., description="The check.")
+
+
+class StandardFormat(BaseModel):
+    """A file format the standard knows."""
+
+    id: str = Field(..., description="The format's id, such as wav or mp3.")
+    kind: str = Field(..., description="lossless or lossy.")
+    extensions: list[str] = Field(
+        ..., description="Its file extensions, lower case, without the dot."
+    )
+
+
+class StandardRule(BaseModel):
+    """One rule of the standard: what it checks and against what."""
+
+    id: str = Field(..., description="The rule's id, as in a check's rule_id.")
+    label: str = Field(..., description="Its name for people.")
+    applies_to: str = Field(..., description="all, lossless or lossy files.")
+    check: str = Field(
+        ...,
+        description=(
+            "known_format, extension_matches, equals, at_least, at_most or within."
+        ),
+    )
+    value: float | None = Field(None, description="The target, for a threshold.")
+    tolerance: float | None = Field(
+        None, description="Either side of the target, for within."
+    )
+    unit: str | None = Field(None, description="The unit of value: Hz, bit, LUFS…")
+
+
+class StandardData(BaseModel):
+    """The current music standard."""
+
+    version: str = Field(..., description="The standard's version.")
+    name: str = Field(..., description="The standard's name.")
+    formats: list[StandardFormat] = Field(..., description="The formats it knows.")
+    rules: list[StandardRule] = Field(..., description="Its rules, in order.")
+
+
+class StandardResponse(Envelope[StandardData]):
+    """The current music standard."""
+
+    data: StandardData = Field(..., description="The standard.")
 
 
 class LinkCheckBody(BaseModel):
@@ -349,6 +397,44 @@ async def check_audio(
         ),
     )
     return success(audio_check_wire(row))
+
+
+@router.get(
+    "/standard",
+    response_model=StandardResponse,
+    summary="The current music standard",
+    description=(
+        "The music standard every audio check is judged against, as the "
+        "standard file defines it: its version, the formats it knows and each "
+        "rule with its target. Intentionally public: the standard is "
+        "published for everyone who prepares competition music."
+    ),
+)
+async def get_audio_standard() -> dict[str, Any]:
+    """The current music standard. Intentionally public."""
+    standard = load_standard()
+    return success(
+        {
+            "version": standard.version,
+            "name": standard.name,
+            "formats": [
+                {"id": f.id, "kind": f.kind, "extensions": list(f.extensions)}
+                for f in standard.formats
+            ],
+            "rules": [
+                {
+                    "id": r.id,
+                    "label": r.label,
+                    "applies_to": r.applies_to,
+                    "check": r.check,
+                    "value": getattr(r, "value", None),
+                    "tolerance": getattr(r, "tolerance", None),
+                    "unit": getattr(r, "unit", None),
+                }
+                for r in standard.rules
+            ],
+        }
+    )
 
 
 @router.post(
