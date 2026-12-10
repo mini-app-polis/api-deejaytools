@@ -472,7 +472,7 @@ Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md]
 
 ### `audio_check_links`
 
-Migration 034 ([ADR-0019](decisions/ADR-0019-audio-checks.md)). Short-lived links to one file for SH Labs' AI detection, served by `GET /v1/audio-check-files/:token`. Made by `audio_links.create_link`, which deletes the expired rows first; only the token's SHA-256 is stored.
+Migration 034 ([ADR-0019](decisions/ADR-0019-audio-checks.md)). Short-lived links to one file for SH Labs' AI detection, served by `GET /v1/audio-check-files/:token/:filename`. Made by `audio_links.create_link`, which deletes the expired rows first; only the token's SHA-256 is stored.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|

@@ -80,6 +80,19 @@ async def test_a_file_link_serves_the_file_from_disk(
     assert (res.status_code, res.content) == (200, path.read_bytes())
 
 
+async def test_a_link_names_the_files_format_and_serves_it_under_that_name(
+    client: httpx.AsyncClient, session: AsyncSession, tmp_path: Path
+) -> None:
+    path = tmp_path / "check.m4a"
+    path.write_bytes(b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 64)
+
+    url = await create_link(session, public_url=PUBLIC, file_path=path, extension="m4a")
+    res = await client.get(_path(url))
+
+    assert url.endswith("/audio.m4a")
+    assert (res.status_code, res.content) == (200, path.read_bytes())
+
+
 async def test_only_the_tokens_hash_is_stored(
     session: AsyncSession, db: asyncpg.Connection, tmp_path: Path
 ) -> None:
@@ -215,10 +228,56 @@ async def test_detect_ai_sends_sh_labs_a_link_that_serves_the_file(
 
     monkeypatch.setattr(shlabs, "detect", fake_detect)
 
+    sent: list[str] = []
+    original = fake_detect
+
+    async def recording(url: str, api_key: str) -> AiDetection:
+        sent.append(url)
+        return await original(url, api_key)
+
+    monkeypatch.setattr(shlabs, "detect", recording)
+
     result = await audio_checks.detect_ai(session, opted_out=False, file_path=path)
 
     assert result.status == "checked"
     assert fetched == [WAV]
+    assert sent[0].endswith("/audio.wav")
+
+
+async def test_detect_ai_names_a_songs_format_and_logs_an_sh_labs_error(
+    client: httpx.AsyncClient,
+    session: AsyncSession,
+    db: asyncpg.Connection,
+    person: Callable,
+    files: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = await person("alice")
+    files["f1"] = WAV
+    await insert_song(db, alice.id, song_id="s1", drive_file_id="f1")
+    monkeypatch.setattr(get_settings(), "SHLABS_API_KEY", "key")
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_API_PUBLIC_URL", PUBLIC)
+    sent: list[str] = []
+    warnings: list[str] = []
+
+    async def refuse(url: str, api_key: str) -> AiDetection:
+        sent.append(url)
+        return AiDetection(
+            status="error", error="SH Labs answered 400: no audio", http_status=400
+        )
+
+    monkeypatch.setattr(shlabs, "detect", refuse)
+    monkeypatch.setattr(audio_checks.logger, "warning", warnings.append)
+
+    result = await audio_checks.detect_ai(
+        session, opted_out=False, song_id="s1", extension="wav"
+    )
+
+    assert result.status == "error"
+    assert sent[0].endswith("/audio.wav")
+    assert (await client.get(_path(sent[0]))).content == WAV
+    assert len(warnings) == 1
+    assert "song=s1" in warnings[0] and "SH Labs answered 400: no audio" in warnings[0]
 
 
 def test_the_router_serves_the_path_the_links_are_made_for() -> None:

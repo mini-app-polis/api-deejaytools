@@ -272,11 +272,14 @@ async def detect_ai(
     opted_out: bool,
     song_id: str | None = None,
     file_path: Path | None = None,
+    extension: str | None = None,
 ) -> AiDetection:
     """SH Labs' AI detection of a stored song or a file on disk.
 
     Not sent when the upload opted out, or when the service has no SH Labs
-    key or public address; the result says which. Never raises.
+    key or public address; the result says which. The link SH Labs is given
+    names the file's format: ``extension``, or a file's own suffix. An SH
+    Labs error is logged with its answer. Never raises.
     """
     if opted_out:
         return AiDetection(status="opted_out")
@@ -284,10 +287,25 @@ async def detect_ai(
     if configured is None:
         return AiDetection(status="not_configured")
     api_key, public_url = configured
+    if extension is None and file_path is not None:
+        extension = file_path.suffix.lstrip(".").lower() or None
     url = await create_link(
-        db, public_url=public_url, song_id=song_id, file_path=file_path
+        db,
+        public_url=public_url,
+        song_id=song_id,
+        file_path=file_path,
+        extension=extension,
     )
-    return await shlabs.detect(url, api_key)
+    result = await shlabs.detect(url, api_key)
+    if result.status == "error":
+        logger.warning(
+            with_log_prefix(
+                LOG_WARNING,
+                f"ai_detection_failed song={song_id} http={result.http_status}"
+                f" error={result.error!r}",
+            )
+        )
+    return result
 
 
 CHECK_BATCH = 1
@@ -377,7 +395,12 @@ async def _check_song(db: AsyncSession, song: Song) -> None:
     if song.ai_detection_opt_out is None:
         ai = shlabs.AiDetection(status="not_asked")
     else:
-        ai = await detect_ai(db, opted_out=song.ai_detection_opt_out, song_id=song.id)
+        ai = await detect_ai(
+            db,
+            opted_out=song.ai_detection_opt_out,
+            song_id=song.id,
+            extension=extension,
+        )
 
     values = {
         "extension": extension,

@@ -742,11 +742,13 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 ## `routers/audio_check_files.py` — `/v1/audio-check-files`
 
+### GET /v1/audio-check-files/:token/:filename
+
 ### GET /v1/audio-check-files/:token
 
 **Auth:** the token: a link the API made for SH Labs' AI detection (`services/audio_links.py`, [ADR-0019](./decisions/ADR-0019-audio-checks.md)) that expires ten minutes after it was made. No other credential is read. Not in the OpenAPI document: the web app never calls it.
 
-**Purpose:** Serves the one file the link was made for, for SH Labs to fetch: a stored song, streamed from its Drive file, or a file on the API's own disk. Drive sharing is never changed.
+**Purpose:** Serves the one file the link was made for, for SH Labs to fetch: a stored song, streamed from its Drive file, or a file on the API's own disk. Drive sharing is never changed. Links end in a filename naming the file's format, such as `audio.m4a`, because SH Labs takes URLs of audio files (MP3, WAV, M4A, MP4 or FLAC); the filename is not read, and a link to a file of unknown format has none.
 
 **Response 200:** the file's bytes, `Cache-Control: no-store`; a song's `Content-Type` is detected from its bytes (`audio_format`).
 
