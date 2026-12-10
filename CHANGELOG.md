@@ -1,3 +1,10 @@
+# [1.71.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.70.0...v1.71.0) (2026-12-10)
+
+
+### Features
+
+* **audio-checks:** check an uploaded song again, with configurable limits ([5b472fa](https://github.com/mini-app-polis/api-deejaytools/commit/5b472faf6fa11249cf3ad88d0e916b71c4b205d3))
+
 # [1.70.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.69.0...v1.70.0) (2026-12-10)
 
 
