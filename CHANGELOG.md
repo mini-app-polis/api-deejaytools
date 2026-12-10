@@ -1,3 +1,15 @@
+# [1.69.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.68.1...v1.69.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **audio-checks:** judge a Spotify link by its host, not by text anywhere in it ([c578e4e](https://github.com/mini-app-polis/api-deejaytools/commit/c578e4e7f3b9cdea8a90b43fd1d52792cda235b8))
+
+
+### Features
+
+* **audio-checks:** check a song by link, 5 checks a day, and keep every check ([661abab](https://github.com/mini-app-polis/api-deejaytools/commit/661ababd00468cc59727b00cc434461c375acf43))
+
 ## [1.68.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.68.0...v1.68.1) (2026-12-10)
 
 
