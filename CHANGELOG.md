@@ -1,3 +1,10 @@
+# [1.70.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.69.0...v1.70.0) (2026-12-10)
+
+
+### Features
+
+* **audio-checks:** publish the current music standard at a public endpoint ([43c8fc4](https://github.com/mini-app-polis/api-deejaytools/commit/43c8fc45848294aa0381a1fe59ef200208179e1c))
+
 # [1.69.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.68.1...v1.69.0) (2026-12-10)
 
 
