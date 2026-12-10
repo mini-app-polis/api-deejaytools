@@ -70,12 +70,18 @@ or requirement of ours, and a result never affects a song anywhere.
   a URL and takes no upload. The API serves the one file at a short-lived
   signed URL that expires within minutes, and passes that URL to SH Labs.
   Drive sharing is never changed.
-- **Opting out is per upload, chosen at upload time.** Each upload (a song,
-  or a file on the check page) carries its own choice, which cannot be
-  changed later. An opted-out file is never sent, and its AI result is
-  recorded as not checked (opted out). The upload form says in a line that
-  the file is sent to SH Labs for an informational AI check unless the
-  user opts out, and the Privacy page names SH Labs.
+- **Opting out is per upload, chosen at upload time.** Each song upload
+  carries its own choice, which cannot be changed later. An opted-out file
+  is never sent, and its AI result is recorded as not checked (opted out).
+  The upload form says in a line that the file is sent to SH Labs for an
+  informational AI check unless the user opts out, and the Privacy page
+  names SH Labs.
+- **The Check a song page has no opt-out** (amended 2026-12-09). Sending
+  the song to SH Labs is the page's purpose, so it says so instead. It
+  also takes a song as a link (a Spotify track, an ISRC or a direct audio
+  URL), which SH Labs checks as it takes it; the API never fetches it.
+  Every check made there is kept as history (`audio_checks`), never listed
+  back to the user.
 - **An SH Labs failure fails only the AI result.** It is stored as the AI
   result's error; the file's other measurements are kept as usual.
 - The key is `SHLABS_API_KEY`, in the service's Doppler config for each

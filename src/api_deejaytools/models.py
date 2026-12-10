@@ -342,6 +342,35 @@ class SongAudioCheck(Base):
     checked_at: Mapped[int] = mapped_column(BigInteger)
 
 
+class AudioCheckRecord(Base):
+    """One check made on the Check a song page, of a file or a link
+    (migration 037, ADR-0019): kept as history, never listed back to the
+    user. A link check has no measurements."""
+
+    __tablename__ = "audio_checks"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"))
+    source: Mapped[str] = mapped_column(Text)
+    checked: Mapped[str | None] = mapped_column(Text)
+    extension: Mapped[str | None] = mapped_column(Text)
+    codec: Mapped[str | None] = mapped_column(Text)
+    container: Mapped[str | None] = mapped_column(Text)
+    sample_rate_hz: Mapped[int | None] = mapped_column(Integer)
+    bit_depth: Mapped[int | None] = mapped_column(Integer)
+    bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
+    channels: Mapped[int | None] = mapped_column(Integer)
+    duration_s: Mapped[float | None] = mapped_column(Double)
+    integrated_lufs: Mapped[float | None] = mapped_column(Double)
+    true_peak_dbtp: Mapped[float | None] = mapped_column(Double)
+    max_short_term_lufs: Mapped[float | None] = mapped_column(Double)
+    loudness_range_lu: Mapped[float | None] = mapped_column(Double)
+    ai_status: Mapped[str] = mapped_column(Text)
+    ai_response: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    ai_error: Mapped[str | None] = mapped_column(Text)
+    checked_at: Mapped[int] = mapped_column(BigInteger)
+
+
 class AudioCheckLink(Base):
     """A short-lived link to one file, for AI detection (migration 034,
     ADR-0019). Serves a stored song or a file on the API's disk, never both;

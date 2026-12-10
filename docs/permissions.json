@@ -452,6 +452,14 @@
       "other-event-staff",
       "admin"
     ],
+    "POST /v1/audio-checks/link": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
     "POST /v1/checkins": [
       "dancer",
       "coordinator",

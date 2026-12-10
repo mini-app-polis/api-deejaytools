@@ -128,3 +128,31 @@ async def test_an_unreachable_store_lets_requests_through(
     ) as c:
         codes = [(await c.get("/v1/ping", headers=VENUE)).status_code for _ in range(3)]
     assert codes == [200, 200, 200]
+
+
+async def test_a_long_window_outlives_the_minute_limiters_pruning(
+    db: asyncpg.Connection,
+) -> None:
+    clock = Clock()
+    day = PostgresWindows()
+    assert await day.take("audio-checks:u1", 5, 24 * 60 * 60, clock.now) is None
+    worker = _worker(clock)
+    clock.now += 61
+    await worker.get("/v1/ping", headers=VENUE)
+
+    # The minute limiter pruned, but the day window has hours to run.
+    assert (
+        await db.fetchval(
+            "SELECT count FROM rate_limit_windows WHERE key = 'audio-checks:u1'"
+        )
+        == 1
+    )
+    clock.now += 24 * 60 * 60
+    await worker.get("/v1/ping", headers={"x-forwarded-for": "192.0.2.44"})
+    assert (
+        await db.fetchval(
+            "SELECT count(*) FROM rate_limit_windows WHERE key = 'audio-checks:u1'"
+        )
+        == 0
+    )
+    await worker.aclose()

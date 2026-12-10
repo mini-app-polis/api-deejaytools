@@ -286,23 +286,28 @@ class PostgresWindows(WindowStore):
 
     If the database cannot be reached the request is let through: a limit
     is not worth an outage, and the request would most likely fail on the
-    database anyway. Expired windows are deleted at most once a window per
-    process.
+    database anyway. Ended windows, each by its own length, are deleted at
+    most once a window per process.
     """
 
     _TAKE = text(
         """
-        INSERT INTO rate_limit_windows AS w (key, window_start, count)
-        VALUES (:key, :now, 1)
+        INSERT INTO rate_limit_windows AS w (key, window_start, count, window_seconds)
+        VALUES (:key, :now, 1, :window)
         ON CONFLICT (key) DO UPDATE SET
           window_start = CASE WHEN :now - w.window_start >= :window
                               THEN :now ELSE w.window_start END,
           count = CASE WHEN :now - w.window_start >= :window
-                       THEN 1 ELSE w.count + 1 END
+                       THEN 1 ELSE w.count + 1 END,
+          window_seconds = :window
         RETURNING window_start, count
         """
     )
-    _PRUNE = text("DELETE FROM rate_limit_windows WHERE window_start <= :before")
+    # Each window by its own length (migration 037): a minute's limiter
+    # prunes ended minute windows, never a day window still running.
+    _PRUNE = text(
+        "DELETE FROM rate_limit_windows WHERE window_start + window_seconds <= :now"
+    )
 
     def __init__(self, engine: Callable[[], AsyncEngine] | None = None) -> None:
         self._engine = engine if engine is not None else get_engine
@@ -316,7 +321,7 @@ class PostgresWindows(WindowStore):
             async with self._engine().begin() as conn:
                 if self._last_prune is None or now - self._last_prune >= window:
                     self._last_prune = now
-                    await conn.execute(self._PRUNE, {"before": now - window})
+                    await conn.execute(self._PRUNE, {"now": now})
                 start, count = (
                     await conn.execute(
                         self._TAKE, {"key": key, "now": now, "window": window}

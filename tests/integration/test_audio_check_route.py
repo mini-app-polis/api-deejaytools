@@ -1,5 +1,7 @@
 """POST /v1/audio-checks: a file checked against the music standard without
-being saved (routers/audio_checks.py, ADR-0019)."""
+being saved as a song, and POST /v1/audio-checks/link: a song given as a link
+checked by SH Labs (routers/audio_checks.py, ADR-0019). Every check is kept
+in audio_checks."""
 
 from __future__ import annotations
 
@@ -98,7 +100,7 @@ async def _check(
     return res
 
 
-async def test_a_file_is_checked_and_nothing_is_kept(
+async def test_a_file_is_checked_and_kept_only_as_history(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
@@ -120,6 +122,12 @@ async def test_a_file_is_checked_and_nothing_is_kept(
     assert list(staging.iterdir()) == []
     for table in ("songs", "song_audio_checks", "audio_check_links"):
         assert await db.fetchval(f"SELECT count(*) FROM {table}") == 0
+    kept = await db.fetch("SELECT * FROM audio_checks")
+    assert len(kept) == 1
+    assert kept[0]["user_id"] == alice.id
+    assert (kept[0]["source"], kept[0]["checked"]) == ("file", "My Routine.wav")
+    assert (kept[0]["sample_rate_hz"], kept[0]["bit_depth"]) == (44100, 16)
+    assert kept[0]["ai_status"] == "not_asked"
 
 
 async def test_a_file_sent_to_sh_labs_is_served_to_it_then_deleted(
@@ -186,7 +194,7 @@ async def test_a_file_that_is_not_audio_is_refused_and_deleted(
     assert list(staging.iterdir()) == []
 
 
-async def test_checks_are_limited_per_user_an_hour(
+async def test_checks_are_limited_per_user_a_day(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
@@ -195,9 +203,17 @@ async def test_checks_are_limited_per_user_an_hour(
     alice = await person("alice")
     bob = await person("bob")
     assert (await _check(client, alice, tone, parts=1)).status_code == 200
+    assert (
+        await db.fetchval(
+            "SELECT window_seconds FROM rate_limit_windows WHERE key = $1",
+            f"audio-checks:{alice.id}",
+        )
+        == route.CHECK_WINDOW_SECONDS
+        == 24 * 60 * 60
+    )
     await db.execute(
         "UPDATE rate_limit_windows SET count = $1 WHERE key = $2",
-        route.CHECKS_PER_HOUR,
+        get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY,
         f"audio-checks:{alice.id}",
     )
 
@@ -205,7 +221,8 @@ async def test_checks_are_limited_per_user_an_hour(
 
     assert res.status_code == 429
     assert res.json()["error"]["code"] == "RATE_LIMITED"
-    assert int(res.headers["Retry-After"]) > 0
+    assert "5 songs a day" in res.json()["error"]["message"]
+    assert int(res.headers["Retry-After"]) > 60 * 60
     assert (await _check(client, bob, tone, parts=1)).status_code == 200
 
 
@@ -348,3 +365,177 @@ async def test_a_check_needs_a_signed_in_user(client: httpx.AsyncClient) -> None
     )
 
     assert res.status_code == 401
+
+
+LINK_URL = "/v1/audio-checks/link"
+TRACK = "2JUDGXTQYGQZrVVUgq40Ke"
+
+
+@pytest.fixture
+def sh_labs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """SH Labs, answering every link; the sources it was sent."""
+    monkeypatch.setattr(get_settings(), "SHLABS_API_KEY", "key")
+    sent: list[dict[str, str]] = []
+
+    async def detect_source(source: dict[str, str], api_key: str) -> AiDetection:
+        assert api_key == "key"
+        sent.append(source)
+        return AiDetection(
+            status="checked", response={"result": {"prediction": "Human Made"}}
+        )
+
+    monkeypatch.setattr(shlabs, "detect_source", detect_source)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("link", "source", "kind"),
+    [
+        (
+            f"https://open.spotify.com/track/{TRACK}?si=x",
+            {"spotifyTrackId": TRACK},
+            "spotify",
+        ),
+        ("US-RC1-76-07839", {"isrc": "USRC17607839"}, "isrc"),
+        (
+            "https://example.com/routine.mp3",
+            {"audioUrl": "https://example.com/routine.mp3"},
+            "url",
+        ),
+    ],
+)
+async def test_a_link_is_sent_to_sh_labs_as_it_takes_it_and_kept(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    sh_labs: list[dict[str, str]],
+    link: str,
+    source: dict[str, str],
+    kind: str,
+) -> None:
+    alice = await person("alice")
+
+    res = await client.post(LINK_URL, json={"link": link}, headers=alice.headers)
+
+    assert res.status_code == 200, res.text
+    check = res.json()["data"]
+    assert check["status"] == "checked"
+    assert check["ai"]["status"] == "checked"
+    assert check["ai"]["response"] == {"result": {"prediction": "Human Made"}}
+    assert check["rules"] and {r["status"] for r in check["rules"]} == {"unmeasured"}
+    assert check["flagged"] == 0
+    assert sh_labs == [source]
+    kept = await db.fetchrow("SELECT * FROM audio_checks")
+    assert (kept["user_id"], kept["source"], kept["checked"]) == (alice.id, kind, link)
+    assert kept["integrated_lufs"] is None
+    assert kept["ai_response"] is not None
+    for table in ("songs", "song_audio_checks", "audio_check_links"):
+        assert await db.fetchval(f"SELECT count(*) FROM {table}") == 0
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["my favourite song", "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3"],
+)
+async def test_something_that_is_not_a_link_is_refused_and_not_counted(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    sh_labs: list[dict[str, str]],
+    link: str,
+) -> None:
+    alice = await person("alice")
+
+    res = await client.post(LINK_URL, json={"link": link}, headers=alice.headers)
+
+    assert res.status_code == 400
+    assert "Spotify track link" in res.json()["error"]["message"]
+    assert sh_labs == []
+    assert (
+        await db.fetchval(
+            "SELECT count(*) FROM rate_limit_windows WHERE key LIKE 'audio-checks:%'"
+        )
+        == 0
+    )
+    assert await db.fetchval("SELECT count(*) FROM audio_checks") == 0
+
+
+async def test_a_link_without_an_sh_labs_key_is_not_configured(
+    client: httpx.AsyncClient, person: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "SHLABS_API_KEY", None)
+    alice = await person("alice")
+
+    res = await client.post(
+        LINK_URL, json={"link": "USRC17607839"}, headers=alice.headers
+    )
+
+    assert res.status_code == 200
+    assert res.json()["data"]["ai"]["status"] == "not_configured"
+
+
+async def test_links_and_files_share_the_days_limit(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    tone: bytes,
+    sh_labs: list[dict[str, str]],
+) -> None:
+    alice = await person("alice")
+    for _ in range(get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY - 1):
+        res = await client.post(
+            LINK_URL, json={"link": "USRC17607839"}, headers=alice.headers
+        )
+        assert res.status_code == 200
+    assert (await _check(client, alice, tone, parts=1)).status_code == 200
+
+    over_link = await client.post(
+        LINK_URL, json={"link": "USRC17607839"}, headers=alice.headers
+    )
+    over_file = await _send(client, alice, str(uuid.uuid4()), 0, 1, tone)
+
+    assert over_link.status_code == over_file.status_code == 429
+    assert over_link.json()["error"]["code"] == "RATE_LIMITED"
+    assert len(sh_labs) == get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY - 1
+    assert (
+        await db.fetchval("SELECT count(*) FROM audio_checks")
+        == get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY
+    )
+
+
+@pytest.mark.parametrize("body", [{}, {"link": ""}, {"link": "x" * 2049}])
+async def test_a_link_check_needs_a_link(
+    client: httpx.AsyncClient, person: Callable, body: dict
+) -> None:
+    alice = await person("alice")
+
+    res = await client.post(LINK_URL, json=body, headers=alice.headers)
+
+    assert res.status_code == 400
+
+
+async def test_a_link_check_needs_a_signed_in_user(client: httpx.AsyncClient) -> None:
+    res = await client.post(LINK_URL, json={"link": "USRC17607839"})
+
+    assert res.status_code == 401
+
+
+async def test_the_days_limit_is_a_setting(
+    client: httpx.AsyncClient,
+    person: Callable,
+    sh_labs: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY", 2)
+    alice = await person("alice")
+
+    codes = [
+        (
+            await client.post(
+                LINK_URL, json={"link": "USRC17607839"}, headers=alice.headers
+            )
+        ).status_code
+        for _ in range(3)
+    ]
+
+    assert codes == [200, 200, 429]

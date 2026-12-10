@@ -79,6 +79,22 @@ The AI detection choice is made per upload (`ai_detection_opt_out` on
 `POST /v1/songs/upload/chunk`). A song uploaded before the choice was
 offered is never sent; its AI result is "not asked".
 
+## Checking a song before uploading it
+
+Signed-in users check a song on the web app's Check a song page, five times
+a day by default (`DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY`), files and links
+together. A file (`POST /v1/audio-checks`) is
+measured and judged like a stored song, sent to SH Labs, answered and
+deleted. A link (`POST /v1/audio-checks/link`), for a song there is no file
+for yet, is a Spotify track link, an ISRC or a direct audio URL: SH Labs
+checks it as it takes it and the API never fetches it, so the answer has
+the AI result and every standard rule unmeasured. The page has no AI
+opt-out: sending the song to SH Labs is its purpose, and it says so.
+
+Every check is kept in `audio_checks` (docs/SCHEMA.md) indefinitely, with
+who checked, what (the file's name or the link), the measurements and the
+AI result. Nothing lists them back to the user.
+
 ## Changing the standard
 
 1. Edit `src/api_deejaytools/audio_standard.json`: the value, and the
