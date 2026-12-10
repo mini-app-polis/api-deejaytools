@@ -718,7 +718,7 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 **Auth:** `deejaytools.songs.write`: any signed-in user.
 
-**Purpose:** Check a file against the music standard before uploading it ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)). Nothing is kept: the file is measured, judged against the current standard, sent to SH Labs' AI detection unless opted out, answered, and deleted. Nothing goes to Drive, `songs` or `song_audio_checks`.
+**Purpose:** Check a file against the music standard before uploading it ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)). The file is measured, judged against the current standard, sent to SH Labs' AI detection unless opted out, answered, and deleted. Nothing goes to Drive, `songs` or `song_audio_checks`; the check is kept as one `audio_checks` row (`source` `file`), never listed back.
 
 **Request body:** `multipart/form-data`, chunked as `POST /v1/songs/upload/chunk`:
 
@@ -734,9 +734,23 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 **Response:** chunks before the last: `{ received: true, complete: false }`. The final chunk: the check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)) with `status` `checked`.
 
-**Limits:** 10 checks an hour per user, counted in `rate_limit_windows` when a check's first chunk arrives (**429** `RATE_LIMITED`, with `Retry-After`); 2 checks in progress at once (**429** `TOO_MANY_CHECKS`); the file at most 110 MB, as for song uploads. A check's staging untouched for an hour is swept.
+**Limits:** 5 checks a day per user by default (`DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY`, docs/OPERATIONS.md), files and links together, counted in `rate_limit_windows` when a file check's first chunk arrives (**429** `RATE_LIMITED`, with `Retry-After`); 2 file checks in progress at once (**429** `TOO_MANY_CHECKS`); the file at most 110 MB, as for song uploads. A check's staging untouched for an hour is swept.
 
 **Errors:** **400** for an invalid field (`Invalid upload_id`, `Invalid chunk_index`, `Invalid total_chunks (max 30)`, `chunk_index out of range`, `Missing chunk field`, `Invalid total_bytes`, `ai_detection_opt_out must be true or false`), `File exceeds 100 MB limit`, a file that arrived short of `total_bytes`, or one that is not audio ("This file could not be read as audio. ..."); **409** `CHUNK_MISSING` when the final chunk arrives without the others.
+
+### POST /v1/audio-checks/link
+
+**Auth:** `deejaytools.songs.write`: any signed-in user.
+
+**Purpose:** Check a song given as a link, before there is a file ([ADR-0019](./decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](./AUDIO-CHECKS.md)). The link goes to SH Labs' AI detection as SH Labs takes it, and the API never fetches it: a Spotify track link (`open.spotify.com/track/…`, with or without a locale, or `spotify:track:…`) as `spotifyTrackId`; an ISRC, read without hyphens or spaces and in capitals, as `isrc`; any other `http` or `https` address as `audioUrl`, as typed. The check is kept as one `audio_checks` row (`source` `spotify`, `isrc` or `url`, `checked` the link as typed), never listed back.
+
+**Request body:** JSON `{ link }`: 1 to 2048 characters.
+
+**Response:** the check, shaped as a song's `audio_check` ([Audio checks on song reads](#audio-checks-on-song-reads)) with `status` `checked`, the AI result, and every standard rule `unmeasured`: the file itself is not measured. `ai.status` is `not_configured` without an SH Labs key.
+
+**Limits:** counted with file checks: 5 a day per user by default (**429** `RATE_LIMITED`, with `Retry-After`). A link that is refused is not counted.
+
+**Errors:** **400** for a missing or too long `link`, or one that is none of the three, an album or playlist link included ("Give a Spotify track link, an ISRC or a direct link to an audio file.").
 
 ---
 

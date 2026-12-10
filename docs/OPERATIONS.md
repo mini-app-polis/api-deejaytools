@@ -201,6 +201,7 @@ Two settings, in Doppler for each environment:
 |---------|------------|
 | `SHLABS_API_KEY` | The SH Labs API key, one per environment |
 | `DEEJAYTOOLS_API_PUBLIC_URL` | This API's address: `https://api.deejaytools.com` in production, `https://api-dev.deejaytools.com` in development |
+| `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` | Checks a user may make a day on the Check a song page, files and links together. 5 unless set; development sets 200, since its contract and e2e suites check songs as the same test users on every run |
 
 With either unset, files are measured as usual and their AI result is "not
 configured". An SH Labs error is kept as the AI result's error and never

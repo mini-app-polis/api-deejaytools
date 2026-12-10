@@ -10,7 +10,12 @@ import pytest
 import respx
 
 from api_deejaytools.services import shlabs
-from api_deejaytools.services.shlabs import DETECT_URL, AiDetection, detect
+from api_deejaytools.services.shlabs import (
+    DETECT_URL,
+    AiDetection,
+    detect,
+    detect_source,
+)
 
 AUDIO = "https://api.example.test/v1/audio-check-files/token"
 ANSWER = {
@@ -132,3 +137,20 @@ async def test_detect_makes_and_closes_its_own_client(sleeps: Sleeps) -> None:
     result = await detect(AUDIO, "key-123", sleep=sleeps)
 
     assert result.status == "checked"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "source",
+    [{"spotifyTrackId": "2JUDGXTQYGQZrVVUgq40Ke"}, {"isrc": "USRC17607839"}],
+)
+async def test_a_song_given_as_a_link_is_sent_in_its_own_field(
+    sleeps: Sleeps, source: dict[str, str]
+) -> None:
+    route = respx.post(DETECT_URL).mock(return_value=httpx.Response(200, json=ANSWER))
+
+    async with httpx.AsyncClient() as client:
+        result = await detect_source(source, "key-123", client=client, sleep=sleeps)
+
+    assert result.status == "checked"
+    assert json.loads(route.calls.last.request.content) == source

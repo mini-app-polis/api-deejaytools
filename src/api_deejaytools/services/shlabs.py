@@ -1,6 +1,7 @@
 """SH Labs AI music detection (ADR-0019).
 
-One call: ``POST /api/v1/detect`` with the file's URL, answered in 5-10 s
+One call: ``POST /api/v1/detect`` with the file's URL (or a Spotify track id
+or an ISRC, for a song given as a link), answered in 5-10 s
 with SH Labs' prediction, probabilities and confidence. The response is kept
 whole and shown as SH Labs reports it; nothing here judges it.
 
@@ -63,6 +64,20 @@ async def detect(
     sleep: Any = asyncio.sleep,
 ) -> AiDetection:
     """SH Labs' detection of the audio at ``audio_url``. Never raises."""
+    return await detect_source(
+        {"audioUrl": audio_url}, api_key, client=client, sleep=sleep
+    )
+
+
+async def detect_source(
+    source: dict[str, str],
+    api_key: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    sleep: Any = asyncio.sleep,
+) -> AiDetection:
+    """SH Labs' detection of the song ``source`` names: one of ``audioUrl``,
+    ``spotifyTrackId`` or ``isrc``, as SH Labs takes it. Never raises."""
     owned = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT_S)
     try:
@@ -73,7 +88,7 @@ async def detect(
             try:
                 response = await http.post(
                     DETECT_URL,
-                    json={"audioUrl": audio_url},
+                    json=source,
                     headers={"X-API-Key": api_key},
                 )
             except httpx.HTTPError as exc:

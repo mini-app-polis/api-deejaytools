@@ -1,37 +1,46 @@
-"""``POST /v1/audio-checks``: check a file against the music standard
-without saving it (ADR-0019, docs/AUDIO-CHECKS.md).
+"""``POST /v1/audio-checks``: check a song against the music standard
+without saving it as a song (ADR-0019, docs/AUDIO-CHECKS.md).
 
-A signed-in user sends a file in chunks, as a song upload does. The final
+A file: a signed-in user sends it in chunks, as a song upload does. The final
 chunk measures it, judges it against the current standard, sends it to SH
-Labs' AI detection unless the upload opted out, and answers with the
-result. The file is deleted once answered: nothing goes to Drive, to the
-songs table or to song_audio_checks.
+Labs' AI detection unless the check opted out, and answers with the result.
+The file is deleted once answered: nothing goes to Drive, to the songs table
+or to song_audio_checks.
 
-Checks are counted per user in ``rate_limit_windows`` when a check starts
-(its first chunk), and a user has a bounded number of checks in progress.
+A link (``POST /v1/audio-checks/link``): a Spotify track, an ISRC or a direct
+audio URL, sent to SH Labs as it takes it and never fetched by the API. The
+answer carries the AI result, with every standard rule unmeasured.
+
+Every check is kept in ``audio_checks`` (migration 037) as history, and never
+listed back. Files and links together are counted per user in
+``rate_limit_windows``, a file when its first chunk arrives; a user also has
+a bounded number of file checks in progress.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from ..auth import Caller, require_scope
 from ..clock import now_ms
+from ..config import get_settings
 from ..database import get_db_session
 from ..errors import Envelope, ErrorResponse, api_error, bad_request, success
 from ..middleware import PostgresWindows
-from ..models import SongAudioCheck
+from ..models import AudioCheckRecord, SongAudioCheck
 from ..services import audio_checks
 from ..services.audio_format import detect_audio_format, extension_for
+from ..services.music_links import LINK_MAX, parse_link
 from ..song_audio_checks import AudioCheckData, audio_check_wire
 from ..validation import FILENAME_MAX
 from ..zod_coerce import js_trim
@@ -49,10 +58,7 @@ router = APIRouter(prefix="/v1/audio-checks", tags=["audio-checks"])
 CHECK_TMP_BASE = Path("/tmp/dj-audio-checks")
 """Staging for checks in progress, one directory per caller and check."""
 
-CHECKS_PER_HOUR = 10
-"""Checks one user may start in an hour."""
-
-CHECK_WINDOW_SECONDS = 60 * 60
+CHECK_WINDOW_SECONDS = 24 * 60 * 60
 
 MAX_CHECKS_IN_PROGRESS = 2
 """Checks one user may have staged at once; a new one past this is 429."""
@@ -67,6 +73,49 @@ class AudioCheckResponse(Envelope[AudioCheckData]):
     """A file's check; with the final chunk only."""
 
     data: AudioCheckData = Field(..., description="The check.")
+
+
+class LinkCheckBody(BaseModel):
+    """A song to check, given as a link."""
+
+    link: str = Field(
+        ...,
+        min_length=1,
+        max_length=LINK_MAX,
+        description=(
+            "A Spotify track link, an ISRC or a direct audio URL (http or https)."
+        ),
+    )
+
+
+async def _take_check(user_id: str) -> JSONResponse | None:
+    """Count one check against the user's day; the 429 when it is over.
+    The day's checks, files and links together, are
+    ``DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY``."""
+    per_day = get_settings().DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY
+    retry_after = await _windows.take(
+        f"audio-checks:{user_id}", per_day, CHECK_WINDOW_SECONDS, time.time()
+    )
+    if retry_after is None:
+        return None
+    return JSONResponse(
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+        content={
+            "error": {
+                "code": "RATE_LIMITED",
+                "message": (
+                    f"You can check {per_day} songs a day. Please try again tomorrow."
+                ),
+            }
+        },
+    )
+
+
+async def _keep(session: AsyncSession, record: AudioCheckRecord) -> None:
+    """Keep a check as history (``audio_checks``)."""
+    session.add(record)
+    await session.commit()
 
 
 def _sweep_stale() -> None:
@@ -108,8 +157,10 @@ def _extension(original: str | None, head: bytes) -> str | None:
         "false }. The final chunk answers the check, judged against the "
         "current standard, with SH Labs' AI detection unless "
         "ai_detection_opt_out is true (not sent at all when it is left out). "
-        "The file is then deleted; nothing is stored. 10 checks an hour per "
-        "user, 2 in progress at once. Requires deejaytools.songs.write."
+        "The file is then deleted; the check is kept as history, never listed "
+        "back. 5 checks a day per user by default "
+        "(DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY), files and links together; 2 file "
+        "checks in progress at once. Requires deejaytools.songs.write."
     ),
     responses={
         200: {
@@ -187,26 +238,9 @@ async def check_audio(
                 "Wait for one to finish before starting another.",
             )
         # A check is counted once, when its first chunk is staged.
-        retry_after = await _windows.take(
-            f"audio-checks:{caller.user_id}",
-            CHECKS_PER_HOUR,
-            CHECK_WINDOW_SECONDS,
-            time.time(),
-        )
-        if retry_after is not None:
-            return JSONResponse(
-                status_code=429,
-                headers={"Retry-After": str(retry_after)},
-                content={
-                    "error": {
-                        "code": "RATE_LIMITED",
-                        "message": (
-                            f"You can check {CHECKS_PER_HOUR} files an hour. "
-                            "Please try again later."
-                        ),
-                    }
-                },
-            )
+        refused = await _take_check(caller.user_id)
+        if refused is not None:
+            return refused
 
     def stage() -> int:
         directory.mkdir(parents=True, exist_ok=True)
@@ -288,5 +322,91 @@ async def check_audio(
         ai_response=ai.response,
         ai_error=ai.error,
         checked_at=now_ms(),
+    )
+    await _keep(
+        session,
+        AudioCheckRecord(
+            id=str(uuid.uuid4()),
+            user_id=caller.user_id,
+            source="file",
+            checked=original,
+            extension=row.extension,
+            codec=row.codec,
+            container=row.container,
+            sample_rate_hz=row.sample_rate_hz,
+            bit_depth=row.bit_depth,
+            bitrate_bps=row.bitrate_bps,
+            channels=row.channels,
+            duration_s=row.duration_s,
+            integrated_lufs=row.integrated_lufs,
+            true_peak_dbtp=row.true_peak_dbtp,
+            max_short_term_lufs=row.max_short_term_lufs,
+            loudness_range_lu=row.loudness_range_lu,
+            ai_status=row.ai_status,
+            ai_response=row.ai_response,
+            ai_error=row.ai_error,
+            checked_at=row.checked_at,
+        ),
+    )
+    return success(audio_check_wire(row))
+
+
+@router.post(
+    "/link",
+    response_model=AudioCheckResponse,
+    summary="Check a song given as a link, by SH Labs' AI detection",
+    description=(
+        "Body { link }: a Spotify track link, an ISRC or a direct audio URL. "
+        "Sent to SH Labs' AI detection as SH Labs takes it (spotifyTrackId, "
+        "isrc or audioUrl); the API never fetches it. Answers the check with "
+        "the AI result and every standard rule unmeasured, since the file is "
+        "not measured. Counted with file checks: 5 a day per user by default. "
+        "The check "
+        "is kept as history, never listed back. Requires "
+        "deejaytools.songs.write."
+    ),
+    responses={
+        400: {"model": ErrorResponse, "description": "Not a link SH Labs takes."},
+        401: {"model": ErrorResponse, "description": "Missing or invalid token."},
+        403: {"model": ErrorResponse, "description": "Lacks the scope."},
+        429: {"model": ErrorResponse, "description": "Too many checks today."},
+    },
+)
+async def check_audio_link(
+    body: LinkCheckBody,
+    caller: Caller = Depends(require_scope("deejaytools.songs.write")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Check a Spotify track, an ISRC or an audio URL with SH Labs."""
+    link = parse_link(body.link)
+    if link is None:
+        raise bad_request(
+            "Give a Spotify track link, an ISRC or a direct link to an audio file."
+        )
+    refused = await _take_check(caller.user_id)
+    if refused is not None:
+        return refused
+    ai = await audio_checks.detect_link(link)
+    checked_at = now_ms()
+    await _keep(
+        session,
+        AudioCheckRecord(
+            id=str(uuid.uuid4()),
+            user_id=caller.user_id,
+            source=link.source,
+            checked=body.link.strip(),
+            ai_status=ai.status,
+            ai_response=ai.response,
+            ai_error=ai.error,
+            checked_at=checked_at,
+        ),
+    )
+    row = SongAudioCheck(
+        song_id="",
+        error=None,
+        ai_status=ai.status,
+        ai_response=ai.response,
+        ai_error=ai.error,
+        checked_at=checked_at,
     )
     return success(audio_check_wire(row))

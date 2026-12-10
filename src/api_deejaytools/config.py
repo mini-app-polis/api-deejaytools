@@ -148,6 +148,14 @@ class Settings(BaseSettings):
         default=None,
         description="This API's public address, such as https://api.deejaytools.com.",
     )
+    # Checks a user may make a day on the Check a song page, files and links
+    # together (ADR-0019). Development sets it high: its contract and e2e
+    # suites check songs as the same test users on every run.
+    DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY: int = Field(
+        default=5,
+        ge=1,
+        description="Checks a user may make a day on the Check a song page.",
+    )
 
     @property
     def ai_detection(self) -> tuple[str, str] | None:

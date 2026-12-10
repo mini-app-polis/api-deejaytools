@@ -470,6 +470,32 @@ Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md]
 
 ---
 
+### `audio_checks`
+
+Migration 037 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Every check made on the Check a song page, of a file (`POST /v1/audio-checks`) or a link (`POST /v1/audio-checks/link`), kept indefinitely as history and data. Never listed back to the user.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `id` | `text` | NO | — | PK (UUID) |
+| `user_id` | `text` | NO | — | Who checked |
+| `source` | `text` | NO | — | `file`, `spotify`, `isrc` or `url` |
+| `checked` | `text` | YES | — | The file's name, or the link as typed |
+| `extension` … `loudness_range_lu` | as `song_audio_checks` | YES | — | A file check's measurements, as measured; null for a link |
+| `ai_status` | `text` | NO | — | As `song_audio_checks.ai_status` |
+| `ai_response` | `jsonb` | YES | — | SH Labs' answer as it gave it |
+| `ai_error` | `text` | YES | — | Why there is no answer |
+| `checked_at` | `bigint` | NO | — | Epoch ms |
+
+**Primary key:** `id`
+
+**Foreign keys:** `user_id` → `users.id` (CASCADE)
+
+**Indexes:** `idx_audio_checks_user` on `(user_id, checked_at)`
+
+**Check constraints:** `ck_audio_checks_source`, `ck_audio_checks_ai_status`
+
+---
+
 ### `audio_check_links`
 
 Migration 034 ([ADR-0019](decisions/ADR-0019-audio-checks.md)). Short-lived links to one file for SH Labs' AI detection, served by `GET /v1/audio-check-files/:token/:filename`. Made by `audio_links.create_link`, which deletes the expired rows first; only the token's SHA-256 is stored.
@@ -805,13 +831,14 @@ Site feedback from `POST /v1/feedback`, saved before it is emailed, so a refused
 
 ### `rate_limit_windows`
 
-The rate limit's fixed windows, shared by every worker and replica ([ADR-0014](decisions/ADR-0014-rate-limit-windows-in-postgres.md)). `UNLOGGED`: a window lasts a minute. Written only by `PostgresWindows` in `middleware.py`.
+The rate limit's fixed windows, shared by every worker and replica ([ADR-0014](decisions/ADR-0014-rate-limit-windows-in-postgres.md)). `UNLOGGED`: a window lasts a minute for the request limits, and a day for audio checks. Written only by `PostgresWindows` in `middleware.py`, which deletes a window once its own length has passed.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
 | `key` | `text` | NO | — | PK; the caller (`user <issuer> <subject>` or `address <ip>`), prefixed by the path for a path's own limit |
 | `window_start` | `double precision` | NO | — | Epoch **seconds**, fractional, unlike the app's ms columns |
 | `count` | `integer` | NO | — | Requests counted in the window, refused ones included |
+| `window_seconds` | `double precision` | NO | `60` | The window's length; migration 037. Pruning goes by it, so a short limit never clears a longer window |
 
 **Primary key:** `key`
 

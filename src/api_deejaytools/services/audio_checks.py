@@ -42,6 +42,7 @@ from ..models import Song, SongAudioCheck
 from . import drive, shlabs
 from .audio_format import detect_audio_format, extension_for
 from .audio_links import create_link
+from .music_links import MusicLink
 from .shlabs import AiDetection
 
 logger = get_logger()
@@ -302,6 +303,26 @@ async def detect_ai(
             with_log_prefix(
                 LOG_WARNING,
                 f"ai_detection_failed song={song_id} http={result.http_status}"
+                f" error={result.error!r}",
+            )
+        )
+    return result
+
+
+async def detect_link(link: MusicLink) -> AiDetection:
+    """SH Labs' AI detection of a song given as a link, sent as SH Labs takes
+    it: the API never fetches it, so it needs only the SH Labs key, not the
+    public address; ``not_configured`` without the key. An SH Labs error is
+    logged with its answer. Never raises."""
+    api_key = (get_settings().SHLABS_API_KEY or "").strip()
+    if not api_key:
+        return AiDetection(status="not_configured")
+    result = await shlabs.detect_source({link.field: link.value}, api_key)
+    if result.status == "error":
+        logger.warning(
+            with_log_prefix(
+                LOG_WARNING,
+                f"ai_detection_failed link={link.source} http={result.http_status}"
                 f" error={result.error!r}",
             )
         )
