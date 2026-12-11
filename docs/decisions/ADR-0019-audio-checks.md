@@ -110,6 +110,17 @@ are filled in by a scheduler backfill that runs only the waveform's decode:
 it is not a check, never calls SH Labs and never counts against anyone's
 checks.
 
+### A song is checked as soon as it is built (amended December 2026)
+
+An uploaded song is checked right after its background build records it,
+in the same job, from the bytes the build has just uploaded, instead of
+waiting for the scheduler, which checks one song a tick. The scheduler
+still checks the backlog, and any song whose check after its build failed.
+It is the same check as the scheduler's: the upload's AI detection choice,
+and no count against anyone's daily checks. The two never check a song
+twice: each takes the song's advisory lock and looks again whether the song
+is due once it holds it. A check never fails a build.
+
 ## Consequences
 
 - A song that misses the standard is still accepted everywhere; nothing
@@ -118,7 +129,8 @@ checks.
   version, and every stored song is judged again by the new version the
   next time it is read.
 - Songs uploaded before measuring existed are measured in the background,
-  so results appear for them over time rather than at once.
+  so results appear for them over time rather than at once. A new upload's
+  result appears moments after its build.
 - The API image is larger by FFmpeg and its libraries.
 - Every file not opted out is sent to a third party, SH Labs, whose
   retention of submitted audio its documentation does not state. Users are

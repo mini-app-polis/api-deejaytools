@@ -1,11 +1,13 @@
 """The build itself: claim the upload, name the file, read its length, tag
 it, upload it to Drive (or reuse a file already uploaded for the song), and
-hand over to ``completion`` to record it, or to ``failure`` when a step
-raises.
+hand over to ``completion`` to record it and check its audio, or to
+``failure`` when a step raises.
 
 The length is read from the bytes being uploaded. A build that reuses a file
 already in Drive never loads them, so that song is left to the scheduler's
 song-length step (``song_lengths``), as is one whose length cannot be read.
+The audio check measures the bytes uploaded too; for a reused file it
+downloads it.
 
 The filename is reserved under a per-slot advisory lock, so two uploads in
 flight for the same slot never get the same ``vNN``.
@@ -29,7 +31,7 @@ from ..audio_format import extension_for
 from ..song_lengths import read_duration_ms
 from ..tagging import tag_song_bytes
 from .claims import LostClaim, _claim, _heartbeat, _update_mine
-from .completion import _compose_announcement, _finish, _share
+from .completion import _check_audio, _compose_announcement, _finish, _share
 from .failure import _on_failure
 from .naming import (
     entity_names,
@@ -218,6 +220,7 @@ async def _build(
         )
 
     duration_ms: int | None = None
+    uploaded: bytes | None = None
     if drive_file_id is None or drive_folder_id is None:
         found = await drive.find_song_file(
             key=SONG_APP_PROPERTY,
@@ -248,6 +251,9 @@ async def _build(
                 year=season,
                 mime_type=mime_type,
             )
+            # Only the tagged bytes are needed from here (the audio check
+            # measures them), so a large file is not held twice meanwhile.
+            del data
             found = await drive.upload_song_file(
                 tagged,
                 filename=processed_filename,
@@ -256,6 +262,7 @@ async def _build(
                 division=song.division or "",
                 app_properties={SONG_APP_PROPERTY: song.id},
             )
+            uploaded = tagged
         drive_file_id, drive_folder_id = found
         async with maker() as db:
             await _update_mine(
@@ -268,7 +275,7 @@ async def _build(
             await db.commit()
 
     await _share(song, user, partner, drive_file_id)
-    return await _finish(
+    built = await _finish(
         maker,
         song.id,
         claim,
@@ -280,3 +287,6 @@ async def _build(
         drive_folder_id=drive_folder_id,
         duration_ms=duration_ms,
     )
+    if built:
+        await _check_audio(maker, song.id, uploaded)
+    return built

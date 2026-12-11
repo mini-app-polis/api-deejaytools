@@ -437,7 +437,7 @@ One floor-trial time block (check-in window + floor trial window).
 
 ### `song_audio_checks`
 
-Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
+Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the song's build as soon as it records the song (`audio_checks.check_song_if_due`), and by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|

@@ -23,27 +23,35 @@ Whether the measurements meet the standard is not decided here: that is
 short-lived link (services/audio_links.py), unless it was uploaded with the
 opt-out. Its result is information, kept apart from the measurements: an SH
 Labs failure never affects them (ADR-0019).
+
+A song is checked by the scheduler (:func:`check_songs`) and, right after
+its build records it, by the build (:func:`check_song_if_due`). Both take
+the song's check lock and look again whether it is due, so a song is
+checked once even when both reach it at the same moment.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import subprocess
 import tempfile
 from array import array
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mini_app_polis.logger import LOG_SUCCESS, LOG_WARNING, get_logger, with_log_prefix
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..audio_standard import Measurements
 from ..clock import now_ms
 from ..config import get_settings
+from ..database import get_engine
 from ..models import Song, SongAudioCheck
 from . import drive, shlabs
 from .audio_format import detect_audio_format, extension_for
@@ -413,6 +421,11 @@ RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 """How long a check that failed, or whose AI result failed or was not
 configured, waits before the song is checked again."""
 
+_LOCK_SPACE = 19
+"""The first key of a song's check lock (:func:`_check_lock`). Postgres keeps
+two-key advisory locks apart from the one-key locks the song builds take, so
+no song id can collide with a build's slot."""
+
 
 def _extension(song: Song, data: bytes) -> str | None:
     """The stored file's extension, lower case without the dot."""
@@ -429,6 +442,42 @@ def _ai_retry() -> ColumnElement[bool]:
     )
 
 
+def _due(retry_before: int) -> ColumnElement[bool]:
+    """A song to check, joined to its check: it has its Drive file, is not
+    deleted, and was never checked or its last check failed before
+    ``retry_before``."""
+    return and_(
+        Song.drive_file_id.is_not(None),
+        Song.deleted_at.is_(None),
+        or_(
+            SongAudioCheck.song_id.is_(None),
+            and_(_ai_retry(), SongAudioCheck.checked_at < retry_before),
+        ),
+    )
+
+
+@contextlib.asynccontextmanager
+async def _check_lock(song_id: str) -> AsyncIterator[bool]:
+    """Whether this caller may check ``song_id`` now: True while it holds the
+    song's check lock, False when another check holds it.
+
+    A transaction-scoped advisory lock on a connection of its own, held until
+    the block ends: the check's session commits along the way (the SH Labs
+    link), which would end a lock taken in its own transaction. Shared by
+    every worker and replica, like the database.
+    """
+    async with get_engine().begin() as conn:
+        # Raw SQL on purpose: an advisory lock is a Postgres function call
+        # the ORM has no construct for.
+        held = (
+            await conn.execute(
+                text("SELECT pg_try_advisory_xact_lock(:space, hashtext(:song))"),
+                {"space": _LOCK_SPACE, "song": song_id},
+            )
+        ).scalar_one()
+        yield bool(held)
+
+
 async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
     """Check up to ``limit`` songs; how many were checked.
 
@@ -436,8 +485,10 @@ async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
     checked within a tick or two and the backlog after it; then songs whose
     last check failed (the measuring, or the AI result) at least
     ``RETRY_AFTER_MS`` ago, oldest first. A song with no Drive file yet, or
-    deleted, waits. Never raises for one song: a file that cannot be
-    downloaded or measured is stored with its error.
+    deleted, waits. A song its build is checking meanwhile is skipped, and
+    one it has just checked is no longer due (:func:`check_song_if_due`).
+    Never raises for one song: a file that cannot be downloaded or measured
+    is stored with its error.
     """
     retry_before = now_ms() - RETRY_AFTER_MS
     songs = (
@@ -445,17 +496,7 @@ async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
             await db.execute(
                 select(Song)
                 .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
-                .where(
-                    Song.drive_file_id.is_not(None),
-                    Song.deleted_at.is_(None),
-                    or_(
-                        SongAudioCheck.song_id.is_(None),
-                        and_(
-                            _ai_retry(),
-                            SongAudioCheck.checked_at < retry_before,
-                        ),
-                    ),
-                )
+                .where(_due(retry_before))
                 .order_by(
                     SongAudioCheck.song_id.is_not(None),
                     SongAudioCheck.checked_at.asc().nulls_first(),
@@ -468,19 +509,61 @@ async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
         .all()
     )
     checked = 0
-    for song in songs:
-        await check_song(db, song)
-        checked += 1
+    for song_id in [song.id for song in songs]:
+        if await check_song_if_due(db, song_id, retry_before=retry_before):
+            checked += 1
     return checked
 
 
-async def check_song(db: AsyncSession, song: Song) -> None:
+async def check_song_if_due(
+    db: AsyncSession,
+    song_id: str,
+    *,
+    data: bytes | None = None,
+    retry_before: int | None = None,
+) -> bool:
+    """Check one song if it is due, as :func:`check_songs` chooses songs;
+    True when it was checked.
+
+    Under the song's check lock, and with whether it is due read again once
+    the lock is held: of the scheduler and the song's build reaching a song
+    together, one checks it and the other finds it held or already checked.
+    ``data`` is the stored file's bytes when the caller has them (the build
+    that uploaded them), so they are not downloaded again. ``retry_before``
+    defaults to ``RETRY_AFTER_MS`` ago. A check made here is the same as the
+    scheduler's: it counts against nobody's daily checks.
+    """
+    if retry_before is None:
+        retry_before = now_ms() - RETRY_AFTER_MS
+    async with _check_lock(song_id) as held:
+        if not held:
+            return False
+        song = (
+            await db.execute(
+                select(Song)
+                .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
+                .where(Song.id == song_id, _due(retry_before))
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if song is None:
+            await db.rollback()
+            return False
+        await check_song(db, song, data=data)
+    return True
+
+
+async def check_song(
+    db: AsyncSession, song: Song, *, data: bytes | None = None
+) -> None:
     """Check one song now and store the result, replacing its check. The
-    stored file is downloaded, never changed. Never raises for the file:
-    one that cannot be downloaded or measured is stored with its error."""
+    stored file is downloaded, unless ``data`` holds its bytes already, and
+    never changed. Never raises for the file: one that cannot be downloaded
+    or measured is stored with its error."""
     extension: str | None = None
     try:
-        data = await drive.download_file(str(song.drive_file_id))
+        if data is None:
+            data = await drive.download_file(str(song.drive_file_id))
     except Exception as exc:  # noqa: BLE001 - one file never stops the batch
         measured = AudioMeasurement(error=_error("download failed", repr(exc)))
     else:

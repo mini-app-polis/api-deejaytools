@@ -3120,7 +3120,7 @@ Bypasses check-in time window.
 
 | Field | Meaning |
 |-------|---------|
-| `status` | `pending` (not checked yet), `checked`, or `error` (the file could not be measured) |
+| `status` | `pending` (not checked yet: a new upload is checked as soon as its background build records it), `checked`, or `error` (the file could not be measured) |
 | `checked_at`, `error` | When it was checked; why it could not be measured |
 | `standard_version` | The standard the results were judged against |
 | `format_id`, `flagged` | The standard's format, if known; how many rules flag the file |

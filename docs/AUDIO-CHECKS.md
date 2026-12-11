@@ -97,12 +97,32 @@ again.
 
 ## When songs are checked
 
+An uploaded song is checked as soon as its build records it
+(`audio_checks.check_song_if_due`, docs/DRIVE.md "Background build"), in
+the same background job, so its result is there moments after the upload
+rather than at the scheduler's turn. Every upload goes through that build:
+a user's own, a team or managed partnership song, and one uploaded for its
+owner. The build measures the bytes it has just uploaded to Drive, so the
+file is not downloaded again; a build that reused a file already in Drive
+(after a restart) downloads it.
+
 The scheduler checks one song a tick (`audio_checks.check_songs`): songs
 never checked come first, newest upload first, then the backlog of older
 songs. It downloads the file from Drive to a temporary file, measures it,
 and stores the measurements in `song_audio_checks` (docs/SCHEMA.md). A file
 that cannot be downloaded or measured is stored with its error, and checked
 again a day later; so is one whose AI result failed or was not configured.
+
+Both are the same check: the same AI detection choice, the same retries,
+and neither counts against anyone's daily checks or holds the song for a
+re-check (only `recheck_after` follows, from `checked_at`). A song is
+checked once even when the build and the scheduler reach it together: each
+takes the song's check lock (a Postgres advisory lock, shared by every
+replica) and looks again whether the song is still due once it holds it,
+so the other finds it held, or already checked, and leaves it. A check
+after a build that fails, for any reason, never fails the build: it is
+logged (`audio_check_after_build_failed`), reported as the scheduler's step
+is (docs/OPERATIONS.md), and the song is left unchecked for the scheduler.
 
 The AI detection choice is made per upload (`ai_detection_opt_out` on
 `POST /v1/songs/upload/chunk`), and again on a re-check, which replaces it.
