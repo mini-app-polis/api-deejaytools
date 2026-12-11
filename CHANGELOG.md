@@ -1,3 +1,16 @@
+# [1.73.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.72.0...v1.73.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.17.4 ([b37c193](https://github.com/mini-app-polis/api-deejaytools/commit/b37c19396fb64176e7ddf5a53a1181f4dac6c78f))
+* **deps:** bump miniapppolis-identity to 2.5.3 ([c5e98db](https://github.com/mini-app-polis/api-deejaytools/commit/c5e98db7957942728f1dc5f2d25c51fdb812d19b))
+
+
+### Features
+
+* **audio-checks:** check a song as soon as its build records it ([ad98687](https://github.com/mini-app-polis/api-deejaytools/commit/ad98687c246fe890ee9cf5a17af876f832e212a1))
+
 # [1.72.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.71.0...v1.72.0) (2026-12-10)
 
 
