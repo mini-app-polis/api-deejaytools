@@ -1,12 +1,13 @@
-"""Building an uploaded song: name it, tag it, upload it to Drive, record it.
+"""Building an uploaded song: name it, tag it, upload it to Drive, record it,
+check its audio.
 
 docs/DRIVE.md "Background build" is the behaviour: the steps, the filename
-rule, the tag contents, the sharing and the re-queued event copies. The
-modules: ``naming`` (the filename and title), ``claims`` (a build's claim
-and lease on its upload row), ``pipeline`` (the build), ``completion``
-(recording a built song), ``failure`` (deleting or retrying a failed one)
-and ``scheduling`` (starting builds in the background). The build is
-durable:
+rule, the tag contents, the sharing, the re-queued event copies and the
+audio check. The modules: ``naming`` (the filename and title), ``claims``
+(a build's claim and lease on its upload row), ``pipeline`` (the build),
+``completion`` (recording a built song and checking its audio),
+``failure`` (deleting or retrying a failed one) and ``scheduling``
+(starting builds in the background). The build is durable:
 
 - **A restart mid-build** does not leave a song with no file and nothing
   to sweep it. The bytes wait in ``song_uploads`` (migration 003), and the

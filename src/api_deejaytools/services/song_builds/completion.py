@@ -1,10 +1,11 @@
 """The end of a build that has its Drive file: sharing the file, recording
 it on the song in one transaction with "song added", and what follows (the
 event copies re-queued, or the file deprecated when the song was deleted
-while it built).
+while it built, and the song's audio check).
 
 A notification never fails a build: by the time "song added" is composed
-the file is in Drive, so a failure there leaves the song unannounced.
+the file is in Drive, so a failure there leaves the song unannounced. Nor
+does the audio check: a check that fails leaves the song to the scheduler's.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from ...models import (
     SongUpload,
     User,
 )
-from .. import drive, notifications
+from .. import audio_checks, drive, notifications
 from ..drive_jobs import add_drive_job, enqueue_drive_job
 from .claims import LostClaim, _mine
 from .naming import _name
@@ -218,6 +219,38 @@ async def _finish(
         # deprecate, so deprecate it now.
         await _discard_file(maker, drive_file_id, song_id)
     return True
+
+
+async def _check_audio(
+    maker: async_sessionmaker[AsyncSession], song_id: str, data: bytes | None
+) -> None:
+    """The song's audio check, right after it is recorded, instead of at the
+    scheduler's next turn (docs/AUDIO-CHECKS.md). ``data`` is the bytes the
+    build uploaded, so they are not downloaded again; None when it reused a
+    file already in Drive.
+
+    The same check as the scheduler's (``audio_checks.check_song_if_due``),
+    so it counts against nobody's daily checks, and a song the scheduler is
+    checking meanwhile is checked once. Never raises: the song is built by
+    now, so a failure is logged and reported as the scheduler's step reports
+    one, and the scheduler checks the song later.
+    """
+    try:
+        async with maker() as db:
+            await audio_checks.check_song_if_due(db, song_id, data=data)
+    except Exception as exc:  # noqa: BLE001 - a check never fails a build
+        logger.error(
+            with_log_prefix(
+                LOG_FAILURE, f"audio_check_after_build_failed song={song_id}: {exc!r}"
+            )
+        )
+        with sentry_sdk.new_scope() as scope:
+            scope.set_level("error")
+            scope.set_tag("subsystem", "audio_checks")
+            event_id = sentry_sdk.capture_exception(exc)
+        notifications.report_fault_once(
+            "scheduler.audio_checks", "song build · audio check", exc, event_id=event_id
+        )
 
 
 async def _discard_file(

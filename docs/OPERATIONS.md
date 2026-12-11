@@ -589,6 +589,10 @@ logged, and the first drop of an episode is reported to Sentry.
     `drive jobs · claim failed`: a scheduler step
     failed. Posted once per run of failures: the next is posted only after
     the step has succeeded again.
+  - `song build · audio check`: a song's audio check right after its build
+    failed. The song is built, and the scheduler checks it later. One run
+    of failures with `scheduler · audio checks`: posted only if that is not
+    already posted, and again after the scheduler's step has succeeded.
 
   Each names the exception's type and its Sentry event id (every one of
   these is reported to Sentry, with a `subsystem` tag); nothing is

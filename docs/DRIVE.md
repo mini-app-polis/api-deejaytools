@@ -258,6 +258,14 @@ once per process.
     the first has recorded the copy. Best-effort: a failure logs
     `drive_copy_requeue_failed`, goes to Sentry (`stage: "requeue"`), and does
     **not** count as a failed build.
+11. **Audio check:** the song is checked against the music standard at once
+    ([AUDIO-CHECKS.md](./AUDIO-CHECKS.md) "When songs are checked"), from the
+    tagged bytes step 7 uploaded; a build that reused a file already in Drive
+    downloads it. The same check as the scheduler's, under the song's check
+    lock, so it is made once if the scheduler reaches the song too, and it
+    counts against nobody's daily checks. It never fails the build: a failure
+    logs `audio_check_after_build_failed`, goes to Sentry
+    (`subsystem: "audio_checks"`), and leaves the song for the scheduler.
 
 **Failure:** a failure in steps 1–9 is handled by what references the song.
 A song nothing references yet (no submission, no check-in) is hard-deleted,
