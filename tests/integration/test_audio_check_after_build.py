@@ -163,6 +163,8 @@ async def _upload(
             "original_filename": "my routine.wav",
             "mime_type": "audio/wav",
             "division": "Classic",
+            # The upload forms always send the dancer's AI detection choice.
+            "ai_detection_opt_out": "false",
             **extra,
         },
         files={"chunk": ("chunk", data)},
