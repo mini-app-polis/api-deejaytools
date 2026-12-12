@@ -93,3 +93,13 @@ def test_an_audio_check_carries_waveform_rms_beside_its_peaks(
         options = props[name]["anyOf"]
         assert {"type": "null"} in options, name
         assert {"items": {"type": "number"}, "type": "array"} in options, name
+
+
+def test_a_submission_may_ask_to_replace_the_callers_own(
+    schema: dict[str, Any],
+) -> None:
+    props = schema["components"]["schemas"]["CreateSubmissionBody"]["properties"]
+    assert {"type": "boolean"} in props["replace"]["anyOf"]
+    post = schema["paths"]["/v1/event-song-submissions"]["post"]
+    assert "details.submission" in post["description"]
+    assert "can_replace" in post["description"]

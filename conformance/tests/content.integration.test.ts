@@ -42,6 +42,37 @@ describe("a dancer's content (integration)", () => {
     expect((await alice.get(`/v1/event-song-submissions?event_id=${eventId}`)).body.data).toEqual([]);
   });
 
+  it("event submissions: a taken slot names its submission, and replace swaps the caller's own", async () => {
+    const admin = await actor("admin", { admin: true });
+    const event = await admin.post("/v1/events", { name: "Replacements", ...eventDates() });
+    const eventId = event.body.data.id as string;
+    const alice = await actor("alice");
+    const first = await alice.post("/v1/songs", { display_name: "First", division: "Classic" });
+    const second = await alice.post("/v1/songs", { display_name: "Second", division: "Classic" });
+    const held = await alice.post("/v1/event-song-submissions", { event_id: eventId, song_id: first.body.data.id });
+    expect(held.status).toBe(201);
+
+    const taken = await alice.post("/v1/event-song-submissions", { event_id: eventId, song_id: second.body.data.id });
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe("ENTITY_SLOT_TAKEN");
+    expect(taken.body.error.details.submission).toMatchObject({
+      id: held.body.data.id,
+      song_id: first.body.data.id,
+      can_replace: true,
+    });
+    expect(typeof taken.body.error.details.submission.song_label).toBe("string");
+
+    const replaced = await alice.post("/v1/event-song-submissions", {
+      event_id: eventId,
+      song_id: second.body.data.id,
+      replace: true,
+    });
+    expect(replaced.status).toBe(201);
+    expect(replaced.body.data.song_id).toBe(second.body.data.id);
+    const list = await alice.get(`/v1/event-song-submissions?event_id=${eventId}`);
+    expect(list.body.data.map((s: { id: string }) => s.id)).toEqual([replaced.body.data.id]);
+  });
+
   it("managed partnerships: create, list, edit and delete", async () => {
     const alice = await actor("alice");
     const body = {

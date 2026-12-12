@@ -173,10 +173,20 @@ async def test_duplicate_and_entity_slot(
     }
     taken = await _submit(client, alice, event_id=event, song_id=second)
     assert taken.status_code == 409
-    assert taken.json()["error"] == {
+    error = taken.json()["error"]
+    holder = error["details"]["submission"]
+    assert error == {
         "code": "ENTITY_SLOT_TAKEN",
         "message": "This entity already has a song submitted for Classic. "
         "Remove it before adding another.",
+        "details": {
+            "submission": {
+                "id": holder["id"],
+                "song_id": first,
+                "song_label": holder["song_label"],
+                "can_replace": True,
+            }
+        },
     }
     # An override moves it into a free slot; it is stored.
     moved = await _submit(
@@ -381,3 +391,169 @@ async def test_auth_required(client: httpx.AsyncClient) -> None:
         res = await client.request(method, path, json={})
         assert res.status_code == 401, path
         assert res.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+# --- replacing the song in a taken slot -------------------------------------
+
+
+async def _slot(db: asyncpg.Connection, event: str) -> list[tuple[str, str, str]]:
+    rows = await db.fetch(
+        "SELECT id, song_id, submitted_by_user_id FROM event_song_submissions"
+        " WHERE event_id = $1 ORDER BY created_at",
+        event,
+    )
+    return [(r["id"], r["song_id"], r["submitted_by_user_id"]) for r in rows]
+
+
+async def test_replace_swaps_the_callers_own_submission_in_one_request(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    event = await insert_event(db)
+    old = await insert_song(db, alice.id, division="Classic", routine_name="Old")
+    new = await insert_song(db, alice.id, division="Classic", routine_name="New")
+    first = await _submit(client, alice, event_id=event, song_id=old)
+    assert first.status_code == 201, first.text
+    old_id = first.json()["data"]["id"]
+    # Its Drive copy had been made: the replacement trashes it.
+    await db.execute(
+        "UPDATE event_song_submissions SET drive_copy_file_id = 'copy_old'"
+        " WHERE id = $1",
+        old_id,
+    )
+
+    res = await _submit(client, alice, event_id=event, song_id=new, replace=True)
+
+    assert res.status_code == 201, res.text
+    data = res.json()["data"]
+    assert data["song_id"] == new and data["id"] != old_id
+    assert await _slot(db, event) == [(data["id"], new, alice.id)]
+    jobs = await db.fetch("SELECT kind, file_id, submission_id FROM drive_jobs")
+    assert {(j["kind"], j["file_id"]) for j in jobs if j["kind"] == "trash"} == {
+        ("trash", "copy_old")
+    }
+    assert {j["submission_id"] for j in jobs if j["kind"] == "copy"} >= {data["id"]}
+
+
+async def test_without_replace_the_slot_is_still_taken_and_named(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    event = await insert_event(db)
+    old = await insert_song(db, alice.id, division="Classic", routine_name="Old")
+    new = await insert_song(db, alice.id, division="Classic", routine_name="New")
+    old_id = (await _submit(client, alice, event_id=event, song_id=old)).json()["data"][
+        "id"
+    ]
+
+    for extra in ({}, {"replace": False}):
+        res = await _submit(client, alice, event_id=event, song_id=new, **extra)
+        assert res.status_code == 409, res.text
+        error = res.json()["error"]
+        assert error["code"] == "ENTITY_SLOT_TAKEN"
+        submission = error["details"]["submission"]
+        assert submission == {
+            "id": old_id,
+            "song_id": old,
+            "song_label": submission["song_label"],
+            "can_replace": True,
+        }
+        assert "Old" in submission["song_label"]
+    assert await _slot(db, event) == [(old_id, old, alice.id)]
+    # replace must be a boolean, as zod has it.
+    bad = await _submit(client, alice, event_id=event, song_id=new, replace="yes")
+    assert bad.status_code == 400
+
+
+async def test_a_slot_held_by_a_partners_submission_is_never_replaced(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    bob = await person("bob")
+    pid = await _partner(db, alice.id)
+    await db.execute(
+        "UPDATE partners SET linked_user_id = $1 WHERE id = $2", bob.id, pid
+    )
+    event = await insert_event(db)
+    # Two of alice's songs with her linked partner bob: one entity, one slot.
+    held = await insert_song(db, alice.id, partner_id=pid, division="Classic")
+    mine = await insert_song(db, alice.id, partner_id=pid, division="Classic")
+    alices = await _submit(client, alice, event_id=event, song_id=held)
+    assert alices.status_code == 201, alices.text
+
+    res = await _submit(client, bob, event_id=event, song_id=mine, replace=True)
+
+    assert res.status_code == 409, res.text
+    error = res.json()["error"]
+    assert error["code"] == "ENTITY_SLOT_TAKEN"
+    assert error["details"]["submission"]["id"] == alices.json()["data"]["id"]
+    assert error["details"]["submission"]["can_replace"] is False
+    assert await _slot(db, event) == [(alices.json()["data"]["id"], held, alice.id)]
+    # Alice, who submitted it, may.
+    res = await _submit(client, alice, event_id=event, song_id=mine, replace=True)
+    assert res.status_code == 201, res.text
+
+
+async def test_replace_at_the_open_takes_only_the_rounds_it_overlaps(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    the_open = await insert_event(db, name="THE OPEN 2026")
+    prelims = await insert_song(db, alice.id, division="Classic")
+    finals = await insert_song(db, alice.id, division="Classic")
+    new_finals = await insert_song(db, alice.id, division="Classic")
+    both = await insert_song(db, alice.id, division="Classic")
+    for song, round_ in ((prelims, "prelims_only"), (finals, "finals_only")):
+        res = await _submit(
+            client, alice, event_id=the_open, song_id=song, round=round_
+        )
+        assert res.status_code == 201, res.text
+
+    # A finals song replaces only the finals one; prelims stays.
+    res = await _submit(
+        client,
+        alice,
+        event_id=the_open,
+        song_id=new_finals,
+        round="finals_only",
+        replace=True,
+    )
+    assert res.status_code == 201, res.text
+    assert {s for _, s, _ in await _slot(db, the_open)} == {prelims, new_finals}
+
+    # Both rounds overlap both: without replace it names the oldest...
+    res = await _submit(client, alice, event_id=the_open, song_id=both)
+    assert res.status_code == 409
+    assert res.json()["error"]["details"]["submission"]["song_id"] == prelims
+    # ...and with it, both go and the one song takes both rounds.
+    res = await _submit(client, alice, event_id=the_open, song_id=both, replace=True)
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["round"] == "prelims_and_finals"
+    assert [s for _, s, _ in await _slot(db, the_open)] == [both]
+
+
+async def test_two_replaces_at_once_leave_one_submission(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    event = await insert_event(db)
+    old = await insert_song(db, alice.id, division="Classic")
+    a = await insert_song(db, alice.id, division="Classic")
+    b = await insert_song(db, alice.id, division="Classic")
+    assert (
+        await _submit(client, alice, event_id=event, song_id=old)
+    ).status_code == 201
+
+    results = await asyncio.gather(
+        _submit(client, alice, event_id=event, song_id=a, replace=True),
+        _submit(client, alice, event_id=event, song_id=b, replace=True),
+    )
+
+    # The slot's lock orders them: each replaced what it found, both succeed,
+    # and the slot holds exactly the later one.
+    assert sorted(r.status_code for r in results) == [201, 201], [
+        r.text for r in results
+    ]
+    slot = await _slot(db, event)
+    assert len(slot) == 1
+    assert slot[0][1] in (a, b)

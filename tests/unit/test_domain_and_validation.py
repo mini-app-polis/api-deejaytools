@@ -207,3 +207,16 @@ def test_submission_filename_falls_back_without_a_division_swap() -> None:
         )
         == "song_1"
     )
+
+
+def test_only_who_submitted_every_holder_may_replace_the_slot() -> None:
+    from api_deejaytools.submissions import SlotHolder, can_replace
+
+    mine = SlotHolder("s1", "song1", "alice")
+    also_mine = SlotHolder("s2", "song2", "alice")
+    partners = SlotHolder("s3", "song3", "bob")
+    assert can_replace([mine], "alice") is True
+    assert can_replace([mine, also_mine], "alice") is True
+    assert can_replace([mine, partners], "alice") is False
+    assert can_replace([partners], "alice") is False
+    assert can_replace([], "alice") is False

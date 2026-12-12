@@ -260,17 +260,103 @@ async def test_a_taken_slot_is_409_and_nothing_is_saved(
         submit_to_event="true",
     )
     assert again.status_code == 409
-    assert again.json()["error"] == {
+    error = again.json()["error"]
+    assert {k: error[k] for k in ("code", "message")} == {
         "code": "ENTITY_SLOT_TAKEN",
         "message": (
             "This entity already has a song submitted for Classic. "
             "Remove it before adding another."
         ),
     }
+    # The dancer submitted it (the staff upload was on their behalf).
+    assert (
+        error["details"]["submission"]["id"]
+        == (first.json()["data"]["submission"]["id"])
+    )
+    assert error["details"]["submission"]["can_replace"] is True
     assert await db.fetchval("SELECT count(*) FROM songs") == songs
     assert (
         await db.fetchval("SELECT count(*) FROM event_song_submissions") == submissions
     )
+
+
+async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: FakeDrive,  # noqa: F811 - the fixture
+) -> None:
+    w = await _world(client, person, db)
+    common = {
+        "on_behalf_of_user_id": w["dancer"].id,
+        "event_id": w["event"],
+        "partner_id": w["partner"],
+        "submit_to_event": "true",
+    }
+    first = await _upload(client, w["routines"], **common)
+    assert first.status_code == 200, first.text
+    await song_builds.wait_for_builds()
+    old_id = first.json()["data"]["submission"]["id"]
+
+    refused = await _upload(client, w["routines"], replace="maybe", **common)
+    assert refused.status_code == 400
+    assert refused.json()["error"]["message"] == "replace must be true or false"
+
+    res = await _upload(client, w["routines"], replace="true", **common)
+    assert res.status_code == 200, res.text
+    await song_builds.wait_for_builds()
+    new = res.json()["data"]["submission"]
+    assert new["id"] != old_id
+    rows = await db.fetch(
+        "SELECT id, submitted_by_user_id FROM event_song_submissions"
+        " WHERE id = ANY($1::text[])",
+        [old_id, new["id"]],
+    )
+    # The dancer's old entry is gone; the new song holds the slot, the dancer
+    # as its submitter.
+    assert [(r["id"], r["submitted_by_user_id"]) for r in rows] == [
+        (new["id"], w["dancer"].id)
+    ]
+
+
+async def test_replace_true_leaves_a_slot_someone_else_submitted(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: FakeDrive,  # noqa: F811 - the fixture
+) -> None:
+    w = await _world(client, person, db)
+    linked = await person("linked")
+    await db.execute(
+        "UPDATE partners SET linked_user_id = $1 WHERE id = $2",
+        linked.id,
+        w["partner"],
+    )
+    # The dancer's song with the partner, entered by the linked partner.
+    song = await insert_song(
+        db, w["dancer"].id, partner_id=w["partner"], division="Classic"
+    )
+    held = await client.post(
+        "/v1/event-song-submissions",
+        json={"event_id": w["event"], "song_id": song},
+        headers=linked.headers,
+    )
+    assert held.status_code == 201, held.text
+
+    res = await _upload(
+        client,
+        w["routines"],
+        on_behalf_of_user_id=w["dancer"].id,
+        event_id=w["event"],
+        partner_id=w["partner"],
+        submit_to_event="true",
+        replace="true",
+    )
+
+    assert res.status_code == 409, res.text
+    details = res.json()["error"]["details"]["submission"]
+    assert details["id"] == held.json()["data"]["id"]
+    assert details["can_replace"] is False
 
 
 async def test_a_partner_not_on_the_dancers_list_is_refused(

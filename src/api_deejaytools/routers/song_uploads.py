@@ -54,6 +54,7 @@ from ..event_divisions import (
 from ..models import Event, EventSongSubmission, Partner, Song, SongUpload, Team, User
 from ..services import song_builds
 from ..services.audio_format import detect_audio_format
+from ..services.drive_jobs import enqueue_trash_jobs
 from ..song_records import (
     assert_managed_partnership_owned,
     assert_partner_owned,
@@ -63,13 +64,16 @@ from ..submissions import (
     DEFAULT_ROUND,
     ROUND_SPLIT_DIVISION,
     SUBMISSION_ROUNDS,
-    entity_slot_taken,
+    SlotHolder,
+    can_replace,
+    entity_slot_holders,
     fetch_user_submission_rows,
     is_open_event,
     lock_entity_slot,
     map_submission_row,
-    slot_taken_message,
+    slot_taken_error,
     submission_division_label,
+    withdraw_slot_holders,
 )
 from ..validation import FILENAME_MAX, NAME_MAX, TITLE_MAX
 from ..zod_coerce import js_number, js_trim
@@ -254,7 +258,10 @@ def _is_int(value: float) -> bool:
         "Routines staff or event manager). submit_to_event=true (with on_behalf_of_user_id "
         "and event_id) also submits the song to that event in the same "
         "request, the dancer as submitter, refused with 409 "
-        "ENTITY_SLOT_TAKEN before anything is saved when the slot is taken; "
+        "ENTITY_SLOT_TAKEN (details.submission naming the slot's submission "
+        "and can_replace) before anything is saved when the slot is taken, "
+        "unless replace=true and the dancer submitted it: then it is "
+        "withdrawn and the new song entered in the same transaction; "
         "its optional round (default prelims_and_finals) splits only for "
         "Classic at The Open, as POST /v1/event-song-submissions does."
     ),
@@ -340,6 +347,9 @@ async def _upload_chunk(
     ai_opt_out_sent = _text(form, "ai_detection_opt_out")
     # The rounds a submit_to_event entry is for; stored only when sent.
     round_sent = _trimmed_or_none(form, "round")
+    # "true": a submit_to_event entry takes the slot of the dancer's own
+    # submission in it, as POST /v1/event-song-submissions does.
+    replace_sent = _text(form, "replace")
     chunk = form.get("chunk")
     chunk_file = chunk if isinstance(chunk, UploadFile) else None
     # The size of the file the dancer picked, when the client sends it: the
@@ -352,6 +362,8 @@ async def _upload_chunk(
         raise bad_request("division is required")
     if ai_opt_out_sent not in (None, "true", "false"):
         raise bad_request("ai_detection_opt_out must be true or false")
+    if replace_sent not in (None, "true", "false"):
+        raise bad_request("replace must be true or false")
     # Free text is capped, as in the JSON bodies (validation.py).
     for field, value, limit in (
         ("original_filename", original_name, FILENAME_MAX),
@@ -532,6 +544,7 @@ async def _upload_chunk(
     song_division = division
     song_other_division = typed_other_division(division, other_division_sent)
     submission_division: str | None = None
+    holders: list[SlotHolder] = []
     if submit_event_id is not None:
         # The partner comes from the dancer's partner list (kind partner),
         # and the slot is checked before anything is saved.
@@ -565,15 +578,18 @@ async def _upload_chunk(
         )
         # Held until the commit that inserts the submission.
         await lock_entity_slot(db, event_id=submit_event_id, entity=slot_entity)
-        if await entity_slot_taken(
+        holders = await entity_slot_holders(
             db,
             event_id=submit_event_id,
             entity=slot_entity,
             division=slot_label,
             round_=round_,
+        )
+        if holders and not (
+            replace_sent == "true" and can_replace(holders, effective_user_id)
         ):
             _remove(upload_dir)
-            raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(slot_label))
+            raise await slot_taken_error(db, slot_label, holders, effective_user_id)
 
     # Claimed by renaming: of two requests with the final chunk, one assembles.
     try:
@@ -727,7 +743,11 @@ async def _upload_chunk(
         )
     )
     submission_id: str | None = None
+    replaced_copies: list[str] = []
     if submit_event_id is not None:
+        # A replacement: the dancer's own submissions in the slot go first,
+        # in this transaction and still under the slot's lock.
+        replaced_copies = await withdraw_slot_holders(db, holders)
         # The song's own division (no override) unless it is one of the
         # event's own, and the round sent, if any.
         submission_id = str(uuid.uuid4())
@@ -742,7 +762,26 @@ async def _upload_chunk(
                 created_at=now,
             )
         )
+    submission_rows: Any = ()
+    if submission_id is not None:
+        await db.flush()
+        # Read before the commit: once it commits, a replace waiting on the
+        # slot's lock may withdraw this submission before it is read back.
+        submission_rows = await fetch_user_submission_rows(
+            db, effective_user_id, submission_id=submission_id
+        )
     await db.commit()
+    if replaced_copies:
+        # After the commit, as a withdrawal trashes its copy.
+        await enqueue_trash_jobs(
+            db,
+            replaced_copies,
+            source="submission_delete",
+            context={
+                "submission_id": submission_id or "",
+                "user_id": effective_user_id,
+            },
+        )
     await asyncio.to_thread(
         _write_done,
         done_marker,
@@ -760,10 +799,7 @@ async def _upload_chunk(
         "complete": True,
         "song": map_song(song),
     }
-    if submission_id is not None:
+    if submission_rows:
         # The build queues the copy when it records the file.
-        rows = await fetch_user_submission_rows(
-            db, effective_user_id, submission_id=submission_id
-        )
-        answer["submission"] = map_submission_row(rows[0])
+        answer["submission"] = map_submission_row(submission_rows[0])
     return success(answer)

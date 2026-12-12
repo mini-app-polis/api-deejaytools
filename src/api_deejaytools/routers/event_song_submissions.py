@@ -4,7 +4,9 @@ A user's songs entered in events. The list is behind
 ``deejaytools.submissions.read``, create and delete behind
 ``deejaytools.submissions.write``; the list also shows submissions of songs
 the caller shares, the other routes only those the caller made. Each entity has one song per division per event (per round, for
-Classic at The Open). Drive copies run from the ``drive_jobs`` queue.
+Classic at The Open); with ``replace`` a submission takes the slot of the
+caller's own submission in one request. Drive copies run from the
+``drive_jobs`` queue.
 """
 
 from __future__ import annotations
@@ -49,13 +51,15 @@ from ..submissions import (
     DEFAULT_ROUND,
     ROUND_SPLIT_DIVISION,
     SubmissionRound,
-    entity_slot_taken,
+    can_replace,
+    entity_slot_holders,
     fetch_user_submission_rows,
     is_open_event,
     lock_entity_slot,
     map_submission_row,
-    slot_taken_message,
+    slot_taken_error,
     submission_division_label,
+    withdraw_slot_holders,
 )
 from ..validation import NonEmptyStr, TitleText, ZodModel
 from ..zod_coerce import js_trim
@@ -96,6 +100,15 @@ class CreateSubmissionBody(ZodModel):
     round: SubmissionRound | None = Field(
         None,
         description="Classic at The Open only. Default prelims_and_finals.",
+    )
+    replace: bool | None = Field(
+        None,
+        description=(
+            "Default false. True: when the entity's slot is taken by "
+            "submissions the caller made, withdraw them and enter this song "
+            "in the same transaction. A slot held by anyone else's "
+            "submission (a partner's) stays 409 ENTITY_SLOT_TAKEN."
+        ),
     )
 
 
@@ -215,8 +228,12 @@ async def list_submissions(
         "have one song per division per event; at The Open, Classic may split "
         "into prelims_only and finals_only; both partners of a shared song "
         "fill the same slot. The caller who submits it is the one who sees "
-        "and withdraws the submission. Requires "
-        "deejaytools.submissions.write."
+        "and withdraws the submission. A taken slot is 409 ENTITY_SLOT_TAKEN, "
+        "whose error.details.submission names the submission holding it (id, "
+        "song_id, song_label) and can_replace: whether the caller submitted "
+        "it. With replace true and can_replace, that submission is withdrawn "
+        "and this one entered in one transaction (its Drive copy queued for "
+        "trashing). Requires deejaytools.submissions.write."
     ),
     responses={
         **AUTH,
@@ -224,7 +241,10 @@ async def list_submissions(
         404: {"model": ErrorResponse, "description": "No such song or event."},
         409: {
             "model": ErrorResponse,
-            "description": "Already submitted, or the entity's slot is taken.",
+            "description": (
+                "Already submitted, or the entity's slot is taken "
+                "(ENTITY_SLOT_TAKEN, with details.submission)."
+            ),
         },
         500: {"model": ErrorResponse, "description": "The insert failed."},
     },
@@ -308,18 +328,23 @@ async def create_submission(
         song.user_id, song.partner_id, song.managed_partnership_id
     )
     await lock_entity_slot(session, event_id=body.event_id, entity=slot_entity)
-    if await entity_slot_taken(
+    holders = await entity_slot_holders(
         session,
         event_id=body.event_id,
         entity=slot_entity,
         division=label,
         round_=round_,
         song_id=song.id,
-    ):
-        raise api_error(409, "ENTITY_SLOT_TAKEN", slot_taken_message(label))
+    )
+    if holders and not (body.replace and can_replace(holders, user_id)):
+        raise await slot_taken_error(session, label, holders, user_id)
 
     submission_id = str(uuid.uuid4())
+    replaced_copies: list[str] = []
     try:
+        # A replacement: the caller's own submissions in the slot go first,
+        # in this transaction and under the slot's lock.
+        replaced_copies = await withdraw_slot_holders(session, holders)
         session.add(
             EventSongSubmission(
                 id=submission_id,
@@ -333,6 +358,12 @@ async def create_submission(
                 round=body.round,
                 created_at=now_ms(),
             )
+        )
+        await session.flush()
+        # Read before the commit: once it commits, a replace waiting on the
+        # slot's lock may withdraw this submission before it is read back.
+        rows = await fetch_user_submission_rows(
+            session, user_id, submission_id=submission_id
         )
         await session.commit()
     except SQLAlchemyError as exc:
@@ -351,6 +382,15 @@ async def create_submission(
         )
         return _internal()
 
+    # Enqueued after the commit, as a withdrawal does: a failed replacement
+    # never trashes the copy of a submission that still exists.
+    if replaced_copies:
+        await enqueue_trash_jobs(
+            session,
+            replaced_copies,
+            source="submission_delete",
+            context={"submission_id": submission_id, "user_id": user_id},
+        )
     # The copy runs on the scheduler tick, never here: a Drive outage or a
     # slow copy must not fail or delay a submission.
     await enqueue_copy_job(
@@ -359,9 +399,6 @@ async def create_submission(
         context={"submission_id": submission_id, "user_id": user_id},
     )
 
-    rows = await fetch_user_submission_rows(
-        session, user_id, submission_id=submission_id
-    )
     return success(map_submission_row(rows[0]))
 
 

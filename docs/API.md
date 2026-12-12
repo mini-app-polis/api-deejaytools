@@ -2359,6 +2359,9 @@ Schema:
 export const createEventSongSubmissionBodySchema = z.object({
   event_id: z.string().min(1),
   song_id: z.string().min(1),
+  // Default false. True: the caller's own submission holding the entity's
+  // slot is withdrawn and this song entered, in one transaction.
+  replace: z.boolean().optional(),
 });
 ```
 
@@ -2432,7 +2435,10 @@ const listQuery = z.object({
 | 404 | `NOT_FOUND` | Song not found | Deleted, or neither owned nor shared with the caller |
 | 404 | `NOT_FOUND` | Event not found | |
 | 409 | `conflict` | That song is already submitted to this event. | Unique violation |
+| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for `<division>`. Remove it before adding another. | The entity already has a song in that division at the event (for Classic at The Open, in an overlapping round), and `replace` is not true or the caller did not submit it. `error.details.submission` is the submission holding the slot (the oldest when two do): `{ id, song_id, song_label, can_replace }`, `can_replace` true when the caller submitted it (every one of them, when two do) |
 | 500 | `INTERNAL` | … | Insert failed |
+
+**Replacing:** with `replace: true` and a slot held only by submissions the caller made, those submissions are withdrawn and the new one entered in the same transaction, under the slot's lock, so two replaces at once leave one submission. Each withdrawn submission's Drive copy is queued for trashing after the commit, as `DELETE` does, and the activity feed says a withdrawal and then a submission. A slot held by anyone else's submission (a linked partner's) is still 409: only who submitted a submission withdraws it.
 
 ---
 
@@ -2777,6 +2783,7 @@ it.
 | `entity_name` | string | `other` / optional solo | |
 | `team_id` | string | team uploads | Must own team |
 | `submit_to_event` | `"true"` | optional | With `on_behalf_of_user_id` and `event_id`: also submits the song to that event in the same request, the dancer as submitter and the caller as uploader, with the song's own division (no override, unless it is one of the event's own) and `round` if sent. `partner_id`, if sent, must be one of the dancer's partners of kind `partner` (`GET /v1/events/:id/people/:user_id/partners`). Not for portal uploads |
+| `replace` | `"true"` / `"false"` | optional | With `submit_to_event`: when the entity's slot is held only by submissions the dancer made, withdraw them and enter the new song in the same transaction (as `replace` on `POST /v1/event-song-submissions`). Default false |
 | `ai_detection_opt_out` | `"true"` \| `"false"` | optional | The AI detection choice ([ADR-0019](decisions/ADR-0019-audio-checks.md)): `"true"` opts this upload out of SH Labs, `"false"` sends it. Left out, the file is never sent, as for songs uploaded before the choice was offered. Anything else: 400 `ai_detection_opt_out must be true or false`. Stored on the song; not changeable later |
 | `round` | `prelims_and_finals` \| `prelims_only` \| `finals_only` | optional | Only with `submit_to_event`: the rounds the entry is for, as `POST /v1/event-song-submissions` takes them. Default `prelims_and_finals`; the others only for `Classic` at The Open. Stored only when sent |
 
@@ -2819,6 +2826,7 @@ In this response `processed_filename`, `season_year`, `drive_file_id` and `drive
 | 400 | `BAD_REQUEST` | Invalid total_bytes | `total_bytes` sent but not a non-negative integer (digits only; empty is refused) |
 | 400 | `BAD_REQUEST` | submit_to_event needs on_behalf_of_user_id and event_id | `submit_to_event` without either |
 | 400 | `BAD_REQUEST` | round needs submit_to_event | `round` without `submit_to_event` |
+| 400 | `BAD_REQUEST` | replace must be true or false | `replace` sent as anything else |
 | 400 | `BAD_REQUEST` | Invalid round | `round` not one of the three |
 | 400 | `BAD_REQUEST` | Round selection is only available for the Classic division | A round other than `prelims_and_finals` for another division |
 | 403 | `FORBIDDEN` | Admin access required | `on_behalf_of_user_id` without `deejaytools.delegation.act` through a role or on `event_id`'s event (a DJ without `event_id` included), or for a person not connected to that event |
@@ -2841,7 +2849,7 @@ In this response `processed_filename`, `season_year`, `drive_file_id` and `drive
 | 400 | `BAD_REQUEST` | Partner is not on the dancer's partner list | `submit_to_event`: the partner is the dancer's but not of kind `partner` |
 | 404 | `NOT_FOUND` | Event not found | `submit_to_event`: unknown `event_id` |
 | 400 | `BAD_REQUEST` | Round selection is only available for The Open | `submit_to_event`: a round other than `prelims_and_finals` at another event |
-| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for … | `submit_to_event`: the entity already has a song in that division at the event, in a round that overlaps. Nothing is saved |
+| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for … | `submit_to_event`: the entity already has a song in that division at the event, in a round that overlaps, and the form's `replace` is not `true` or the dancer did not submit it. `error.details.submission` as for `POST /v1/event-song-submissions`, `can_replace` for the dancer. With `replace=true` and `can_replace`, the dancer's submission is withdrawn and the new song entered in the same transaction. Nothing is saved on the 409 |
 | 500 | `CHUNK_ERROR` | Failed to read uploaded chunks | Upload directory can't be listed (directory is left in place) |
 | 409 | `CHUNK_MISSING` | Expected N chunks but only received M. Please retry the upload. | Chunk count ≠ `total_chunks` |
 | 400 | `BAD_REQUEST` | The uploaded file didn't arrive complete. Please retry the upload. | `total_bytes` sent and the assembled file's size differs: a chunk was cut short on the way in. No song, upload or submission is saved, no build starts, and the staged chunks are removed |
