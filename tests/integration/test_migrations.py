@@ -223,8 +223,8 @@ async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
     # staff role reads the FX pool; the event manager adds to it. Migration
     # 026: DJs and event managers keep their own song lists; the event
     # manager reads everyone's. Migration 039: Routines runs the floor
-    # trials, which the DJ no longer does; the roles the Drive folder is
-    # shared with read its link.
+    # trials and the DJ does not; the roles the Drive folder is shared with
+    # read its link.
     assert by_role == {
         "deejaytools-event-coordinator": {
             "deejaytools.entries.read",
