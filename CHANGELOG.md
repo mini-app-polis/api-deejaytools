@@ -1,3 +1,10 @@
+# [1.77.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.76.0...v1.77.0) (2026-12-12)
+
+
+### Features
+
+* **partners:** refuse to delete a partner who is on songs ([5060988](https://github.com/mini-app-polis/api-deejaytools/commit/50609885355788604e9e85fa4e1f970da5d111e4))
+
 # [1.76.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.75.0...v1.76.0) (2026-12-12)
 
 
