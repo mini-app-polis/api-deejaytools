@@ -103,7 +103,13 @@ class LeadingPairsResponse(Envelope[list[LeadingPairData]]):
 class AssociationsData(BaseModel):
     """What a partner is used by, shown before a delete."""
 
-    song_count: int = Field(..., description="The caller's songs with this partner.")
+    song_count: int = Field(
+        ...,
+        description=(
+            "The caller's live songs with this partner: the partner can't be "
+            "deleted while there are any."
+        ),
+    )
     has_active_checkin: bool = Field(
         ..., description="A pair with this partner has a live queue entry."
     )
@@ -150,6 +156,22 @@ async def _load_owned(session: AsyncSession, partner_id: str, user_id: str) -> P
     if row is None:
         raise api_error(404, ErrorCode.NOT_FOUND, "Partner not found")
     return row
+
+
+async def _live_song_count(session: AsyncSession, partner_id: str, user_id: str) -> int:
+    """The user's songs with this partner that are not deleted."""
+    count = (
+        await session.execute(
+            select(func.count())
+            .select_from(Song)
+            .where(
+                Song.partner_id == partner_id,
+                Song.user_id == user_id,
+                Song.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+    return int(count or 0)
 
 
 async def _has_active_checkin(session: AsyncSession, partner_id: str) -> bool:
@@ -306,14 +328,7 @@ async def partner_associations(
 ) -> dict[str, Any]:
     """Count what uses a partner."""
     await _load_owned(session, id, caller.user_id)
-    # Soft-deleted songs count too.
-    song_count = (
-        await session.execute(
-            select(func.count())
-            .select_from(Song)
-            .where(Song.partner_id == id, Song.user_id == caller.user_id)
-        )
-    ).scalar_one()
+    song_count = await _live_song_count(session, id, caller.user_id)
     has_active = await _has_active_checkin(session, id)
     # Completed and withdrawn check-ins stay in the checkins table.
     history = await session.execute(
@@ -404,15 +419,19 @@ async def patch_partner(
     response_class=Response,
     summary="Delete a partner",
     description=(
-        "Refused while a pair with this partner has a live queue entry. "
-        "Detaches the caller's songs from the partner; pairs with check-in "
-        "history keep their row with the partner cleared, other pairs are "
-        "deleted. Requires deejaytools.partners.write."
+        "Refused while a pair with this partner has a live queue entry, and "
+        "while the caller has songs with the partner: every song needs a "
+        "partner. Detaches the caller's deleted songs from the partner; pairs "
+        "with check-in history keep their row with the partner cleared, other "
+        "pairs are deleted. Requires deejaytools.partners.write."
     ),
     responses={
         **AUTH,
         **NOT_FOUND,
-        409: {"model": ErrorResponse, "description": "Active check-in."},
+        409: {
+            "model": ErrorResponse,
+            "description": "Active check-in, or songs with the partner.",
+        },
     },
 )
 async def delete_partner(
@@ -428,6 +447,14 @@ async def delete_partner(
             "PARTNER_IN_ACTIVE_CHECKIN",
             "This partner is linked to a pair with an active check-in. "
             "Complete or withdraw the check-in first.",
+        )
+    songs = await _live_song_count(session, id, caller.user_id)
+    if songs:
+        raise api_error(
+            409,
+            "PARTNER_HAS_SONGS",
+            f"This partner is on {songs} song{'' if songs == 1 else 's'}. "
+            "Move them to another partner, or delete them, first.",
         )
 
     pair_ids = list(
@@ -449,7 +476,8 @@ async def delete_partner(
             if pid
         }
 
-    # One transaction, committed below.
+    # One transaction, committed below. Only deleted songs are left with the
+    # partner here; they keep their row, without it.
     await session.execute(
         update(Song)
         .where(Song.partner_id == id, Song.user_id == caller.user_id)

@@ -302,9 +302,9 @@ async def test_associations(
         queued=False,
     )
     data = (await client.get(url, headers=alice.headers)).json()["data"]
-    # Soft-deleted songs are counted.
+    # Only live songs are counted: they are what keeps the partner.
     assert data == {
-        "song_count": 2,
+        "song_count": 1,
         "has_active_checkin": False,
         "has_checkin_history": True,
     }
@@ -339,6 +339,27 @@ async def test_delete_blocked_by_active_checkin(
     }
 
 
+async def test_delete_refused_while_the_partner_has_songs(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    """Every song needs a partner, so a partner on a live song stays."""
+    alice = await person("alice")
+    pid = (await _create(client, alice))["id"]
+    await insert_song(db, alice.id, partner_id=pid)
+    await insert_song(db, alice.id, partner_id=pid)
+    res = await client.delete(f"/v1/partners/{pid}", headers=alice.headers)
+    assert res.status_code == 409
+    assert res.json()["error"] == {
+        "code": "PARTNER_HAS_SONGS",
+        "message": "This partner is on 2 songs. "
+        "Move them to another partner, or delete them, first.",
+    }
+    assert await db.fetchval("SELECT count(*) FROM partners") == 1
+    assert (
+        await db.fetchval("SELECT count(*) FROM songs WHERE partner_id = $1", pid) == 2
+    )
+
+
 async def test_delete_orphans_historic_pairs_and_deletes_the_rest(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:
@@ -364,6 +385,8 @@ async def test_delete_orphans_historic_pairs_and_deletes_the_rest(
         pair_id=historic_pair,
         queued=False,
     )
+    # A deleted song does not keep the partner; it is detached instead.
+    await db.execute("UPDATE songs SET deleted_at = 5 WHERE id = $1", song)
 
     res = await client.delete(f"/v1/partners/{pid}", headers=alice.headers)
     assert res.status_code == 204
