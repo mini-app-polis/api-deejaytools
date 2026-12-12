@@ -1814,7 +1814,7 @@ const patchBody = z.object({
 
 **Auth:** `deejaytools.partners.read`
 
-**Purpose:** Count songs and check-in usage before delete.
+**Purpose:** Count live songs and check-in usage before delete. `song_count` is the caller's songs with the partner that are not deleted; the delete is refused while it is above 0.
 
 **Path params:** `id`
 
@@ -1893,7 +1893,7 @@ const patchBody = z.object({
 
 **Auth:** `deejaytools.partners.write`
 
-**Purpose:** Delete partner; orphan pairs with history, delete pairs without.
+**Purpose:** Delete partner; orphan pairs with history, delete pairs without. Refused while the caller has songs with the partner (every song needs a partner); deleted songs are detached.
 
 **Path params:** `id`
 
@@ -1909,6 +1909,7 @@ const patchBody = z.object({
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Partner not found | |
 | 409 | `PARTNER_IN_ACTIVE_CHECKIN` | This partner is linked to a pair with an active check-in… | Live queue entry |
+| 409 | `PARTNER_HAS_SONGS` | This partner is on N songs. Move them to another partner, or delete them, first. | Caller has live songs with the partner |
 
 ---
 
