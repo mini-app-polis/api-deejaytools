@@ -109,6 +109,10 @@ count is a setting (`DEEJAYTOOLS_WAVEFORM_PEAKS`). Songs measured before
 are filled in by a scheduler backfill that runs only the waveform's decode:
 it is not a check, never calls SH Labs and never counts against anyone's
 checks.
+Each stretch also keeps its RMS level beside its peak, from the same PCM
+(linear, as a fraction of full scale), so a mastered song draws as a body
+under its peaks rather than a solid wall; songs with peaks and no RMS are
+redone by the same backfill.
 
 ### A song is checked as soon as it is built (amended December 2026)
 

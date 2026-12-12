@@ -166,15 +166,18 @@ class Settings(BaseSettings):
         description="Hours after its last check before a song can be re-checked.",
     )
 
-    # How many peaks a song's waveform has: values the web app draws on My
-    # Content, computed when the song is measured (docs/AUDIO-CHECKS.md). A
-    # change applies to songs measured after it; stored waveforms keep the
-    # count they were measured with.
+    # How many points a song's waveform has: peaks and RMS levels the web app
+    # draws on My Content (as many of each), computed when the song is
+    # measured (docs/AUDIO-CHECKS.md). A change applies to songs measured
+    # after it; stored waveforms keep the count they were measured with.
     DEEJAYTOOLS_WAVEFORM_PEAKS: int = Field(
-        default=200,
+        default=800,
         ge=16,
         le=2000,
-        description="Peaks in each song's waveform, computed when it is measured.",
+        description=(
+            "Points (peaks and RMS levels, as many of each) in each song's "
+            "waveform, computed when it is measured."
+        ),
     )
 
     @property

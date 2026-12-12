@@ -119,8 +119,8 @@ async def test_the_owner_and_admins_see_the_waveform_and_no_one_else(
     song = await insert_song(db, alice.id, partner_id=partner)
     await _check(db, song)
     await db.execute(
-        "UPDATE song_audio_checks SET waveform_peaks = '[0.1, 0.5, 0.25]'::jsonb"
-        " WHERE song_id = $1",
+        "UPDATE song_audio_checks SET waveform_peaks = '[0.1, 0.5, 0.25]'::jsonb,"
+        " waveform_rms = '[0.05, 0.354, 0.2]'::jsonb WHERE song_id = $1",
         song,
     )
 
@@ -134,8 +134,14 @@ async def test_the_owner_and_admins_see_the_waveform_and_no_one_else(
         0.5,
         0.25,
     ]
+    assert (await _one(client, alice, song))["audio_check"]["waveform_rms"] == [
+        0.05,
+        0.354,
+        0.2,
+    ]
     admin_listed = await _listed(client, admin, "/v1/admin/songs")
     assert admin_listed[song]["audio_check"]["waveform_peaks"] == [0.1, 0.5, 0.25]
+    assert admin_listed[song]["audio_check"]["waveform_rms"] == [0.05, 0.354, 0.2]
     # The linked partner reads the song, but not its check or its waveform.
     assert (await _one(client, bea, song))["audio_check"] is None
 
@@ -152,8 +158,28 @@ async def test_a_song_without_a_waveform_reads_null_not_an_error(
 
     assert listed[measured]["audio_check"]["status"] == "checked"
     assert listed[measured]["audio_check"]["waveform_peaks"] is None
+    assert listed[measured]["audio_check"]["waveform_rms"] is None
     assert listed[pending]["audio_check"]["status"] == "pending"
     assert listed[pending]["audio_check"]["waveform_peaks"] is None
+    assert listed[pending]["audio_check"]["waveform_rms"] is None
+
+
+async def test_peaks_stored_before_rms_still_read_with_rms_null(
+    client: httpx.AsyncClient, db: asyncpg.Connection, person: Callable
+) -> None:
+    alice = await person("alice")
+    song = await insert_song(db, alice.id)
+    await _check(db, song)
+    await db.execute(
+        "UPDATE song_audio_checks SET waveform_peaks = '[0.4, 0.6]'::jsonb"
+        " WHERE song_id = $1",
+        song,
+    )
+
+    check = (await _one(client, alice, song))["audio_check"]
+
+    assert check["waveform_peaks"] == [0.4, 0.6]
+    assert check["waveform_rms"] is None
 
 
 async def test_a_song_not_checked_yet_is_pending(

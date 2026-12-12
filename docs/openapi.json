@@ -13499,6 +13499,21 @@
             "title": "Waveform Peaks",
             "description": "For an uploaded song: its waveform, to draw, computed when it was measured: DEEJAYTOOLS_WAVEFORM_PEAKS numbers (fewer for a very short file) from 0 to 1 in play order, each the loudest sample of one equal stretch of the song as a fraction of full scale, not normalised. Null when it has none yet (not checked, measured before waveforms were kept and not yet filled in, or unreadable), and on a Check a song answer."
           },
+          "waveform_rms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waveform Rms",
+            "description": "For an uploaded song: the body of its waveform, as many numbers as waveform_peaks, each the RMS level of the same stretch of the song from 0 to 1, linear as a fraction of full scale, not normalised and not in dB. Null when it has none yet (measured before RMS was kept and not yet redone, or unreadable), and on a Check a song answer."
+          },
           "recheck_after": {
             "anyOf": [
               {

@@ -437,7 +437,7 @@ One floor-trial time block (check-in window + floor trial window).
 
 ### `song_audio_checks`
 
-Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the song's build as soon as it records the song (`audio_checks.check_song_if_due`), and by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
+Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the song's build as soon as it records the song (`audio_checks.check_song_if_due`), and by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, and 042 its RMS beside the peaks, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -456,6 +456,7 @@ Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md]
 | `loudness_range_lu` | `double precision` | YES | — | |
 | `error` | `text` | YES | — | Why the file could not be measured |
 | `waveform_peaks` | `jsonb` | YES | — | Migration 038. The waveform My Content draws: an array of numbers from 0 to 1 ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null until written, or unreadable |
+| `waveform_rms` | `jsonb` | YES | — | Migration 042. The RMS level of each of the same stretches as `waveform_peaks`, as many numbers, 0 to 1, linear ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null until written, or unreadable; the backfill redoes songs with peaks and no RMS |
 | `waveform_checked_at` | `bigint` | YES | — | Migration 038. When the waveform was last tried, epoch ms; the backfill tries an unreadable one again a day later |
 | `ai_status` | `text` | NO | — | `checked`, `opted_out`, `not_asked`, `not_configured` or `error` |
 | `ai_response` | `jsonb` | YES | — | SH Labs' answer as it gave it; set only when `checked` |

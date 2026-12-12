@@ -3130,6 +3130,7 @@ Bypasses check-in time window.
 | `measurements` | What was measured, as measured |
 | `ai` | SH Labs' AI detection as it reported it: `status` (`checked`, `opted_out`, `not_asked`, `not_configured`, `error`), `response`, `error`. Information, never a flag |
 | `waveform_peaks` | The song's waveform, to draw: `DEEJAYTOOLS_WAVEFORM_PEAKS` numbers (fewer for a very short file), each from 0 to 1, the loudest sample of one equal stretch of the song in play order, as a fraction of full scale and not normalised. Computed when the song is measured ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null when it has none yet (not checked, measured before waveforms were kept and not yet filled in, or unreadable): draw nothing. Null on a Check a song answer |
+| `waveform_rms` | The body of the same waveform: as many numbers as `waveform_peaks`, each the RMS level of the same stretch, 0 to 1, linear as a fraction of full scale (not normalised, not in dB). Null when it has none yet (measured before RMS was kept and not yet redone, or unreadable), so a client draws peaks alone. Null on a Check a song answer |
 | `recheck_after` | When the song can be checked again ([POST /v1/audio-checks/songs/{id}](#post-v1audio-checkssongsid)), epoch ms: its last check plus `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`. Null when not checked yet, and on a Check a song answer |
 
 ---

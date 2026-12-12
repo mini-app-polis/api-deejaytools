@@ -83,3 +83,13 @@ def test_a_session_division_has_a_state_in_place_of_the_flag(
         options = state.get("anyOf", [state])
         enums = [o["enum"] for o in options if "enum" in o]
         assert enums == [["priority", "standard", "not_eligible"]]
+
+
+def test_an_audio_check_carries_waveform_rms_beside_its_peaks(
+    schema: dict[str, Any],
+) -> None:
+    props = schema["components"]["schemas"]["AudioCheckData"]["properties"]
+    for name in ("waveform_peaks", "waveform_rms"):
+        options = props[name]["anyOf"]
+        assert {"type": "null"} in options, name
+        assert {"items": {"type": "number"}, "type": "array"} in options, name

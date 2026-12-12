@@ -339,6 +339,8 @@ class SongAudioCheck(Base):
     # Migration 038: the waveform My Content draws, from the same FFmpeg
     # pass, and when it was last tried.
     waveform_peaks: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    # Migration 042: the RMS level of each of the same stretches.
+    waveform_rms: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     waveform_checked_at: Mapped[int | None] = mapped_column(BigInteger)
     ai_status: Mapped[str] = mapped_column(Text)
     ai_response: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
