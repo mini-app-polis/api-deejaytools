@@ -37,7 +37,8 @@ and shapes of [API.md](API.md) (`errors.py`).
   there is more than one migration, which would otherwise mark the identity
   store applied without creating it.
 - **Wire details.** `meta.version` is `"v1"`; errors carry `code` and
-  `message` only; validation failures are `400 VALIDATION_ERROR`; a wrong
+  `message`, and `details` only where a route documents it
+  (`ENTITY_SLOT_TAKEN` names the submission holding the slot); validation failures are `400 VALIDATION_ERROR`; a wrong
   method is `404 NOT_FOUND`; `/v1/auth/sync` validates its body
   before its token; a missing scope answers `403 FORBIDDEN` "Admin access
   required" while the audit row records the real scope.

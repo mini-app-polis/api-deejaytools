@@ -179,8 +179,8 @@ reads a file's codec, sample rate, bit depth and bitrate, and `ffmpeg`'s
 `ebur128` filter with `peak=true` measures integrated and short-term
 loudness and true peak (ITU-R BS.1770). The same `ffmpeg` pass writes the
 waveform's PCM to a second output, so a song's waveform costs no second
-decode; only the backfill of songs measured before waveforms were kept
-decodes a file for its waveform alone.
+decode; only the backfill of songs measured before waveforms (or their
+RMS) were kept decodes a file for its waveform alone.
 
 It is Debian's `ffmpeg` package for the release the base image is built on
 (bookworm, FFmpeg 5.1), installed without recommended packages. The base
@@ -206,7 +206,7 @@ The settings, in Doppler for each environment:
 | `DEEJAYTOOLS_API_PUBLIC_URL` | This API's address: `https://api.deejaytools.com` in production, `https://api-dev.deejaytools.com` in development |
 | `DEEJAYTOOLS_AUDIO_CHECKS_PER_DAY` | Checks a user may make a day: files and links on the Check a song page and re-checks of uploaded songs, together. 3 unless set; development sets 200, since its contract and e2e suites check songs as the same test users on every run |
 | `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS` | Hours after its last check before an uploaded song can be checked again, for admins too. 24 unless set |
-| `DEEJAYTOOLS_WAVEFORM_PEAKS` | Peaks in each song's waveform, computed when the song is measured and drawn on My Content (docs/AUDIO-CHECKS.md, "Waveforms"). 200 unless set; 16 to 2000. Applies to songs measured after it changes |
+| `DEEJAYTOOLS_WAVEFORM_PEAKS` | Points in each song's waveform, peaks and RMS levels as many of each, computed when the song is measured and drawn on My Content (docs/AUDIO-CHECKS.md, "Waveforms"). 800 unless set; 16 to 2000. Applies to songs measured after it changes |
 
 The web app shows both as configured (`GET /v1/audio-checks/limits`): change
 them here, never in the web app.

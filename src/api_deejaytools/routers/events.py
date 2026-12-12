@@ -536,7 +536,8 @@ async def create_event(
         "only when sent; moving start_date does not recompute it. A change "
         "that moves the "
         "event's Drive folder (its name or season) queues sharing the new "
-        "folder with the event's DJs and event managers. An event manager may "
+        "folder with the event's DJs, Routines staff and event managers. An "
+        "event manager may "
         "move the first and last day at most 30 days from the event's initial "
         "ones (403 past that); an admin may move them anywhere, and the dates "
         "an admin sets become the initial ones."
@@ -580,7 +581,7 @@ async def patch_event(
         "Requires deejaytools.events.write on the event. Deletes its sessions "
         "with their check-ins, queues and runs, its song submissions, FX songs, "
         "run limits and staff roles (queueing the unshare of its Drive folder "
-        "with its DJs and event managers), then queues the submissions' and "
+        "with its DJs, Routines staff and event managers), then queues the submissions' and "
         "FX songs' Drive copies for trashing."
     ),
     responses={**ON_EVENT, **NOT_FOUND},

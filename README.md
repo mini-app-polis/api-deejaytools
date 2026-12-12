@@ -50,7 +50,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `PATCH`/`DELETE /v1/events/{id}` | `deejaytools.events.write` on the event |
 | `GET /v1/events/{id}/staff` | `deejaytools.staff.read` on the event |
 | `PUT`/`DELETE /v1/events/{id}/staff/{user_id}/{role}` | `deejaytools.staff.write` on the event |
-| `GET /v1/events/{id}/drive-folder`, `GET /v1/events/{id}/drive-folder/divisions`, `GET /v1/events/{id}/drive-folder/fx` | `deejaytools.queue.read` on the event |
+| `GET /v1/events/{id}/drive-folder`, `GET /v1/events/{id}/drive-folder/divisions`, `GET /v1/events/{id}/drive-folder/fx` | `deejaytools.drive-folder.read` on the event: the staff the folder is shared with, and admins |
 | `GET /v1/events/{id}/people/by-email` | `deejaytools.staff.write` on the event |
 | `GET /v1/events/{id}/song-submissions`, `GET /v1/events/{id}/registrations`, `GET /v1/events/{id}/people` | `deejaytools.entries.read` on the event |
 | `PUT`/`POST /v1/events/{id}/registrations`, `POST /v1/events/{id}/registrations/preview`, `POST /v1/events/{id}/registrations/append`, `PATCH`/`DELETE /v1/events/{id}/registrations/{entry_id}` | `deejaytools.registrations.write` on the event |
@@ -76,8 +76,8 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/songs`, `GET /v1/songs/{id}` | `deejaytools.songs.read` |
 | `POST /v1/songs`, `PATCH`/`DELETE /v1/songs/{id}` | `deejaytools.songs.write` |
 | `POST /v1/audio-checks` | `deejaytools.songs.write`: any signed-in user checks a file without saving it (ADR-0019) |
-| `POST /v1/songs/upload/chunk` | `deejaytools.songs.write`; acting for another user (`on_behalf_of_user_id`) also needs `deejaytools.delegation.act` (an event's DJ or event manager only for people connected to that event) |
-| `POST /v1/checkins` | `deejaytools.checkins.write`; on behalf of another user also `deejaytools.delegation.act` (an event's DJ or event manager only for people connected to that event) |
+| `POST /v1/songs/upload/chunk` | `deejaytools.songs.write`; acting for another user (`on_behalf_of_user_id`) also needs `deejaytools.delegation.act` (an event's Routines staff or event manager only for people connected to that event) |
+| `POST /v1/checkins` | `deejaytools.checkins.write`; on behalf of another user also `deejaytools.delegation.act` (an event's Routines staff or event manager only for people connected to that event) |
 | `DELETE /v1/checkins/{id}` | `deejaytools.checkins.write`; withdraws the caller's own check-in only |
 | `GET /v1/checkins/mine` | `deejaytools.checkins.read` |
 | `GET /v1/queue/{session_id}/active`, `GET /v1/queue/{session_id}/waiting` | public; `notes` always null |

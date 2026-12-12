@@ -13,8 +13,9 @@ write), never from a list kept here. The test checks the two agree over HTTP:
   so other-event-staff is decided like the event's own staff;
 - a refused caller gets exactly 403, before any validation or lookup.
 
-The callers: someone with no roles, a dancer, the event's coordinator, DJ and
-event manager, someone holding all three staff roles on another event, and
+The callers: someone with no roles, a dancer, the event's coordinator, DJ,
+Routines and event manager, someone holding every staff role on another
+event, and
 an admin. An event-scoped route is called on event A, naming it the way the
 route does (path, query or body; the event itself, one of its sessions, or a
 queue entry in one), so a grant on B must never reach A.
@@ -48,7 +49,7 @@ from api_deejaytools.main import app
 from .content_helpers import insert_event, new_id
 from .queue_helpers import dancer_pair, insert_entry, insert_floor_session
 
-STAFF_ROLES = ("coordinator", "dj", "event-manager")
+STAFF_ROLES = ("coordinator", "dj", "routines", "event-manager")
 
 #: Who may call each route: committed, regenerated on purpose (see above).
 TABLE = Path(__file__).resolve().parents[2] / "docs" / "permissions.json"
@@ -68,9 +69,9 @@ def _write_table_when_updating() -> Iterator[None]:
         about = (
             "Who may call each scope-guarded route, as "
             "tests/integration/test_permission_matrix.py observes it over HTTP. "
-            "Callers: no-roles, dancer, the event's coordinator, dj and "
-            "event-manager, other-event-staff (all three roles on another "
-            "event), admin. Regenerate after a deliberate change: "
+            "Callers: no-roles, dancer, the event's coordinator, dj, "
+            "routines and event-manager, other-event-staff (every staff role "
+            "on another event), admin. Regenerate after a deliberate change: "
             "UPDATE_PERMISSIONS=1."
         )
         doc = {"about": about, "routes": dict(sorted(OBSERVED.items()))}

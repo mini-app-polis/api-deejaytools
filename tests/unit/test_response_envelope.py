@@ -52,3 +52,13 @@ def test_every_success_response_model_is_an_envelope() -> None:
         meta = schemas[ref]["properties"]["meta"]
         assert meta["$ref"] == "#/components/schemas/Meta", name
         assert "meta" in schemas[ref]["required"], name
+
+
+def test_an_error_carries_details_only_when_given() -> None:
+    from api_deejaytools.errors import ApiError, error_body
+
+    assert error_body("X", "m") == {"error": {"code": "X", "message": "m"}}
+    assert error_body("X", "m", {"a": 1}) == {
+        "error": {"code": "X", "message": "m", "details": {"a": 1}}
+    }
+    assert ApiError(409, "X", "m").details is None

@@ -13,8 +13,8 @@ the queue's rules are in
    before the trial (the manager guide's "Before the event" covers each
    setting). A session's status can be set from Admin → Sessions.
 2. **Staff have their roles.** Event managers are granted from Admin →
-   Events → Managers; coordinators and DJs from the event's manage portal.
-   A DJ or event manager is shared the event's Drive music folder when they
+   Events → Managers; coordinators, DJs and Routines staff from the event's manage
+   portal. A DJ, Routines holder or event manager is shared the event's Drive music folder when they
    get the role.
 3. **Music is on the DJ's machine.** In Google Drive, the event's folder
    (`<season>/Events/<event name>/`, shared with each DJ) holds a copy of

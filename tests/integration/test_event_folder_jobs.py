@@ -1,6 +1,6 @@
 """The DJ's Drive folder (ADR-0012): share and unshare jobs for event staff.
 
-Granting DJ or event manager queues sharing the event's folder with the
+Granting DJ, Routines or event manager queues sharing the event's folder with the
 person; revoking their last such role, or deleting the event, queues the
 unshare; an event change that moves the folder queues a re-share. The jobs
 run on the real Drive layer over the in-memory fake Google service: never
@@ -132,6 +132,32 @@ async def test_granting_dj_or_event_manager_queues_one_share(
     assert (await _jobs(db))[-1] == (SHARE, event_id, manager.id, "pending")
 
 
+async def test_granting_routines_queues_the_one_folder_share(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    routines = await person("routines")
+    both = await person("both")
+    event_id = await _event(client, admin)
+
+    await _grant(client, admin, event_id, routines.id, "routines")
+    assert await _jobs(db) == [(SHARE, event_id, routines.id, "pending")]
+    # DJ and Routines on one event: one share of the one folder.
+    await _grant(client, admin, event_id, both.id, "dj")
+    await _grant(client, admin, event_id, both.id, "routines")
+    assert await _jobs(db) == [
+        (SHARE, event_id, routines.id, "pending"),
+        (SHARE, event_id, both.id, "pending"),
+    ]
+    # Revoking one of the two keeps it; revoking the other unshares it.
+    await _revoke(client, admin, event_id, both.id, "dj")
+    assert len(await _jobs(db)) == 2
+    await _revoke(client, admin, event_id, both.id, "routines")
+    assert (await _jobs(db))[-1] == (UNSHARE, event_id, both.id, "pending")
+    await _revoke(client, admin, event_id, routines.id, "routines")
+    assert (await _jobs(db))[-1] == (UNSHARE, event_id, routines.id, "pending")
+
+
 async def test_only_revoking_the_last_folder_role_queues_the_unshare(
     client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
 ) -> None:
@@ -253,6 +279,36 @@ async def test_share_creates_the_event_folder_and_shares_it(
     assert _readers(real_drive, folder_id) == [await _email(db, dj.id)]
     (perm,) = real_drive.ops("permissions.create")
     assert perm["sendNotificationEmail"] is False
+
+
+async def test_routines_is_shared_and_unshared_the_whole_folder(
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    db: asyncpg.Connection,
+    session: AsyncSession,
+    real_drive: FakeDriveService,
+) -> None:
+    admin = await person("admin", admin=True)
+    dj = await person("dj")
+    routines = await person("routines")
+    event_id = await _event(client, admin, "Swing Fling")
+    await _grant(client, admin, event_id, dj.id, "dj")
+    await _grant(client, admin, event_id, routines.id, "routines")
+
+    result = await drive_jobs.process_drive_jobs(session)
+    assert result == {"claimed": 2, "succeeded": 2, "failed": 0}
+    (folder_id,) = {
+        r["file_id"] for r in await db.fetch("SELECT file_id FROM drive_jobs")
+    }
+    # The event's one folder, not a division's.
+    assert real_drive.folder_path(folder_id) == ["2026", "Events", "Swing Fling"]
+    assert sorted(_readers(real_drive, folder_id)) == sorted(
+        [await _email(db, dj.id), await _email(db, routines.id)]
+    )
+
+    await _revoke(client, admin, event_id, routines.id, "routines")
+    await drive_jobs.process_drive_jobs(session)
+    assert _readers(real_drive, folder_id) == [await _email(db, dj.id)]
 
 
 async def test_unshare_takes_access_from_every_folder_the_event_had(

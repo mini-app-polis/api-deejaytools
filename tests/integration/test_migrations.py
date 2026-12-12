@@ -157,10 +157,11 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools-admin",
         "deejaytools-event-coordinator",
         "deejaytools-event-dj",
+        "deejaytools-event-routines",
         "deejaytools-event-manager",
     }
     assert len(by_role["deejaytools-dancer"]) == 16
-    assert len(by_role["deejaytools-admin"]) == 25
+    assert len(by_role["deejaytools-admin"]) == 26
     assert not by_role["deejaytools-dancer"] & by_role["deejaytools-admin"]
     assert "deejaytools.delegation.act" in by_role["deejaytools-admin"]
     assert {"deejaytools.staff.read", "deejaytools.staff.write"} <= by_role[
@@ -185,6 +186,8 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
     } <= by_role["deejaytools-admin"]
     # Migration 036: every song's audio check, the admin's only.
     assert "deejaytools.audio-checks.read" in by_role["deejaytools-admin"]
+    # Migration 039: every event's Drive folder link.
+    assert "deejaytools.drive-folder.read" in by_role["deejaytools-admin"]
 
 
 async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
@@ -201,19 +204,27 @@ async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
         by_role.setdefault(r["role_name"], set()).add(r["scope"])
     dj = {
         "deejaytools.entries.read",
+        "deejaytools.fx.read",
+        "deejaytools.dj-songs.write",
+        "deejaytools.drive-folder.read",
+    }
+    routines = {
+        "deejaytools.entries.read",
+        "deejaytools.fx.read",
         "deejaytools.queue.read",
         "deejaytools.queue.manage",
         "deejaytools.runs.read",
         "deejaytools.delegation.act",
-        "deejaytools.fx.read",
-        "deejaytools.dj-songs.write",
+        "deejaytools.drive-folder.read",
     }
     # Migration 011: the coordinator and event manager manage the event's
     # registration list. Migration 014: the DJ changes neither it nor the
     # event's sessions; the event manager does both. Migration 020: every
     # staff role reads the FX pool; the event manager adds to it. Migration
     # 026: DJs and event managers keep their own song lists; the event
-    # manager reads everyone's.
+    # manager reads everyone's. Migration 039: Routines runs the floor
+    # trials, which the DJ no longer does; the roles the Drive folder is
+    # shared with read its link.
     assert by_role == {
         "deejaytools-event-coordinator": {
             "deejaytools.entries.read",
@@ -221,7 +232,9 @@ async def test_event_staff_roles_seed_matches_adr_0012(database: str) -> None:
             "deejaytools.fx.read",
         },
         "deejaytools-event-dj": dj,
+        "deejaytools-event-routines": routines,
         "deejaytools-event-manager": dj
+        | routines
         | {
             "deejaytools.registrations.write",
             "deejaytools.sessions.write",

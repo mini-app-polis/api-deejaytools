@@ -17,9 +17,9 @@ from .zod_coerce import js_trim
 # order.
 DIVISION_GROUPS: tuple[tuple[str, ...], ...] = (
     ("Classic", "Showcase", "Rising Star Classic", "Rising Star Showcase"),
-    ("ProAm LeaderAm", "ProAm FollowerAm", "NovInt Routines"),
+    ("ProAm LeaderAm", "ProAm FollowerAm", "NextGen"),
     ("Sophisticated", "Masters", "Juniors", "Young Adult"),
-    ("Exhibition", "Superstar"),
+    ("Exhibition",),
     ("Carolina Shag Divisions",),
     ("Teams", "Cabaret"),
     ("Other",),

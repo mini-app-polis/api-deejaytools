@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -21,9 +22,11 @@ from .domain import (
     is_follower_am_division,  # noqa: F401 - re-exported
     song_entity_key,
 )
+from .errors import ApiError
 from .labels import build_structured_song_label, partnership_label
 from .models import Event, EventSongSubmission, ManagedPartnership, Partner, Song, User
 from .routers.events import compute_status
+from .services import change_feed
 from .song_records import shared_with
 from .zod_coerce import js_trim
 
@@ -171,7 +174,16 @@ async def lock_entity_slot(
     )
 
 
-async def entity_slot_taken(
+@dataclass(frozen=True, slots=True)
+class SlotHolder:
+    """A submission holding an entity's slot, and who submitted it."""
+
+    id: str
+    song_id: str
+    submitted_by_user_id: str
+
+
+async def entity_slot_holders(
     session: AsyncSession,
     *,
     event_id: str,
@@ -179,11 +191,12 @@ async def entity_slot_taken(
     division: str,
     round_: str,
     song_id: str | None = None,
-) -> bool:
-    """Whether ``entity`` (``song_entity_key``) already has a song submitted to
-    the event for ``division`` (trimmed) in a round that overlaps ``round_``.
-    ``division`` is what the division reads as (``division_label``): two Other
-    entries with different typed divisions are different slots.
+) -> list[SlotHolder]:
+    """The submissions by which ``entity`` (``song_entity_key``) already has a
+    song submitted to the event for ``division`` (trimmed) in a round that
+    overlaps ``round_``, oldest first. ``division`` is what the division
+    reads as (``division_label``): two Other entries with different typed
+    divisions are different slots.
 
     ``song_id``'s own submission, if any, does not count. Each entity has one
     song per division per event (per round, for Classic at The Open).
@@ -191,6 +204,8 @@ async def entity_slot_taken(
     existing = (
         await session.execute(
             select(
+                EventSongSubmission.id,
+                EventSongSubmission.submitted_by_user_id,
                 Song.id.label("song_id"),
                 Song.user_id,
                 Song.partner_id,
@@ -204,8 +219,10 @@ async def entity_slot_taken(
             .select_from(EventSongSubmission)
             .join(Song, Song.id == EventSongSubmission.song_id)
             .where(EventSongSubmission.event_id == event_id)
+            .order_by(EventSongSubmission.created_at, EventSongSubmission.id)
         )
     ).all()
+    holders: list[SlotHolder] = []
     for row in existing:
         if song_id is not None and row.song_id == song_id:
             continue
@@ -226,8 +243,30 @@ async def entity_slot_taken(
             row.submission_round if row.submission_round is not None else DEFAULT_ROUND
         )
         if rounds_conflict(round_, row_round):
-            return True
-    return False
+            holders.append(SlotHolder(row.id, row.song_id, row.submitted_by_user_id))
+    return holders
+
+
+async def entity_slot_taken(
+    session: AsyncSession,
+    *,
+    event_id: str,
+    entity: str,
+    division: str,
+    round_: str,
+    song_id: str | None = None,
+) -> bool:
+    """Whether ``entity_slot_holders`` finds any."""
+    return bool(
+        await entity_slot_holders(
+            session,
+            event_id=event_id,
+            entity=entity,
+            division=division,
+            round_=round_,
+            song_id=song_id,
+        )
+    )
 
 
 def slot_taken_message(division: str) -> str:
@@ -238,9 +277,86 @@ def slot_taken_message(division: str) -> str:
     )
 
 
+def can_replace(holders: Sequence[SlotHolder], submitter: str) -> bool:
+    """Whether ``submitter`` may replace the slot's holders: only who submitted
+    a submission withdraws it, so every one of them must be theirs."""
+    return bool(holders) and all(h.submitted_by_user_id == submitter for h in holders)
+
+
+async def slot_taken_error(
+    session: AsyncSession,
+    division: str,
+    holders: Sequence[SlotHolder],
+    submitter: str,
+) -> ApiError:
+    """409 ENTITY_SLOT_TAKEN, naming in ``details`` the submission holding the
+    slot (the oldest, when two do) and whether ``submitter`` can replace it
+    (``replace`` true on the request)."""
+    holder = holders[0]
+    rows = await fetch_user_submission_rows(session, None, submission_id=holder.id)
+    label = map_submission_row(rows[0])["song_label"] if rows else ""
+    return ApiError(
+        409,
+        "ENTITY_SLOT_TAKEN",
+        slot_taken_message(division),
+        details={
+            "submission": {
+                "id": holder.id,
+                "song_id": holder.song_id,
+                "song_label": label,
+                "can_replace": can_replace(holders, submitter),
+            }
+        },
+    )
+
+
+async def withdraw_slot_holders(
+    session: AsyncSession, holders: Sequence[SlotHolder]
+) -> list[str]:
+    """Withdraw the slot's holders for a replacement, in the caller's
+    transaction (under ``lock_entity_slot``), as ``DELETE
+    /v1/event-song-submissions/{id}`` withdraws one: each is recorded as a
+    withdrawal, so the activity feed says a withdrawal and then the new
+    submission. Returns their Drive copies, to trash once the replacement
+    commits."""
+    copies: list[str] = []
+    for holder in holders:
+        gone = (
+            await session.execute(
+                delete(EventSongSubmission)
+                .where(EventSongSubmission.id == holder.id)
+                .returning(
+                    EventSongSubmission.event_id,
+                    EventSongSubmission.division,
+                    EventSongSubmission.round,
+                    EventSongSubmission.drive_copy_file_id,
+                )
+            )
+        ).first()
+        if gone is None:
+            continue
+        # Not "covers": the new submission's own row, captured in the same
+        # request, still says the submission.
+        change_feed.record(
+            session,
+            "event_song_submissions",
+            change_feed.DELETED,
+            {
+                "id": holder.id,
+                "event_id": gone.event_id,
+                "song_id": holder.song_id,
+                "division": gone.division,
+                "round": gone.round,
+            },
+        )
+        if gone.drive_copy_file_id:
+            copies.append(gone.drive_copy_file_id)
+    return copies
+
+
 async def fetch_user_submission_rows(
     session: AsyncSession,
-    user_id: str,
+    user_id: str | None,
     *,
     event_id: str | None = None,
     submission_id: str | None = None,
@@ -248,6 +364,7 @@ async def fetch_user_submission_rows(
 ) -> Sequence[Any]:
     """A user's submissions joined to event, song, owner, partner and managed
     partnership, newest first. Map each with ``map_submission_row``.
+    ``user_id`` None: anyone's (with ``submission_id``, that one).
 
     ``include_shared`` adds, whoever submitted them, the submissions of live
     songs the user owns or shares as linked partner."""
@@ -255,7 +372,9 @@ async def fetch_user_submission_rows(
     managed = aliased(ManagedPartnership, name="managed_partnership")
     own = EventSongSubmission.submitted_by_user_id == user_id
     conditions = [own]
-    if include_shared:
+    if user_id is None:
+        conditions = []
+    elif include_shared:
         conditions = [
             or_(
                 own,

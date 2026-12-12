@@ -280,7 +280,7 @@ On conflict, only `email` and `updated_at` are updated — `firstName` / `lastNa
 
 **Request body:** none
 
-**Response:** Same shape as `POST /sync` `data`, plus `event_roles`: the caller's per-event staff roles, `[{ "event_id": "…", "role": "coordinator" | "dj" | "event-manager" }]`, by event, empty when none ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). `role` stays `user` or `admin`.
+**Response:** Same shape as `POST /sync` `data`, plus `event_roles`: the caller's per-event staff roles, `[{ "event_id": "…", "role": "coordinator" | "dj" | "routines" | "event-manager" }]`, by event, empty when none ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). `role` stays `user` or `admin`.
 
 **Errors:**
 
@@ -504,7 +504,7 @@ const createEvent = z.object({
 
 **Auth:** `deejaytools.events.write` on the event in the path: held through a role (an admin's, on any event) or granted on the event (its event manager). An unknown id, through a role only
 
-**Purpose:** Partially update an event. `season_year` is not recomputed when `start_date` changes. A change that moves the event's Drive folder (`<root>/<season_year>/Events/<name>/`: its name or season) queues a `share_event_folder` Drive job for each of the event's DJs and event managers, so they can read the new folder ([DRIVE.md](./DRIVE.md#job-kinds)).
+**Purpose:** Partially update an event. `season_year` is not recomputed when `start_date` changes. A change that moves the event's Drive folder (`<root>/<season_year>/Events/<name>/`: its name or season) queues a `share_event_folder` Drive job for each of the event's DJs, Routines staff and event managers, so they can read the new folder ([DRIVE.md](./DRIVE.md#job-kinds)).
 
 An event manager may move the first and the last day at most 30 days, either way, from the event's initial ones: the dates it was created with. An admin may move them anywhere, and the dates an admin sets become the initial ones ([ADR-0017](./decisions/ADR-0017-buying-an-event.md)).
 
@@ -802,7 +802,7 @@ Safe to deliver more than once, at once or out of order: one payment makes one e
 
 ## Event staff — `/v1/events/:id/staff`
 
-Per-event staff roles ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). A role is `coordinator`, `dj` or `event-manager`, held on one event. These routes are event-scoped: allowed by the scope held through a role (an admin's, on any event) or granted on the event in the path.
+Per-event staff roles ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). A role is `coordinator`, `dj`, `routines` or `event-manager`, held on one event. These routes are event-scoped: allowed by the scope held through a role (an admin's, on any event) or granted on the event in the path.
 
 A staff grant on the wire:
 
@@ -840,7 +840,7 @@ A staff grant on the wire:
 
 The division folders inside the event's shared Drive folder, so each division's music can be opened, and downloaded, in Google Drive.
 
-**Auth:** `deejaytools.queue.read` on the event, as `GET /v1/events/:id/drive-folder`
+**Auth:** `deejaytools.drive-folder.read` on the event, as `GET /v1/events/:id/drive-folder`
 
 **Path params:** `id` — event id
 
@@ -867,12 +867,12 @@ The division folders inside the event's shared Drive folder, so each division's 
 
 ### GET /v1/events/:id/drive-folder/fx
 
-**Auth:** `deejaytools.queue.read` on the event (its DJs, event managers, admins: the people the folder is shared with). **Response:** `{ folder_id, url }` of the event's `FX/` folder ([ADR-0015](./decisions/ADR-0015-fx-music.md)) inside its shared Drive folder, read from Drive on each call; both null until the folder is shared and an FX song has been copied into it. **Errors:** `404` "Event not found", `502` "Google Drive did not answer".
+**Auth:** `deejaytools.drive-folder.read` on the event (its DJs, Routines staff, event managers, admins: the people the folder is shared with). **Response:** `{ folder_id, url }` of the event's `FX/` folder ([ADR-0015](./decisions/ADR-0015-fx-music.md)) inside its shared Drive folder, read from Drive on each call; both null until the folder is shared and an FX song has been copied into it. **Errors:** `404` "Event not found", `502` "Google Drive did not answer".
 ### PUT /v1/events/:id/staff/:user_id/:role
 
 **Auth:** `deejaytools.staff.write` on the event: its event managers, and admins.
 
-**Purpose:** Grant the role on the event: the staff row plus the role's scopes as explicit grants on `event:<id>`. A person's first `dj` or `event-manager` role on the event also queues a `share_event_folder` Drive job, which shares the event's Drive folder with their email as a reader ([DRIVE.md](./DRIVE.md#job-kinds)). Idempotent: a grant already held is returned unchanged.
+**Purpose:** Grant the role on the event: the staff row plus the role's scopes as explicit grants on `event:<id>`. A person's first `dj`, `routines` or `event-manager` role on the event also queues a `share_event_folder` Drive job, which shares the event's Drive folder with their email as a reader ([DRIVE.md](./DRIVE.md#job-kinds)). Idempotent: a grant already held is returned unchanged.
 
 An event has at most 3 event managers, whoever adds them.
 
@@ -896,7 +896,7 @@ An event has at most 3 event managers, whoever adds them.
 
 **Auth:** `deejaytools.staff.write` on the event. Revoking `event-manager` needs the scope through a role (admin): an event manager can add another, and none can put one out, or step down alone.
 
-**Purpose:** Revoke the role on the event, with each of its explicit grants no other role the person still holds on the event carries. Revoking their last `dj` or `event-manager` role on the event queues an `unshare_event_folder` Drive job. Idempotent.
+**Purpose:** Revoke the role on the event, with each of its explicit grants no other role the person still holds on the event carries. Revoking their last `dj`, `routines` or `event-manager` role on the event queues an `unshare_event_folder` Drive job. Idempotent.
 
 **Response:**
 
@@ -912,9 +912,9 @@ An event has at most 3 event managers, whoever adds them.
 
 The event's shared Drive folder, for the people it is shared with ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md), "The DJ's Drive folder").
 
-**Auth:** `deejaytools.queue.read` on the event: the event's DJs and event managers (granted on the event in the path) and admins (through their role). A coordinator or a dancer does not hold it.
+**Auth:** `deejaytools.drive-folder.read` on the event: the event's DJs, Routines staff and event managers (granted on the event in the path) and admins (through their role). A coordinator or a dancer does not hold it.
 
-**Purpose:** The link the DJ portal's Drive tab opens. The folder is the one recorded in `file_id` by the newest completed `share_event_folder` job for the event ([DRIVE.md](./DRIVE.md#job-kinds)); a rename moves the folder and queues a new share, so the newest completed one is current.
+**Purpose:** The link the staff portals' Drive tab opens. The folder is the one recorded in `file_id` by the newest completed `share_event_folder` job for the event ([DRIVE.md](./DRIVE.md#job-kinds)); a rename moves the folder and queues a new share, so the newest completed one is current.
 
 **Path params:** `id` — event id
 
@@ -951,7 +951,9 @@ Shared schemas:
 ```typescript
 const divisionItemSchema = z.object({
   division_name: z.string(),
-  is_priority: z.boolean().optional(),
+  // The division's state in this session (ADR-0018); default "standard".
+  // "not_eligible": its dancers cannot check in to this session.
+  state: z.enum(["priority", "standard", "not_eligible"]).optional(),
   sort_order: z.number().int().optional(),
   priority_run_limit: z.number().int().min(0).optional(),
 });
@@ -1043,7 +1045,7 @@ export const SessionStatusSchema = z.enum([
         {
           "id": "…",
           "division_name": "Classic",
-          "is_priority": true,
+          "state": "priority",
           "sort_order": 0,
           "priority_run_limit": 2
         }
@@ -1123,7 +1125,7 @@ export const SessionStatusSchema = z.enum([
 
 **Auth:** `deejaytools.sessions.write` on the session's event: held through a role (an admin's, on any event) or granted on the event (its event manager; not its DJ). A session with no event, or an unknown id, through a role only
 
-**Purpose:** Upsert session divisions (priority flags and run limits). When the session's event chose its divisions, each name must be one of them (400 `This event doesn't run <name>. Choose one of its divisions.`); otherwise any name is kept, as before. `Other` is a division like the rest (it was skipped before [ADR-0018](decisions/ADR-0018-event-divisions.md)); blank names are skipped. `POST /v1/sessions` checks its divisions the same way.
+**Purpose:** Upsert session divisions (states and run limits). Each division's `state` is `priority`, `standard` or `not_eligible`; a division not eligible for the session stays listed, and a check-in to it is refused (`POST /v1/checkins`). When the session's event chose its divisions, each name must be one of them (400 `This event doesn't run <name>. Choose one of its divisions.`); otherwise any name is kept, as before. `Other` is a division like the rest (it was skipped before [ADR-0018](decisions/ADR-0018-event-divisions.md)); blank names are skipped. `POST /v1/sessions` checks its divisions the same way.
 
 **Path params:** `id`
 
@@ -1208,7 +1210,7 @@ export const SessionStatusSchema = z.enum([
 
 ### POST /v1/checkins
 
-**Auth:** `deejaytools.checkins.write`. `on_behalf_of_user_id` also needs `deejaytools.delegation.act` on the session's event: through a role (admins, for anyone) or granted on that event (its DJ or event manager), and then only for a person **connected to that event** — on a song submitted to it (submitter, song owner, or the account linked to the song's partner), checked in at or queued in one of its sessions (solo dancer, either side of the pair, or the managed partnership's owner), or on its staff. For anyone else the decision falls back to roles alone, so a DJ or event manager gets 403
+**Auth:** `deejaytools.checkins.write`. `on_behalf_of_user_id` also needs `deejaytools.delegation.act` on the session's event: through a role (admins, for anyone) or granted on that event (its Routines staff or event manager), and then only for a person **connected to that event** — on a song submitted to it (submitter, song owner, or the account linked to the song's partner), checked in at or queued in one of its sessions (solo dancer, either side of the pair, or the managed partnership's owner), or on its staff. For anyone else the decision falls back to roles alone, so the event's Routines staff or event manager gets 403
 
 **Purpose:** Check in an entity for a session; creates `checkins`, `queue_entries`, and `queue_events` rows.
 
@@ -1275,7 +1277,7 @@ export const createCheckinBodySchema = z
 | 400 | `BAD_REQUEST` | You may only submit a solo check-in for yourself | Solo user mismatch |
 | 409 | `conflict` | This entity already has a live queue entry… | Single-entry rule, or the couple rule (the other partner's pair for the same couple has one) |
 | 400 | `BAD_REQUEST` | This song hasn't been submitted to this event… | Missing `event_song_submissions` row |
-| 400 | `BAD_REQUEST` | Session not found / Division not configured… | Admission context |
+| 400 | `BAD_REQUEST` | Session not found / Division not configured… / `<division>` is not eligible for `<session name>`: its dancers cannot check in to this session | Admission context; the last when the division's state in the session is `not_eligible` |
 | 409 | `conflict` | Check-in conflicted with concurrent activity… | Transaction failure |
 
 ---
@@ -1398,7 +1400,7 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
 
 ### POST /v1/queue/promote
 
-**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown entry, through a role only
+**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown entry, through a role only
 
 **Purpose:** Move a priority or non-priority entry into the active queue.
 
@@ -1424,7 +1426,7 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
 
 ### POST /v1/queue/complete
 
-**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown entry, through a role only
+**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown entry, through a role only
 
 **Purpose:** Mark active slot complete; record a `runs` row.
 
@@ -1446,7 +1448,7 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
 
 ### POST /v1/queue/incomplete
 
-**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown entry, through a role only
+**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown entry, through a role only
 
 **Purpose:** Rotate active slot-1 entry to bottom of active queue.
 
@@ -1467,7 +1469,7 @@ Queue entry item shape (all GET queue endpoints; `notes` is always `null` on the
 
 ### POST /v1/queue/move-down
 
-**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown entry, through a role only
+**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown entry, through a role only
 
 **Purpose:** Swap entry with the one at `position + 1` within the same queue.
 
@@ -1493,7 +1495,7 @@ z.object({ queueEntryId: z.string().min(1) })
 
 ### POST /v1/queue/withdraw
 
-**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown entry, through a role only
+**Auth:** `deejaytools.queue.manage` on the event of the body's `queueEntryId`: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown entry, through a role only
 
 **Purpose:** Remove any queue entry without recording a run.
 
@@ -1532,7 +1534,7 @@ z.object({ queueEntryId: z.string().min(1) })
 
 ### GET /v1/queue/:sessionId/active/staff
 
-**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown session, through a role only
+**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown session, through a role only
 
 **Purpose:** The active queue as `GET /v1/queue/:sessionId/active` gives it, with each entry's check-in `notes` (dancer instructions for the DJ).
 
@@ -1572,7 +1574,7 @@ z.object({ queueEntryId: z.string().min(1) })
 
 ### GET /v1/queue/:sessionId/priority
 
-**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown session, through a role only
+**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown session, through a role only
 
 **Purpose:** Priority queue only (admin Manager page).
 
@@ -1590,7 +1592,7 @@ z.object({ queueEntryId: z.string().min(1) })
 
 ### GET /v1/queue/:sessionId/non-priority
 
-**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). An unknown session, through a role only
+**Auth:** `deejaytools.queue.read` on the session's event: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). An unknown session, through a role only
 
 **Purpose:** Non-priority queue only.
 
@@ -1610,7 +1612,7 @@ z.object({ queueEntryId: z.string().min(1) })
 
 ### GET /v1/runs
 
-**Auth:** `deejaytools.runs.read`, on the event `event_id` names, or else on `session_id`'s session's event: held through a role (an admin's, on any event) or granted on the event (its DJ or event manager). With neither filter (every event's runs), through a role only
+**Auth:** `deejaytools.runs.read`, on the event `event_id` names, or else on `session_id`'s session's event: held through a role (an admin's, on any event) or granted on the event (its Routines staff or event manager). With neither filter (every event's runs), through a role only
 
 **Purpose:** Admin run history with display labels.
 
@@ -2141,7 +2143,7 @@ export const createManagedPartnershipBodySchema = z.object({
 
 [ADR-0015](./decisions/ADR-0015-fx-music.md). A pool of FX songs for event staff, in categories, each kept tagged in Drive, and the FX an event's managers add to the event, copied into the event's Drive folder.
 
-**Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Shared categories: `deejaytools.fx-categories.write`, admins only.
+**Auth, the pool** (`/v1/fx/...`): `deejaytools.fx.read` / `deejaytools.fx.write` held through a role (an admin's) or granted on **any** event (`require_scope(..., any_event=True)`): every event's coordinators, DJs, Routines staff and event managers read; every event's managers add. Changing or removing a pool song is also limited to its uploader and admins (`403 FORBIDDEN` "Only its uploader or an admin may change it"). Shared categories: `deejaytools.fx-categories.write`, admins only.
 
 **Categories** are shared, or one event's own (`event_id`), and top-level or a sub-category of one (`parent_id`, one level deep). A song's `category_id` names either a top-level category or a sub-category; on the wire it also carries `category_name` (the top-level one) and `subcategory_name` (null when directly in the category). Its tags carry `Walk-on - Judge` as the artist and its event copies go in `FX/Walk-on/Judge/` ([DRIVE.md](./DRIVE.md#fx-music)). Pool songs take shared categories only; a song uploaded for one event takes a shared one or that event's.
 
@@ -2357,6 +2359,9 @@ Schema:
 export const createEventSongSubmissionBodySchema = z.object({
   event_id: z.string().min(1),
   song_id: z.string().min(1),
+  // Default false. True: the caller's own submission holding the entity's
+  // slot is withdrawn and this song entered, in one transaction.
+  replace: z.boolean().optional(),
 });
 ```
 
@@ -2430,7 +2435,10 @@ const listQuery = z.object({
 | 404 | `NOT_FOUND` | Song not found | Deleted, or neither owned nor shared with the caller |
 | 404 | `NOT_FOUND` | Event not found | |
 | 409 | `conflict` | That song is already submitted to this event. | Unique violation |
+| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for `<division>`. Remove it before adding another. | The entity already has a song in that division at the event (for Classic at The Open, in an overlapping round), and `replace` is not true or the caller did not submit it. `error.details.submission` is the submission holding the slot (the oldest when two do): `{ id, song_id, song_label, can_replace }`, `can_replace` true when the caller submitted it (every one of them, when two do) |
 | 500 | `INTERNAL` | … | Insert failed |
+
+**Replacing:** with `replace: true` and a slot held only by submissions the caller made, those submissions are withdrawn and the new one entered in the same transaction, under the slot's lock, so two replaces at once leave one submission. Each withdrawn submission's Drive copy is queued for trashing after the commit, as `DELETE` does, and the activity feed says a withdrawal and then a submission. A slot held by anyone else's submission (a linked partner's) is still 409: only who submitted a submission withdraws it.
 
 ---
 
@@ -2746,7 +2754,7 @@ it.
 
 ### POST /v1/songs/upload/chunk
 
-**Auth:** `deejaytools.songs.write`. `on_behalf_of_user_id` also needs `deejaytools.delegation.act`: through a role (admins, for anyone, `event_id` not needed), or granted on the event `event_id` names (its DJ or event manager), and then only for a person connected to that event (as for `POST /v1/checkins`); for anyone else the DJ or event manager gets 403. Checked on every chunk
+**Auth:** `deejaytools.songs.write`. `on_behalf_of_user_id` also needs `deejaytools.delegation.act`: through a role (admins, for anyone, `event_id` not needed), or granted on the event `event_id` names (its Routines staff or event manager), and then only for a person connected to that event (as for `POST /v1/checkins`); for anyone else they get 403. Checked on every chunk
 
 **Purpose:** Chunked upload. The song row is created when the final chunk arrives and returned at once; tagging, the Drive upload and the row's Drive fields happen in the background afterwards, staged in `song_uploads` ([ADR-0001](decisions/ADR-0001-durable-song-builds.md)). A failed build is retried; a song nothing references yet is deleted again instead. The song's `season_year` is the upload's season by its **UTC** date: it rolls over at 00:00 UTC on October 1 ([ADR-0011](decisions/ADR-0011-season-year-rolls-over-october-1.md)). Staging, filename construction and the background steps are specified in [DRIVE.md](./DRIVE.md#upload-pipeline).
 
@@ -2770,11 +2778,12 @@ it.
 | `routine_name` | string | optional | |
 | `personal_descriptor` | string | optional | |
 | `on_behalf_of_user_id` | string | admin, or event DJ / event manager | Target owner |
-| `event_id` | string | staff on behalf | The event an upload on behalf is for: the delegation is decided on it ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). Needed by a DJ or event manager, optional for an admin; not stored, and ignored without `on_behalf_of_user_id` |
+| `event_id` | string | staff on behalf | The event an upload on behalf is for: the delegation is decided on it ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md)). Needed by the event's Routines staff or event manager, optional for an admin; not stored, and ignored without `on_behalf_of_user_id` |
 | `entity_type` | `team` \| `other` | portal uploads | Creates placeholder partner. Any other non-empty value, including `solo`, is rejected with `Invalid entity_type` (the handler's solo branch is unreachable) |
 | `entity_name` | string | `other` / optional solo | |
 | `team_id` | string | team uploads | Must own team |
 | `submit_to_event` | `"true"` | optional | With `on_behalf_of_user_id` and `event_id`: also submits the song to that event in the same request, the dancer as submitter and the caller as uploader, with the song's own division (no override, unless it is one of the event's own) and `round` if sent. `partner_id`, if sent, must be one of the dancer's partners of kind `partner` (`GET /v1/events/:id/people/:user_id/partners`). Not for portal uploads |
+| `replace` | `"true"` / `"false"` | optional | With `submit_to_event`: when the entity's slot is held only by submissions the dancer made, withdraw them and enter the new song in the same transaction (as `replace` on `POST /v1/event-song-submissions`). Default false |
 | `ai_detection_opt_out` | `"true"` \| `"false"` | optional | The AI detection choice ([ADR-0019](decisions/ADR-0019-audio-checks.md)): `"true"` opts this upload out of SH Labs, `"false"` sends it. Left out, the file is never sent, as for songs uploaded before the choice was offered. Anything else: 400 `ai_detection_opt_out must be true or false`. Stored on the song; not changeable later |
 | `round` | `prelims_and_finals` \| `prelims_only` \| `finals_only` | optional | Only with `submit_to_event`: the rounds the entry is for, as `POST /v1/event-song-submissions` takes them. Default `prelims_and_finals`; the others only for `Classic` at The Open. Stored only when sent |
 
@@ -2817,6 +2826,7 @@ In this response `processed_filename`, `season_year`, `drive_file_id` and `drive
 | 400 | `BAD_REQUEST` | Invalid total_bytes | `total_bytes` sent but not a non-negative integer (digits only; empty is refused) |
 | 400 | `BAD_REQUEST` | submit_to_event needs on_behalf_of_user_id and event_id | `submit_to_event` without either |
 | 400 | `BAD_REQUEST` | round needs submit_to_event | `round` without `submit_to_event` |
+| 400 | `BAD_REQUEST` | replace must be true or false | `replace` sent as anything else |
 | 400 | `BAD_REQUEST` | Invalid round | `round` not one of the three |
 | 400 | `BAD_REQUEST` | Round selection is only available for the Classic division | A round other than `prelims_and_finals` for another division |
 | 403 | `FORBIDDEN` | Admin access required | `on_behalf_of_user_id` without `deejaytools.delegation.act` through a role or on `event_id`'s event (a DJ without `event_id` included), or for a person not connected to that event |
@@ -2839,7 +2849,7 @@ In this response `processed_filename`, `season_year`, `drive_file_id` and `drive
 | 400 | `BAD_REQUEST` | Partner is not on the dancer's partner list | `submit_to_event`: the partner is the dancer's but not of kind `partner` |
 | 404 | `NOT_FOUND` | Event not found | `submit_to_event`: unknown `event_id` |
 | 400 | `BAD_REQUEST` | Round selection is only available for The Open | `submit_to_event`: a round other than `prelims_and_finals` at another event |
-| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for … | `submit_to_event`: the entity already has a song in that division at the event, in a round that overlaps. Nothing is saved |
+| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for … | `submit_to_event`: the entity already has a song in that division at the event, in a round that overlaps, and the form's `replace` is not `true` or the dancer did not submit it. `error.details.submission` as for `POST /v1/event-song-submissions`, `can_replace` for the dancer. With `replace=true` and `can_replace`, the dancer's submission is withdrawn and the new song entered in the same transaction. Nothing is saved on the 409 |
 | 500 | `CHUNK_ERROR` | Failed to read uploaded chunks | Upload directory can't be listed (directory is left in place) |
 | 409 | `CHUNK_MISSING` | Expected N chunks but only received M. Please retry the upload. | Chunk count ≠ `total_chunks` |
 | 400 | `BAD_REQUEST` | The uploaded file didn't arrive complete. Please retry the upload. | `total_bytes` sent and the assembled file's size differs: a chunk was cut short on the way in. No song, upload or submission is saved, no build starts, and the staged chunks are removed |
@@ -2974,7 +2984,7 @@ The divisions an event runs ([ADR-0018](decisions/ADR-0018-event-divisions.md)):
 
 **Auth:** `deejaytools.events.write` on the event: held through a role (an admin's, on any event) or granted on the event (its event manager). Not its DJs or coordinators.
 
-**Purpose:** Replace the shared divisions the event runs and its own. Both empty: the whole shared list again. Other is always offered and is never sent.
+**Purpose:** Replace the shared divisions the event runs and its own. Both empty: the whole shared list again. Other is always offered and is never sent. The event's sessions follow the change: a division taken away goes from each of them, one added comes to each as `standard` (after the divisions the session has), and one kept keeps its state and run limit in every session.
 
 **Request body:**
 
@@ -2996,7 +3006,7 @@ const putEventDivisionsBody = z.object({
 | 400 | `BAD_REQUEST` | `<name>` is already a shared division; choose it from the list | An `own` name that is a shared one (or Other), case ignored |
 | 400 | `BAD_REQUEST` | An event's own division needs a name / `<name>` is listed twice / Division names are at most 100 characters | |
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
-| 409 | `DIVISION_IN_USE` | Still in use, so they can't be removed: `<name>` (song submissions, sessions, check-ins, runs); …. Move or withdraw those entries first. | A division the change takes away is the division one of the event's submissions counts as, or is used by one of its sessions, check-ins or runs |
+| 409 | `DIVISION_IN_USE` | Still in use, so they can't be removed: `<name>` (song submissions, check-ins, runs); …. Then, only for what can be moved or withdrawn: Move or withdraw those entries (song submissions) and check-ins first. | A division the change takes away is the division one of the event's submissions counts as, or is used by one of its sessions' check-ins or runs. A session listing it does not count |
 
 ---
 
@@ -3128,6 +3138,7 @@ Bypasses check-in time window.
 | `measurements` | What was measured, as measured |
 | `ai` | SH Labs' AI detection as it reported it: `status` (`checked`, `opted_out`, `not_asked`, `not_configured`, `error`), `response`, `error`. Information, never a flag |
 | `waveform_peaks` | The song's waveform, to draw: `DEEJAYTOOLS_WAVEFORM_PEAKS` numbers (fewer for a very short file), each from 0 to 1, the loudest sample of one equal stretch of the song in play order, as a fraction of full scale and not normalised. Computed when the song is measured ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null when it has none yet (not checked, measured before waveforms were kept and not yet filled in, or unreadable): draw nothing. Null on a Check a song answer |
+| `waveform_rms` | The body of the same waveform: as many numbers as `waveform_peaks`, each the RMS level of the same stretch, 0 to 1, linear as a fraction of full scale (not normalised, not in dB). Null when it has none yet (measured before RMS was kept and not yet redone, or unreadable), so a client draws peaks alone. Null on a Check a song answer |
 | `recheck_after` | When the song can be checked again ([POST /v1/audio-checks/songs/{id}](#post-v1audio-checkssongsid)), epoch ms: its last check plus `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`. Null when not checked yet, and on a Check a song answer |
 
 ---
@@ -3805,7 +3816,7 @@ Find one person by their exact email, so whoever may grant the event's staff rol
 
 The partner list for a staff upload on behalf.
 
-**Auth:** `deejaytools.delegation.act` on the event: held through a role (an admin's, on any event) or granted on the event in the path (its DJ or event manager). The admin-wide `GET /v1/admin/users/:id/partners` stays admin-only.
+**Auth:** `deejaytools.delegation.act` on the event: held through a role (an admin's, on any event) or granted on the event in the path (its Routines staff or event manager). The admin-wide `GET /v1/admin/users/:id/partners` stays admin-only.
 
 **Purpose:** One person's partners of kind `partner`, by last then first name, to pick `partner_id` from for `POST /v1/songs/upload/chunk` with `submit_to_event`. Only for a person connected to the event, as `GET /v1/events/:id/people` finds them.
 

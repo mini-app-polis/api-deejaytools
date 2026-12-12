@@ -8,7 +8,7 @@ event.
   event. Reading it needs ``deejaytools.fx.read`` and adding to it
   ``deejaytools.fx.write``, each held through a role (an admin's) or on any
   event (``require_scope(..., any_event=True)``): every event's coordinators,
-  DJs and event managers read it, its event managers add to it. A song is
+  DJs, Routines staff and event managers read it, its event managers add to it. A song is
   changed or removed only by whoever uploaded it, or an admin. Categories
   are an admin's (``deejaytools.fx-categories.write``, through a role).
   The pool lists songs; it does not hand out their files. Songs are added
@@ -20,8 +20,8 @@ event.
   managers (``deejaytools.fx.write`` on the event) add and remove pool
   songs, and its staff (``deejaytools.fx.read`` on the event) list them.
   Each added song's tagged file is copied into the event's Drive folder,
-  ``<event>/FX/<category>/``, which is shared with the event's DJs and event
-  managers already (ADR-0012), by a ``place_event_fx`` Drive job, once: a
+  ``<event>/FX/<category>/``, which is shared with the event's DJs, Routines
+  staff and event managers already (ADR-0012), by a ``place_event_fx`` Drive job, once: a
   later re-tag changes the pool's file, not the events' copies.
 
 Removing a song from the pool leaves the events it was added to as they
@@ -685,7 +685,8 @@ async def _event_fx_rows(
         "Every shared category, by name, each top-level one followed by its "
         "sub-categories (parent_id), with how many pool songs are directly in "
         "it. Requires deejaytools.fx.read through a role (an admin's) or on any "
-        "event: every event's coordinators, DJs and event managers."
+        "event: every event's coordinators, DJs, Routines staff and event "
+        "managers."
     ),
     responses=AUTH,
 )
@@ -1002,7 +1003,7 @@ async def delete_song(
         "The pool songs added to the event and the songs uploaded for it "
         "only, by category then title, each with whether its copy is in the event's Drive folder yet and the "
         "folder it is in. Requires deejaytools.fx.read on the event: its "
-        "coordinators, DJs, event managers and admins."
+        "coordinators, DJs, Routines staff, event managers and admins."
     ),
     responses={
         **AUTH,

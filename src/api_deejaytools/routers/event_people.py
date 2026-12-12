@@ -19,8 +19,8 @@ goes out masked (``mask_email``).
 
 ``/v1/events/{id}/people/by-email``: anyone with a deejaytools account, by
 their exact email, for whoever may put people on the event's staff
-(event-scoped ``deejaytools.staff.write``), so an event manager can add a DJ
-or coordinator who is new to the event. The whole email must match; nothing
+(event-scoped ``deejaytools.staff.write``), so an event manager can add a DJ,
+Routines staff or coordinator who is new to the event. The whole email must match; nothing
 is listed, and a miss says only that no account has it.
 
 ``/v1/events/{id}/people/{user_id}/partners``: one such person's partners

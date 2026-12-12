@@ -12,7 +12,7 @@ async function eventWithSession() {
     checkin_opens_at: now + 3_600_000,
     floor_trial_starts_at: now + 7_200_000,
     floor_trial_ends_at: now + 10_800_000,
-    divisions: [{ division_name: "Classic", is_priority: false }],
+    divisions: [{ division_name: "Classic", state: "standard" }],
   });
   return { admin, eventId: event.body.data.id as string, sessionId: session.body.data.id as string };
 }
@@ -64,8 +64,8 @@ describe("events and sessions (integration)", () => {
       token: admin.token,
       body: {
         divisions: [
-          { division_name: "Classic", is_priority: true, sort_order: 0 },
-          { division_name: "Showcase", is_priority: false, sort_order: 1 },
+          { division_name: "Classic", state: "priority", sort_order: 0 },
+          { division_name: "Showcase", state: "standard", sort_order: 1 },
         ],
       },
     });
@@ -75,9 +75,11 @@ describe("events and sessions (integration)", () => {
     // hour, so it is "scheduled" — whatever was stored.
     const got = await request("GET", `/v1/sessions/${sessionId}`);
     expect(got.body.data.status).toBe("scheduled");
-    expect(got.body.data.divisions.map((d: { division_name: string }) => d.division_name)).toEqual([
-      "Classic",
-      "Showcase",
+    expect(
+      got.body.data.divisions.map((d: { division_name: string; state: string }) => [d.division_name, d.state]),
+    ).toEqual([
+      ["Classic", "priority"],
+      ["Showcase", "standard"],
     ]);
 
     // "cancelled" is the one status an admin sets that the clock does not override.

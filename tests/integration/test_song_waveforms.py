@@ -145,6 +145,10 @@ async def test_a_measured_song_gets_its_waveform_and_nothing_else_changes(
     peaks = json.loads(after["waveform_peaks"])
     assert len(peaks) == 30
     assert all(p == pytest.approx(0.5, abs=0.02) for p in peaks)
+    # The RMS beside them: as many, the sine's 0.5/√2, linear.
+    rms = json.loads(after["waveform_rms"])
+    assert len(rms) == 30
+    assert all(r == pytest.approx(0.354, abs=0.02) for r in rms)
     assert after["waveform_checked_at"] > 0
     # Not a check: the measurements, AI result and checked_at stay.
     for column in ("codec", "integrated_lufs", "ai_status", "ai_response"):
@@ -193,7 +197,7 @@ async def test_one_song_a_tick_newest_first_and_only_those_that_need_one(
     )
 
 
-async def test_a_song_with_a_waveform_is_never_read_again(
+async def test_a_song_with_peaks_and_rms_is_never_read_again(
     session: AsyncSession,
     db: asyncpg.Connection,
     person: Callable,
@@ -204,11 +208,66 @@ async def test_a_song_with_a_waveform_is_never_read_again(
     await _measured(db, alice.id, "s1", file_id="f1")
     await db.execute(
         "UPDATE song_audio_checks SET waveform_peaks = '[0.2]'::jsonb,"
-        " waveform_checked_at = 1"
+        " waveform_rms = '[0.1]'::jsonb, waveform_checked_at = 1"
     )
 
     assert await song_waveforms.backfill_waveforms(session) == 0
-    assert json.loads((await _row(db, "s1"))["waveform_peaks"]) == [0.2]
+    row = await _row(db, "s1")
+    assert json.loads(row["waveform_peaks"]) == [0.2]
+    assert json.loads(row["waveform_rms"]) == [0.1]
+
+
+async def test_a_song_with_peaks_and_no_rms_is_redone_for_both(
+    session: AsyncSession,
+    db: asyncpg.Connection,
+    person: Callable,
+    files: dict[str, bytes],
+    tone: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_WAVEFORM_PEAKS", 40)
+    alice = await person("alice")
+    files["f1"] = tone
+    await _measured(db, alice.id, "s1", file_id="f1")
+    # Stored before RMS was kept: 200-odd peaks, measured more than a day ago.
+    await db.execute(
+        "UPDATE song_audio_checks SET waveform_peaks = '[0.5, 0.5]'::jsonb,"
+        " waveform_checked_at = $1",
+        now_ms() - DAY_MS - 1,
+    )
+
+    assert await song_waveforms.backfill_waveforms(session) == 1
+
+    row = await _row(db, "s1")
+    peaks, rms = json.loads(row["waveform_peaks"]), json.loads(row["waveform_rms"])
+    assert len(peaks) == len(rms) == 40
+    assert all(r == pytest.approx(0.354, abs=0.02) for r in rms)
+    assert row["checked_at"] == CHECKED_AT
+    # Done: not read again.
+    assert await song_waveforms.backfill_waveforms(session) == 0
+
+
+async def test_an_unreadable_redo_keeps_the_peaks_it_had(
+    session: AsyncSession,
+    db: asyncpg.Connection,
+    person: Callable,
+    files: dict[str, bytes],
+) -> None:
+    alice = await person("alice")
+    files["bad"] = b"not audio at all" * 100
+    await _measured(db, alice.id, "s1", file_id="bad")
+    await db.execute(
+        "UPDATE song_audio_checks SET waveform_peaks = '[0.3]'::jsonb,"
+        " waveform_checked_at = NULL"
+    )
+
+    assert await song_waveforms.backfill_waveforms(session) == 0
+
+    row = await _row(db, "s1")
+    assert json.loads(row["waveform_peaks"]) == [0.3]
+    assert row["waveform_rms"] is None and row["waveform_checked_at"] > 0
+    # And it waits a day like any unreadable file.
+    assert await song_waveforms.backfill_waveforms(session) == 0
 
 
 @pytest.mark.parametrize("stored", [None, b"not audio at all" * 100])

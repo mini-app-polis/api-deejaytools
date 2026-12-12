@@ -339,6 +339,8 @@ class SongAudioCheck(Base):
     # Migration 038: the waveform My Content draws, from the same FFmpeg
     # pass, and when it was last tried.
     waveform_peaks: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    # Migration 042: the RMS level of each of the same stretches.
+    waveform_rms: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     waveform_checked_at: Mapped[int | None] = mapped_column(BigInteger)
     ai_status: Mapped[str] = mapped_column(Text)
     ai_response: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
@@ -438,14 +440,15 @@ class Session(Base):
 
 
 class SessionDivision(Base):
-    """A division a session runs, with its priority flag and run limit."""
+    """A division a session runs, with its state in the session (priority,
+    standard or not_eligible) and its run limit."""
 
     __tablename__ = "session_divisions"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     session_id: Mapped[str] = mapped_column(Text)
     division_name: Mapped[str] = mapped_column(Text)
-    is_priority: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    state: Mapped[str] = mapped_column(Text, server_default="standard")
     sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
     priority_run_limit: Mapped[int] = mapped_column(Integer, server_default="0")
 

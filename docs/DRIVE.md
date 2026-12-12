@@ -6,7 +6,7 @@ put it there, with different failure models:
 | Path | Trigger | Runs | On failure |
 |------|---------|------|------------|
 | **Upload pipeline** | Final chunk of `POST /v1/songs/upload/chunk` | Background task after the response is sent, its bytes staged in `song_uploads`; the scheduler resumes it after a restart ([ADR-0001](decisions/ADR-0001-durable-song-builds.md)) | Retried with backoff, `failed` after 10 attempts; a song nothing references yet is hard-deleted instead, and the user retries the upload |
-| **`drive_jobs` queue** | Event submission created, moved to another division by an admin, removed, or cascaded away; song or managed partnership deleted; admin backfill; an event's DJs and event managers granted, revoked or moved to a new folder; a partner set on a built song | Scheduler tick (`run_tick()` → `process_drive_jobs()`) | Rescheduled with backoff; `failed` after 10 attempts; admin retry endpoint |
+| **`drive_jobs` queue** | Event submission created, moved to another division by an admin, removed, or cascaded away; song or managed partnership deleted; admin backfill; an event's DJs, Routines staff and event managers granted, revoked or moved to a new folder; a partner set on a built song | Scheduler tick (`run_tick()` → `process_drive_jobs()`) | Rescheduled with backoff; `failed` after 10 attempts; admin retry endpoint |
 
 The scheduler also reads each song's length from its file
 ([Song lengths](#song-lengths)) and trashes the folders of deleted events once
@@ -329,7 +329,8 @@ Per-event copies of submitted songs, renames of those copies, moves of a copy
 into another division's folder, and deprecation of copies whose submission
 went away, the deprecation of a deleted song's own
 file, the share of a song's file with a partner set after it was built, and the
-share and unshare of an event's folder with its DJs and event managers
+share and unshare of an event's folder with its DJs, Routines staff and
+event managers
 ([ADR-0012](./decisions/ADR-0012-per-event-staff-roles.md), "The DJ's Drive
 folder"). These run off the request path so a Drive outage or a slow copy never
 fails or delays a submission during the pre-event rush.
@@ -365,10 +366,10 @@ Table: [`drive_jobs`](./SCHEMA.md#drive_jobs). Admin endpoints:
 | `DELETE /v1/managed-partnerships/:id` | `trash` for each of the partnership's live songs' own files and per copy of each of their submissions | After the transaction commits |
 | `DELETE /v1/events/:id` | `trash` per copy of each of the event's submissions | After the transaction commits |
 | `POST /v1/admin/drive-jobs/backfill-renames` | `rename` for every submission that has a copy | Immediately |
-| `PUT /v1/events/:id/staff/:user_id/:role` | `share_event_folder`, when it gives the person their first `dj` or `event-manager` role on the event | In the grant's transaction |
-| `DELETE /v1/events/:id/staff/:user_id/:role` | `unshare_event_folder`, when it revokes their last `dj` or `event-manager` role on the event | In the revoke's transaction |
-| `PATCH /v1/events/:id` | `share_event_folder` for each of the event's DJs and event managers, when the change moves the event's folder (its name or season) | In the update's transaction |
-| `DELETE /v1/events/:id` | `unshare_event_folder` for each of the event's DJs and event managers | In the delete's transaction |
+| `PUT /v1/events/:id/staff/:user_id/:role` | `share_event_folder`, when it gives the person their first `dj`, `routines` or `event-manager` role on the event | In the grant's transaction |
+| `DELETE /v1/events/:id/staff/:user_id/:role` | `unshare_event_folder`, when it revokes their last `dj`, `routines` or `event-manager` role on the event | In the revoke's transaction |
+| `PATCH /v1/events/:id` | `share_event_folder` for each of the event's DJs, Routines staff and event managers, when the change moves the event's folder (its name or season) | In the update's transaction |
+| `DELETE /v1/events/:id` | `unshare_event_folder` for each of the event's DJs, Routines staff and event managers | In the delete's transaction |
 | `PATCH /v1/songs/:id` | `share_song`, when it sets a new partner on a song that already has its Drive file | In the update's transaction |
 | `POST /v1/auth/sync` | `move_user_shares`, when the stored email changes | In the sync's transaction |
 | Final chunk of `POST /v1/fx/songs/upload/chunk` or `POST /v1/events/:id/fx/upload/chunk` | `build_fx_song` for the new song (an event-only song's event row is inserted with it; its retag queues the copy) | In the insert's transaction |
@@ -395,7 +396,7 @@ them, so they are lost only with it.
 Nothing else enqueues work: renaming an event, or changing a song's division,
 does **not** move or rename existing copies; only an admin's move of a
 submission to another division does. (A rename does
-share the event's new folder with its DJs and event managers; the copies made
+share the event's new folder with its DJs, Routines staff and event managers; the copies made
 before it stay in the old folder, which they keep reading.) Run the rename
 backfill after changing `resolve_submission_filename`.
 
@@ -548,7 +549,7 @@ propagate as job failures.
 
 **`share_event_folder`**
 
-1. The person no longer holds `dj` or `event-manager` on the event, or the event
+1. The person no longer holds `dj`, `routines` or `event-manager` on the event, or the event
    is gone → success, nothing done (an unshare is, or was, queued).
 2. Their `users.email` is empty → the job is **refused**: `failed` at once, with
    `last_error` naming the user id. The same for an address Drive cannot share
@@ -567,12 +568,12 @@ propagate as job failures.
 
 **`unshare_event_folder`**
 
-1. The person holds `dj` or `event-manager` on the event again → success,
+1. The person holds `dj`, `routines` or `event-manager` on the event again → success,
    nothing done.
 2. The folders: every `file_id` a `share_event_folder` job for this person and
    event recorded (so a folder the event has since moved from is included),
-   less any folder a share for them on another event they are still DJ or event
-   manager of recorded. None → success, nothing done.
+   less any folder a share for them on another event they still hold one of those
+   roles on recorded. None → success, nothing done.
 3. An empty `users.email` is refused, as for a share.
 4. Remove each `reader` permission the address holds directly on each folder.
    Other people and other roles are left alone. Repeating it is safe.
@@ -588,8 +589,8 @@ and lowercased), with the old address in `previous_email`.
 
 1. The person is gone, has no email now, or has the old address again → success,
    nothing done.
-2. Queue `share_event_folder` for each event they are DJ or event manager of
-   now; it shares with the new address when it runs.
+2. Queue `share_event_folder` for each event they hold `dj`, `routines` or
+   `event-manager` on now; it shares with the new address when it runs.
 3. Remove the old address's `reader` permission from every folder a
    `share_event_folder` job for them recorded.
 4. For each live song file they uploaded or are the linked partner on: share
@@ -683,7 +684,7 @@ for its original and tagged file; a job still queued for it finds it removed.
    one), the new copy is soft-deleted instead.
 
 The pool is not shared with anyone; the service account alone reads it.
-The event folder is shared with the event's DJs and event managers already,
+The event folder is shared with the event's DJs, Routines staff and event managers already,
 so its `FX/` folder reaches them with nothing new shared.
 `GET /v1/events/:id/drive-folder/divisions` leaves `FX` out;
 `GET /v1/events/:id/drive-folder/fx` finds it, so DJs open every FX song at

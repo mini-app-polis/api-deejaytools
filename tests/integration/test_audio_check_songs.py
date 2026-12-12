@@ -188,6 +188,10 @@ async def test_the_same_pass_stores_the_songs_waveform(
     # A steady tone at amplitude 0.158: every stretch peaks there.
     assert len(peaks) == 40
     assert all(p == pytest.approx(0.158, abs=0.01) for p in peaks)
+    # And beside them the RMS of each stretch: as many, 0.158/√2, linear.
+    rms = json.loads(row["waveform_rms"])
+    assert len(rms) == 40
+    assert all(r == pytest.approx(0.112, abs=0.01) for r in rms)
     assert row["waveform_checked_at"] == row["checked_at"]
     # One ffprobe and one ffmpeg: the waveform needs no decode of its own.
     assert [args[0] for args in runs] == ["ffprobe", "ffmpeg"]

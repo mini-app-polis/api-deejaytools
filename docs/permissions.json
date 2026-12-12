@@ -1,5 +1,5 @@
 {
-  "about": "Who may call each scope-guarded route, as tests/integration/test_permission_matrix.py observes it over HTTP. Callers: no-roles, dancer, the event's coordinator, dj and event-manager, other-event-staff (all three roles on another event), admin. Regenerate after a deliberate change: UPDATE_PERMISSIONS=1.",
+  "about": "Who may call each scope-guarded route, as tests/integration/test_permission_matrix.py observes it over HTTP. Callers: no-roles, dancer, the event's coordinator, dj, routines and event-manager, other-event-staff (every staff role on another event), admin. Regenerate after a deliberate change: UPDATE_PERMISSIONS=1.",
   "routes": {
     "DELETE /v1/admin/checkins/test": [
       "admin"
@@ -8,6 +8,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -16,6 +17,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -58,6 +60,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -66,6 +69,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -78,6 +82,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -86,6 +91,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -124,6 +130,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -132,6 +139,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -140,6 +148,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -148,6 +157,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -173,16 +183,19 @@
     ],
     "GET /v1/events/{id}/drive-folder": [
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/drive-folder/divisions": [
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/drive-folder/fx": [
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -190,6 +203,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -197,18 +211,21 @@
     "GET /v1/events/{id}/fx": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/fx/categories": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/people": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -217,19 +234,21 @@
       "admin"
     ],
     "GET /v1/events/{id}/people/{user_id}/partners": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/registrations": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/events/{id}/song-submissions": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -240,12 +259,14 @@
     "GET /v1/events/{id}/submission-timeline": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/fx/categories": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -253,6 +274,7 @@
     "GET /v1/fx/songs": [
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -261,6 +283,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -269,6 +292,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -277,6 +301,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -285,6 +310,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -293,22 +319,23 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
     ],
     "GET /v1/queue/{session_id}/active/staff": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/queue/{session_id}/non-priority": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "GET /v1/queue/{session_id}/priority": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -316,12 +343,13 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
     ],
     "GET /v1/runs": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -329,6 +357,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -337,6 +366,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -345,6 +375,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -362,6 +393,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -396,6 +428,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -404,6 +437,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -420,6 +454,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -428,6 +463,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -448,6 +484,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -456,6 +493,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -464,6 +502,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -472,6 +511,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -480,6 +520,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -488,6 +529,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -549,6 +591,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -557,6 +600,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -565,32 +609,33 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
     ],
     "POST /v1/queue/complete": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "POST /v1/queue/incomplete": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "POST /v1/queue/move-down": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "POST /v1/queue/promote": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
     "POST /v1/queue/withdraw": [
-      "dj",
+      "routines",
       "event-manager",
       "admin"
     ],
@@ -598,6 +643,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -606,6 +652,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -618,6 +665,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -626,6 +674,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"
@@ -634,6 +683,7 @@
       "dancer",
       "coordinator",
       "dj",
+      "routines",
       "event-manager",
       "other-event-staff",
       "admin"

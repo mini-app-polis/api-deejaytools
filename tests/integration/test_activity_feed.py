@@ -166,6 +166,32 @@ async def test_a_withdrawn_submission_and_an_edit(
     ]
 
 
+async def test_a_replacement_is_a_withdrawal_and_a_submission(
+    client: httpx.AsyncClient,
+    person: Callable,
+    fake_drive: FakeDrive,  # noqa: F811
+    discord_posts: Posts,  # noqa: F811
+) -> None:
+    admin = await person("admin", admin=True)
+    event = await create_event(client, admin)
+    jane = await person("jane")
+    old = await _upload(client, jane, routine_name="Ballad")
+    new = await _upload(client, jane, routine_name="Ballad Remix")
+    await _submit(client, jane, event["id"], old["id"])
+    await discord_posts.changes()
+
+    replaced = await client.post(
+        "/v1/event-song-submissions",
+        json={"event_id": event["id"], "song_id": new["id"], "replace": True},
+        headers=jane.headers,
+    )
+    assert replaced.status_code == 201, replaced.text
+    assert (await _by_title(discord_posts))["Jane"] == [
+        "↩️ withdrew 'Ballad' from Swing Fling (Classic)",
+        "📨 submitted 'Ballad Remix' to Swing Fling (Classic)",
+    ]
+
+
 async def test_an_admin_move_names_both_divisions(
     client: httpx.AsyncClient,
     person: Callable,

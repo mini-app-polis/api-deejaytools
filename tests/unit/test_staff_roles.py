@@ -9,6 +9,7 @@ from identity.types import Principal, Role
 from starlette.datastructures import QueryParams
 
 from api_deejaytools.auth import STAFF_ROLES, EventRef, event_resource, ref_value
+from api_deejaytools.services.drive_jobs import DRIVE_FOLDER_ROLES
 from api_deejaytools.staff import grant_source, role_scopes, scopes_to_remove
 
 ROLES = {
@@ -19,6 +20,17 @@ ROLES = {
     "deejaytools-event-dj": Role(
         name="deejaytools-event-dj",
         scopes=frozenset({"deejaytools.entries.read", "deejaytools.queue.manage"}),
+    ),
+    "deejaytools-event-routines": Role(
+        name="deejaytools-event-routines",
+        scopes=frozenset(
+            {
+                "deejaytools.entries.read",
+                "deejaytools.fx.read",
+                "deejaytools.queue.read",
+                "deejaytools.queue.manage",
+            }
+        ),
     ),
     "deejaytools-admin": Role(
         name="deejaytools-admin",
@@ -39,8 +51,15 @@ def _principal(*roles: str) -> Principal:
 
 
 def test_every_staff_role_names_an_event_role() -> None:
-    assert set(STAFF_ROLES) == {"coordinator", "dj", "event-manager"}
+    assert set(STAFF_ROLES) == {"coordinator", "dj", "routines", "event-manager"}
+    assert STAFF_ROLES["routines"] == "deejaytools-event-routines"
     assert all(name.startswith("deejaytools-event-") for name in STAFF_ROLES.values())
+
+
+def test_the_drive_folder_is_shared_with_dj_routines_and_event_manager() -> None:
+    # One whole-folder share for each of them; never the coordinator's.
+    assert set(DRIVE_FOLDER_ROLES) == {"dj", "routines", "event-manager"}
+    assert set(DRIVE_FOLDER_ROLES) <= set(STAFF_ROLES)
 
 
 def test_role_scopes_come_from_the_role_table() -> None:
@@ -60,8 +79,21 @@ def test_revoke_keeps_scopes_another_held_role_carries() -> None:
     assert scopes_to_remove("dj", ["dj"], ROLES) == ROLES["deejaytools-event-dj"].scopes
 
 
+def test_revoking_one_of_dj_and_routines_keeps_what_the_other_carries() -> None:
+    routines = ROLES["deejaytools-event-routines"].scopes
+    dj = ROLES["deejaytools-event-dj"].scopes
+    # Both held on one event: revoking either keeps every scope the other has.
+    assert scopes_to_remove("routines", ["dj"], ROLES) == routines - dj
+    assert scopes_to_remove("dj", ["routines"], ROLES) == frozenset()
+    assert scopes_to_remove("routines", [], ROLES) == routines
+
+
 def test_grant_source_names_the_role_and_the_granter() -> None:
     assert grant_source("dj", "user_admin") == "deejaytools-event-dj:user_admin"
+    assert (
+        grant_source("routines", "user_admin")
+        == "deejaytools-event-routines:user_admin"
+    )
 
 
 def test_ref_value_reads_the_named_place() -> None:

@@ -267,15 +267,15 @@ async def test_a_staff_upload_into_an_events_own_division(
     fake_drive: FakeDrive,  # noqa: F811 - the fixture
 ) -> None:
     admin = await person("admin", admin=True)
-    dj = await person("dj")
+    routines = await person("routines")
     dancer = await person("dancer")
     event = await insert_event(db)
     res = await client.put(
-        f"/v1/events/{event}/staff/{dj.id}/dj", headers=admin.headers
+        f"/v1/events/{event}/staff/{routines.id}/routines", headers=admin.headers
     )
     assert res.status_code == 200, res.text
     await _choose(client, admin, event, ["Classic"], ["Pro Showcase"])
-    # Connects the dancer to the event, so the DJ may act for them.
+    # Connects the dancer to the event, so Routines may act for them.
     connected = await insert_song(db, dancer.id, division="Classic")
     await db.execute(
         "INSERT INTO event_song_submissions (id, event_id, song_id,"
@@ -291,11 +291,11 @@ async def test_a_staff_upload_into_an_events_own_division(
         "submit_to_event": "true",
     }
 
-    refused = await _upload(client, dj, division="Showcase", **common)
+    refused = await _upload(client, routines, division="Showcase", **common)
     assert refused.status_code == 400
     assert "doesn't run Showcase" in refused.json()["error"]["message"]
 
-    res = await _upload(client, dj, division="Pro Showcase", **common)
+    res = await _upload(client, routines, division="Pro Showcase", **common)
     assert res.status_code == 200, res.text
     song, submission = res.json()["data"]["song"], res.json()["data"]["submission"]
     assert (song["division"], song["other_division"]) == ("Other", "Pro Showcase")
@@ -330,7 +330,7 @@ async def test_a_session_runs_only_the_events_divisions_once_it_chose(
         url,
         json={
             "divisions": [
-                {"division_name": "Classic", "is_priority": True},
+                {"division_name": "Classic", "state": "priority"},
                 {"division_name": "Pro Showcase"},
                 # Other is a division a session runs (ADR-0018).
                 {"division_name": "Other"},

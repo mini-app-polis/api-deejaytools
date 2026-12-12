@@ -5,10 +5,12 @@ One ``ffprobe`` call reads the format and the first audio stream; one
 loudness and true peak (ITU-R BS.1770, EBU Tech 3342). Both read a file on
 disk, so a caller writes the song to a temporary file first.
 
-For an uploaded song the same ``ffmpeg`` pass also gives its waveform peaks:
-a second output of the one decode writes the audio as low-rate mono PCM,
-which :func:`waveform_peaks` reduces to ``DEEJAYTOOLS_WAVEFORM_PEAKS``
-values, so My Content draws a waveform without ever fetching the audio.
+For an uploaded song the same ``ffmpeg`` pass also gives its waveform: a
+second output of the one decode writes the audio as low-rate mono PCM,
+which :func:`waveform_peaks` and :func:`waveform_rms` reduce to
+``DEEJAYTOOLS_WAVEFORM_PEAKS`` values each (the loudest sample and the RMS
+level of each stretch), so My Content draws a waveform without ever
+fetching the audio.
 
 :func:`measure_file` blocks while FFmpeg runs and is called from a worker
 thread (:func:`measure`), never in the request path of a song upload. It
@@ -35,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import re
 import subprocess
 import tempfile
@@ -122,6 +125,7 @@ class AudioMeasurement:
     max_short_term_lufs: float | None = None
     loudness_range_lu: float | None = None
     waveform_peaks: tuple[float, ...] | None = None
+    waveform_rms: tuple[float, ...] | None = None
     error: str | None = None
 
     def for_standard(self, extension: str | None) -> Measurements:
@@ -171,6 +175,34 @@ def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
 
 
+@dataclass(frozen=True, slots=True)
+class Waveform:
+    """A song's waveform: ``peaks`` and ``rms``, one value each per stretch."""
+
+    peaks: tuple[float, ...]
+    rms: tuple[float, ...]
+
+
+def _stretches(pcm: bytes, count: int) -> list[array[int]]:
+    """Mono 16-bit little-endian ``pcm`` cut into ``count`` equal stretches
+    in play order: fewer when there are fewer samples, none when there are
+    none."""
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if not samples or count < 1:
+        return []
+    total = len(samples)
+    count = min(count, total)
+    return [
+        samples[i * total // count : (i + 1) * total // count] for i in range(count)
+    ]
+
+
+def _fraction(value: float) -> float:
+    """A level as a fraction of full scale, at most 1, to three places."""
+    return round(min(value / 32767, 1.0), 3)
+
+
 def waveform_peaks(pcm: bytes, count: int) -> tuple[float, ...] | None:
     """The waveform of mono 16-bit little-endian ``pcm``: ``count`` values
     from 0 to 1, each the largest absolute sample of one equal stretch of
@@ -178,18 +210,32 @@ def waveform_peaks(pcm: bytes, count: int) -> tuple[float, ...] | None:
     so a quiet song draws quiet. Fewer values when there are fewer samples;
     None when there are none.
     """
-    samples = array("h")
-    samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
-    if not samples or count < 1:
+    stretches = _stretches(pcm, count)
+    if not stretches:
         return None
-    total = len(samples)
-    count = min(count, total)
-    peaks = []
-    for i in range(count):
-        stretch = samples[i * total // count : (i + 1) * total // count]
-        peak = max(max(stretch), -min(stretch))
-        peaks.append(round(min(peak / 32767, 1.0), 3))
-    return tuple(peaks)
+    return tuple(_fraction(max(max(s), -min(s))) for s in stretches)
+
+
+def waveform_rms(pcm: bytes, count: int) -> tuple[float, ...] | None:
+    """The body of :func:`waveform_peaks`'s waveform: for the same stretches,
+    each one's RMS level (the square root of its mean square sample), as a
+    fraction of full scale, linear, to three places. Not normalised and not
+    in dB. As many values as ``waveform_peaks`` gives; None when it gives
+    none.
+    """
+    stretches = _stretches(pcm, count)
+    if not stretches:
+        return None
+    return tuple(_fraction(math.sqrt(math.sumprod(s, s) / len(s))) for s in stretches)
+
+
+def waveform(pcm: bytes, count: int) -> Waveform | None:
+    """Both of ``pcm``'s waveforms, or None when it has no whole sample."""
+    peaks = waveform_peaks(pcm, count)
+    rms = waveform_rms(pcm, count)
+    if peaks is None or rms is None:
+        return None
+    return Waveform(peaks=peaks, rms=rms)
 
 
 def probe(path: Path) -> AudioMeasurement:
@@ -251,9 +297,10 @@ def measure_loudness(path: Path, *, peaks: int = 0) -> AudioMeasurement:
     The summary gives the first three; short-term loudness is the largest
     ``S:`` of the filter's per-frame lines, which it prints every 100 ms.
 
-    With ``peaks``, the same pass also gives that many waveform peaks: FFmpeg
-    decodes the stream once and feeds both outputs, so the waveform costs no
-    second decode. A waveform that cannot be read is None and never an error.
+    With ``peaks``, the same pass also gives that many waveform peaks and RMS
+    levels: FFmpeg decodes the stream once and feeds both outputs, so the
+    waveform costs no second decode. A waveform that cannot be read is None
+    and never an error.
     """
     try:
         result = _run(
@@ -297,19 +344,22 @@ def measure_loudness(path: Path, *, peaks: int = 0) -> AudioMeasurement:
         return AudioMeasurement(
             error=_error("ffmpeg printed no loudness summary", log[-_ERROR_MAX:])
         )
+    drawn = waveform(result.stdout, peaks) if peaks > 0 else None
     return AudioMeasurement(
         integrated_lufs=_level(integrated.group(1)),
         true_peak_dbtp=_level(peak.group(1)),
         loudness_range_lu=_level(lra.group(1)) if lra else None,
         max_short_term_lufs=max(short_terms) if short_terms else None,
-        waveform_peaks=waveform_peaks(result.stdout, peaks) if peaks > 0 else None,
+        waveform_peaks=drawn.peaks if drawn else None,
+        waveform_rms=drawn.rms if drawn else None,
     )
 
 
-def measure_waveform(path: Path, peaks: int) -> tuple[float, ...] | None:
-    """Only the waveform peaks of the file at ``path``, for a song measured
-    before peaks were kept (services/song_waveforms.py): one decode, with no
-    loudness filter. None when FFmpeg cannot read it. Blocks; never raises.
+def measure_waveform(path: Path, peaks: int) -> Waveform | None:
+    """Only the waveform (peaks and RMS) of the file at ``path``, for a song
+    measured before they were kept (services/song_waveforms.py): one decode,
+    with no loudness filter. None when FFmpeg cannot read it. Blocks; never
+    raises.
     """
     try:
         result = _run(
@@ -321,7 +371,7 @@ def measure_waveform(path: Path, peaks: int) -> tuple[float, ...] | None:
         return None
     if result.returncode != 0:
         return None
-    return waveform_peaks(result.stdout, peaks)
+    return waveform(result.stdout, peaks)
 
 
 def measure_file(path: Path, *, peaks: int = 0) -> AudioMeasurement:
@@ -341,6 +391,7 @@ def measure_file(path: Path, *, peaks: int = 0) -> AudioMeasurement:
         max_short_term_lufs=loudness.max_short_term_lufs,
         loudness_range_lu=loudness.loudness_range_lu,
         waveform_peaks=loudness.waveform_peaks,
+        waveform_rms=loudness.waveform_rms,
         error=loudness.error,
     )
 
@@ -603,6 +654,9 @@ async def check_song(
         "error": measured.error,
         "waveform_peaks": (
             list(measured.waveform_peaks) if measured.waveform_peaks else None
+        ),
+        "waveform_rms": (
+            list(measured.waveform_rms) if measured.waveform_rms else None
         ),
         "waveform_checked_at": checked_at,
         "ai_status": ai.status,

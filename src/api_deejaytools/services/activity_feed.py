@@ -78,6 +78,7 @@ _FIELD_LABELS = {
 
 _ROLE_WORDS = {
     "dj": "a DJ",
+    "routines": "Routines staff",
     "event-manager": "an event manager",
     "coordinator": "a coordinator",
 }

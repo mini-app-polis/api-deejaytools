@@ -7,8 +7,8 @@ Anyone else, the song's linked partner and event staff included, gets null.
 The stored measurements are judged against the current standard here, when
 read, so a new version of the standard applies to every stored song at once.
 The AI result is passed on as SH Labs gave it, never judged. The song's
-waveform peaks ride along, with the same visibility, so My Content draws a
-waveform without fetching the audio.
+waveform (peaks and RMS levels) rides along, with the same visibility, so
+My Content draws a waveform without fetching the audio.
 """
 
 from __future__ import annotations
@@ -101,6 +101,17 @@ class AudioCheckData(BaseModel):
             "and on a Check a song answer."
         ),
     )
+    waveform_rms: list[float] | None = Field(
+        None,
+        description=(
+            "For an uploaded song: the body of its waveform, as many numbers "
+            "as waveform_peaks, each the RMS level of the same stretch of the "
+            "song from 0 to 1, linear as a fraction of full scale, not "
+            "normalised and not in dB. Null when it has none yet (measured "
+            "before RMS was kept and not yet redone, or unreadable), and on "
+            "a Check a song answer."
+        ),
+    )
     recheck_after: int | None = Field(
         None,
         description=(
@@ -162,6 +173,7 @@ def audio_check_wire(
     )
     measurements = {name: getattr(row, name) for name in MEASURED}
     waveform = row.waveform_peaks if song else None
+    rms = row.waveform_rms if song else None
     ai = AudioCheckAi(
         status=row.ai_status, response=row.ai_response, error=row.ai_error
     )  # type: ignore[arg-type]
@@ -174,6 +186,7 @@ def audio_check_wire(
             measurements=measurements,
             ai=ai,
             waveform_peaks=waveform,
+            waveform_rms=rms,
             recheck_after=recheck_after,
         ).model_dump()
     evaluation = evaluate(
@@ -213,6 +226,7 @@ def audio_check_wire(
         measurements=measurements,
         ai=ai,
         waveform_peaks=waveform,
+        waveform_rms=rms,
         recheck_after=recheck_after,
     ).model_dump()
 

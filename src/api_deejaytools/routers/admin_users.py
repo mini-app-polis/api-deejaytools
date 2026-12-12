@@ -100,7 +100,9 @@ class StaffRoleData(BaseModel):
     event_id: str = Field(..., description="Event id.")
     event_name: str = Field(..., description="The event's name.")
     event_start_date: str = Field(..., description="The event's first day, YYYY-MM-DD.")
-    role: StaffRole = Field(..., description="coordinator, dj or event-manager.")
+    role: StaffRole = Field(
+        ..., description="coordinator, dj, routines or event-manager."
+    )
 
 
 class AdminUserData(BaseModel):

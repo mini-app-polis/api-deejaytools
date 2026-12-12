@@ -17,7 +17,7 @@ async function queueOfThree() {
     floor_trial_ends_at: now + 7_200_000,
     active_priority_max: 0,
     active_non_priority_max: 0,
-    divisions: [{ division_name: DIVISION, is_priority: false }],
+    divisions: [{ division_name: DIVISION, state: "standard" }],
   });
   const sessionId = session.body.data.id as string;
   for (const name of ["A", "B", "C"]) {
@@ -122,7 +122,7 @@ describe("queue management (integration)", () => {
       floor_trial_ends_at: now + 7_200_000,
       active_priority_max: 0,
       active_non_priority_max: 0,
-      divisions: [{ division_name: DIVISION, is_priority: false }],
+      divisions: [{ division_name: DIVISION, state: "standard" }],
     });
     const alice = await actor("alice");
     const partner = await alice.post("/v1/partners", { first_name: "P", last_name: "Q", partner_role: "follower" });

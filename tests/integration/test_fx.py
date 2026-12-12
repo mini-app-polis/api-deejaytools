@@ -497,6 +497,35 @@ async def test_an_events_manager_adds_fx_and_its_staff_list_them(
     assert (await client.get(url, headers=elsewhere.headers)).status_code == 403
 
 
+async def test_the_events_dj_and_routines_both_read_its_fx_and_add_none(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("root", admin=True)
+    dj = await person("dj")
+    routines = await person("routines")
+    event = await _event(client, admin, "Fling")
+    await _grant(client, admin, event, dj.id, "dj")
+    await _grant(client, admin, event, routines.id, "routines")
+    category = await _category(client, admin, "Stingers")
+    song = (await _upload(client, admin, category)).json()["data"]["song"]["id"]
+    url = f"/v1/events/{event}/fx"
+    res = await client.post(url, json={"fx_song_id": song}, headers=admin.headers)
+    assert res.status_code == 200, res.text
+
+    for who in (dj, routines):
+        res = await client.get(url, headers=who.headers)
+        assert res.status_code == 200, res.text
+        assert [r["title"] for r in res.json()["data"]] == ["Air Horn"]
+        res = await client.get(f"{url}/categories", headers=who.headers)
+        assert res.status_code == 200, res.text
+        # The shared pool too: every event's staff read it.
+        res = await client.get("/v1/fx/songs", headers=who.headers)
+        assert res.status_code == 200, res.text
+        # Adding is the event manager's.
+        res = await client.post(url, json={"fx_song_id": song}, headers=who.headers)
+        assert res.status_code == 403, res.text
+
+
 async def test_removing_event_fx_trashes_its_copy(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:

@@ -179,7 +179,7 @@ SESSION: dict[str, Any] = {
         {
             "id": "d1",
             "division_name": "Classic",
-            "is_priority": True,
+            "state": "priority",
             "sort_order": 0,
             "priority_run_limit": 2,
         }

@@ -314,6 +314,9 @@ def test_the_loudness_pass_gives_the_waveform_too(tmp_path, name, codec):
     # Lossy codecs ring a little at the edges; the body is the tone's level.
     body = m.waveform_peaks[2:-2]
     assert all(p == pytest.approx(0.5, abs=0.03) for p in body)
+    # The RMS of the same stretches, from the same pass: the sine's 0.5/√2.
+    assert m.waveform_rms is not None and len(m.waveform_rms) == 60
+    assert all(r == pytest.approx(0.354, abs=0.02) for r in m.waveform_rms[2:-2])
     assert m.integrated_lufs == pytest.approx(_db(0.5), abs=LEVEL_TOLERANCE)
 
 
@@ -341,6 +344,7 @@ def test_the_waveform_costs_no_second_ffmpeg_run(tmp_path, monkeypatch):
 
     assert runs == ["ffprobe", "ffmpeg"]
     assert m.waveform_peaks is not None and len(m.waveform_peaks) == 30
+    assert m.waveform_rms is not None and len(m.waveform_rms) == 30
     assert m.integrated_lufs is not None
 
 
@@ -349,21 +353,25 @@ def test_without_peaks_asked_for_there_is_no_waveform(tmp_path):
 
     assert measure_file(path).waveform_peaks is None
     assert measure_loudness(path).waveform_peaks is None
+    assert measure_file(path).waveform_rms is None
 
 
 def test_silence_has_a_flat_waveform(tmp_path):
     path = _tone(tmp_path / "t.wav", amplitude=0, codec=WAV_24)
 
-    assert measure_file(path, peaks=10).waveform_peaks == (0.0,) * 10
+    m = measure_file(path, peaks=10)
+    assert m.waveform_peaks == (0.0,) * 10
+    assert m.waveform_rms == (0.0,) * 10
 
 
 def test_a_waveform_alone_for_a_song_measured_before(tmp_path):
     path = _tone(tmp_path / "t.mp3", amplitude=0.5, codec=MP3_320)
 
-    peaks = measure_waveform(path, 25)
+    drawn = measure_waveform(path, 25)
 
-    assert peaks is not None and len(peaks) == 25
-    assert all(p == pytest.approx(0.5, abs=0.03) for p in peaks[2:-2])
+    assert drawn is not None and len(drawn.peaks) == 25 and len(drawn.rms) == 25
+    assert all(p == pytest.approx(0.5, abs=0.03) for p in drawn.peaks[2:-2])
+    assert all(r == pytest.approx(0.354, abs=0.02) for r in drawn.rms[2:-2])
 
 
 def test_a_waveform_of_a_file_that_is_not_audio_is_none(tmp_path, monkeypatch):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actor, eventDates, seedSong, tick, type Actor } from "../harness/harness.js";
+import { actor, eventDates, request, seedSong, tick, type Actor } from "../harness/harness.js";
 
 const DIVISION = "Classic";
 
@@ -18,7 +18,7 @@ async function openSession(admin: Actor) {
     floor_trial_ends_at: now + 7_200_000,
     active_priority_max: 0,
     active_non_priority_max: 0,
-    divisions: [{ division_name: DIVISION, is_priority: false }],
+    divisions: [{ division_name: DIVISION, state: "standard" }],
   });
   expect(session.status).toBe(201);
   return { eventId: event.body.data.id as string, sessionId: session.body.data.id as string };
@@ -50,6 +50,25 @@ function checkIn(d: Awaited<ReturnType<typeof dancer>>, sessionId: string) {
 }
 
 describe("floor trial (integration)", () => {
+  it("a division not eligible for the session refuses its check-in, naming both", async () => {
+    const admin = await actor("admin", { admin: true });
+    const { eventId, sessionId } = await openSession(admin);
+    const put = await request("PUT", `/v1/sessions/${sessionId}/divisions`, {
+      token: admin.token,
+      body: { divisions: [{ division_name: DIVISION, state: "not_eligible" }] },
+    });
+    expect(put.status).toBe(200);
+    expect(put.body.data.divisions.map((d: { state: string }) => d.state)).toEqual(["not_eligible"]);
+    const carol = await dancer("carol", eventId);
+
+    const refused = await checkIn(carol, sessionId);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.message).toBe(
+      `${DIVISION} is not eligible for Friday floor trial: its dancers cannot check in to this session`,
+    );
+    expect((await admin.get(`/v1/queue/${sessionId}/waiting`)).body.data).toEqual([]);
+  });
+
   it("check-in → waiting → active on the scheduler's tick → completed run", async () => {
     const admin = await actor("admin", { admin: true });
     const { eventId, sessionId } = await openSession(admin);

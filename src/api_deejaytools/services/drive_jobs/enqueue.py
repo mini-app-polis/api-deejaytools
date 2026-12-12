@@ -45,7 +45,7 @@ PLACE_EVENT_FX: DriveJobKind = "place_event_fx"
 BUILD_FX_SONG: DriveJobKind = "build_fx_song"
 RETAG_FX_SONG: DriveJobKind = "retag_fx_song"
 
-DRIVE_FOLDER_ROLES = ("dj", "event-manager")
+DRIVE_FOLDER_ROLES = ("dj", "routines", "event-manager")
 """The staff roles that carry read access to the event's Drive folder."""
 
 

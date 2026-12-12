@@ -69,7 +69,8 @@ class ErrorCode:
 
 
 #: The error envelope every failure answers with: the fleet's shared model
-#: (XSTACK-002). This service never sends its optional ``details``.
+#: (XSTACK-002). Its optional ``details`` is sent only where a route says so
+#: (ENTITY_SLOT_TAKEN).
 ErrorResponse = ErrorEnvelope
 
 # ``Envelope`` is imported above as an explicit re-export: every success
@@ -87,19 +88,29 @@ def success_list(items: list[Any]) -> dict[str, Any]:
     return {"data": items, "meta": {"version": API_VERSION, "count": n, "total": n}}
 
 
-def error_body(code: str, message: str) -> dict[str, Any]:
-    """The error envelope as a plain dict."""
-    return {"error": {"code": code, "message": message}}
+def error_body(code: str, message: str, details: Any = None) -> dict[str, Any]:
+    """The error envelope as a plain dict; ``details`` only when given."""
+    error: dict[str, Any] = {"code": code, "message": message}
+    if details is not None:
+        error["details"] = details
+    return {"error": error}
 
 
 class ApiError(Exception):
-    """An error with a status, a code and a message, raised to answer a request."""
+    """An error with a status, a code and a message, raised to answer a request.
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    ``details``, when set, is sent as the envelope's optional ``details``:
+    what the caller needs to act on the error (ENTITY_SLOT_TAKEN names the
+    submission holding the slot)."""
+
+    def __init__(
+        self, status_code: int, code: str, message: str, details: Any = None
+    ) -> None:
         super().__init__(f"{status_code} {code}: {message}")
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.details = details
 
 
 def api_error(status_code: int, code: str, message: str) -> ApiError:
@@ -170,7 +181,8 @@ def install_error_handlers(app: FastAPI) -> None:
             # message is the caller's, and may echo what they sent.
             activity.record_fault_detail(request, f"ApiError {exc.code}")
         return JSONResponse(
-            status_code=exc.status_code, content=error_body(exc.code, exc.message)
+            status_code=exc.status_code,
+            content=error_body(exc.code, exc.message, exc.details),
         )
 
     @app.exception_handler(RequestValidationError)

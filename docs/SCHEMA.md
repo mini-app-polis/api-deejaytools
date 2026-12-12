@@ -437,7 +437,7 @@ One floor-trial time block (check-in window + floor trial window).
 
 ### `song_audio_checks`
 
-Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the song's build as soon as it records the song (`audio_checks.check_song_if_due`), and by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
+Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md](AUDIO-CHECKS.md)). Each song's audio check, written by the song's build as soon as it records the song (`audio_checks.check_song_if_due`), and by the scheduler (`audio_checks.check_songs`, one song a tick: never-checked songs newest first, then failed checks a day later). The measurements are stored as measured and judged against the current standard when read; the AI result is kept apart from them. Migration 038 adds the song's waveform, and 042 its RMS beside the peaks, written by the same pass, or for songs measured before it by the scheduler's waveform backfill (`song_waveforms.backfill_waveforms`), which changes no other column.
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -456,6 +456,7 @@ Migration 035 ([ADR-0019](decisions/ADR-0019-audio-checks.md), [AUDIO-CHECKS.md]
 | `loudness_range_lu` | `double precision` | YES | — | |
 | `error` | `text` | YES | — | Why the file could not be measured |
 | `waveform_peaks` | `jsonb` | YES | — | Migration 038. The waveform My Content draws: an array of numbers from 0 to 1 ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null until written, or unreadable |
+| `waveform_rms` | `jsonb` | YES | — | Migration 042. The RMS level of each of the same stretches as `waveform_peaks`, as many numbers, 0 to 1, linear ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#waveforms)). Null until written, or unreadable; the backfill redoes songs with peaks and no RMS |
 | `waveform_checked_at` | `bigint` | YES | — | Migration 038. When the waveform was last tried, epoch ms; the backfill tries an unreadable one again a day later |
 | `ai_status` | `text` | NO | — | `checked`, `opted_out`, `not_asked`, `not_configured` or `error` |
 | `ai_response` | `jsonb` | YES | — | SH Labs' answer as it gave it; set only when `checked` |
@@ -552,8 +553,8 @@ Divisions configured for check-in on a specific session.
 | `id` | `text` | NO | — | PK |
 | `session_id` | `text` | NO | — | |
 | `division_name` | `text` | NO | — | Must match `checkins.division_name` |
-| `is_priority` | `boolean` | NO | `false` | Whether division is priority-eligible at all |
-| `priority_run_limit` | `integer` | NO | `0` | Session-level X: runs 1..X in this division/session can be priority (if `is_priority`) |
+| `state` | `text` | NO | `'standard'` | The division's state in this session: `priority`, `standard` or `not_eligible` (CHECK; migration 040 replaced `is_priority`). Not eligible: its dancers cannot check in to the session |
+| `priority_run_limit` | `integer` | NO | `0` | Session-level X: runs 1..X in this division/session can be priority (if `state` is `priority`) |
 | `sort_order` | `integer` | NO | `0` | UI ordering |
 
 **Primary key:** `id`
@@ -742,7 +743,7 @@ Append-only audit log of queue state transitions.
 
 ### `drive_jobs`
 
-Durable queue of background Google Drive work: per-event copies of submitted songs, renames of those copies, deprecation of copies whose submission was deleted, the share and unshare of an event's folder with its DJs and event managers, and the share of a song's file with a partner set after it was built. Drained by the scheduler tick. Behaviour, enqueue sites and the state machine: [DRIVE.md](./DRIVE.md#drive_jobs-queue).
+Durable queue of background Google Drive work: per-event copies of submitted songs, renames of those copies, deprecation of copies whose submission was deleted, the share and unshare of an event's folder with its DJs, Routines staff and event managers, and the share of a song's file with a partner set after it was built. Drained by the scheduler tick. Behaviour, enqueue sites and the state machine: [DRIVE.md](./DRIVE.md#drive_jobs-queue).
 
 | Column | Type | Nullable | Default | Notes |
 |--------|------|----------|---------|-------|
@@ -877,7 +878,7 @@ Who is on an event's staff, and as what ([ADR-0012](decisions/ADR-0012-per-event
 |--------|------|----------|---------|-------|
 | `event_id` | `text` | NO | — | Part of PK |
 | `user_id` | `text` | NO | — | Part of PK; the staff member |
-| `role` | `text` | NO | — | Part of PK. `coordinator` \| `dj` \| `event-manager` (CHECK) |
+| `role` | `text` | NO | — | Part of PK. `coordinator` \| `dj` \| `routines` \| `event-manager` (CHECK) |
 | `granted_by` | `text` | NO | — | `users.id` of the admin or event manager who granted it. Not a FK |
 | `granted_at` | `bigint` | NO | — | Epoch ms |
 
@@ -1123,7 +1124,7 @@ Migration 030 (ADR-0017). One purchase of one event, paid on Stripe. Holds the e
 
 ## Identity store
 
-The principal store the identity library (`miniapppolis-identity`) reads to authorize every request ([ADR-0008](decisions/ADR-0008-replacement-api-identity-authorization.md)). Created by `002_identity_store.sql`, which also seeds the global roles `deejaytools-dancer` and `deejaytools-admin` with their scopes; `007_event_staff_grants.sql` adds the per-event roles `deejaytools-event-coordinator`, `deejaytools-event-dj` and `deejaytools-event-manager` and the admin's two staff scopes; `009_event_registrations.sql` adds the admin's two registration scopes; `012_admin_entries_write.sql` adds the admin's `deejaytools.entries.write`. The migrations are the list of which scope each role holds. The issuer row and each person's principal and `deejaytools-dancer` grant are per environment, written by `scripts/backfill_principals.py` on every deploy and by `POST /v1/auth/sync`.
+The principal store the identity library (`miniapppolis-identity`) reads to authorize every request ([ADR-0008](decisions/ADR-0008-replacement-api-identity-authorization.md)). Created by `002_identity_store.sql`, which also seeds the global roles `deejaytools-dancer` and `deejaytools-admin` with their scopes; `007_event_staff_grants.sql` adds the per-event roles `deejaytools-event-coordinator`, `deejaytools-event-dj` and `deejaytools-event-manager` and the admin's two staff scopes; `009_event_registrations.sql` adds the admin's two registration scopes; `012_admin_entries_write.sql` adds the admin's `deejaytools.entries.write`; `039_routines_staff_role.sql` adds the per-event role `deejaytools-event-routines`. The migrations are the list of which scope each role holds. The issuer row and each person's principal and `deejaytools-dancer` grant are per environment, written by `scripts/backfill_principals.py` on every deploy and by `POST /v1/auth/sync`.
 
 Unlike the app's tables, these use `timestamptz` and UUID keys generated by the database (`gen_random_uuid()`).
 

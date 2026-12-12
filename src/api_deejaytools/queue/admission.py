@@ -1,6 +1,7 @@
 """Which waiting queue a check-in enters, and the promotion gates.
 
-Priority requires all of: the session division is a priority division; the
+A division that is not eligible for the session admits no one. Priority
+requires all of: the session division is a priority division; the
 entity's completed runs in that division for the session are below its
 ``priority_run_limit``; and, when the event sets a limit for the division,
 the entity's runs in that division across the event are below it.
@@ -18,6 +19,11 @@ from ..models import Session, SessionDivision, event_division_run_limits
 from .run_counts import EntityRef, runs_for_entity_in_event, runs_for_entity_in_session
 
 InitialQueue = Literal["priority", "non_priority"]
+
+#: A division's state in one session (session_divisions.state, ADR-0018).
+DivisionState = Literal["priority", "standard", "not_eligible"]
+PRIORITY: DivisionState = "priority"
+NOT_ELIGIBLE: DivisionState = "not_eligible"
 
 
 class AdmissionError(Exception):
@@ -66,10 +72,13 @@ async def load_admission_context(
     db: AsyncSession, session_id: str, division_name: str
 ) -> AdmissionContext:
     """Load the admission context. Raises ``AdmissionError`` when the session
-    does not exist or does not run the division."""
+    does not exist, does not run the division, or the division is not
+    eligible for it."""
     session = (
         await db.execute(
-            select(Session.id, Session.event_id).where(Session.id == session_id)
+            select(Session.id, Session.event_id, Session.name).where(
+                Session.id == session_id
+            )
         )
     ).first()
     if session is None:
@@ -77,9 +86,7 @@ async def load_admission_context(
 
     division = (
         await db.execute(
-            select(
-                SessionDivision.is_priority, SessionDivision.priority_run_limit
-            ).where(
+            select(SessionDivision.state, SessionDivision.priority_run_limit).where(
                 SessionDivision.session_id == session_id,
                 SessionDivision.division_name == division_name,
             )
@@ -87,6 +94,11 @@ async def load_admission_context(
     ).first()
     if division is None:
         raise AdmissionError("Division not configured for this session")
+    if division.state == NOT_ELIGIBLE:
+        raise AdmissionError(
+            f"{division_name} is not eligible for {session.name}: its "
+            "dancers cannot check in to this session"
+        )
 
     event_limit: int | None = None
     if session.event_id:
@@ -104,7 +116,7 @@ async def load_admission_context(
         session_id=session_id,
         event_id=session.event_id,
         division_name=division_name,
-        is_division_priority=division.is_priority,
+        is_division_priority=division.state == PRIORITY,
         session_priority_run_limit=division.priority_run_limit,
         event_priority_run_limit=event_limit,
     )

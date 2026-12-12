@@ -239,7 +239,7 @@ async def test_a_dj_or_coordinator_adds_no_event_manager(
 ) -> None:
     admin, other = await person("admin", admin=True), await person("other")
     event_id = await _event(client, admin)
-    for role in ("dj", "coordinator"):
+    for role in ("dj", "routines", "coordinator"):
         staff = await person(role)
         await _grant(client, admin, event_id, staff.id, role)
         res = await _grant(client, staff, event_id, other.id, "event-manager")
@@ -334,6 +334,41 @@ async def test_revoke_keeps_a_scope_another_role_still_carries(
     assert await _explicit(db, carol.id) == set()
 
 
+async def test_an_event_manager_grants_and_revokes_routines(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    manager = await person("manager")
+    carol = await person("carol")
+    event_id = await _event(client, admin)
+    resource = f"event:{event_id}"
+    await _grant(client, admin, event_id, manager.id, "event-manager")
+
+    res = await _grant(client, manager, event_id, carol.id, "routines")
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["role"] == "routines"
+    routines = await _role_scopes(db, "deejaytools-event-routines")
+    assert await _explicit(db, carol.id) == {(s, resource) for s in routines}
+
+    # Both roles on one event: the scopes of each, written once.
+    assert (await _grant(client, manager, event_id, carol.id, "dj")).status_code == 200
+    dj = await _role_scopes(db, "deejaytools-event-dj")
+    assert await _explicit(db, carol.id) == {(s, resource) for s in routines | dj}
+    listed = await client.get(f"/v1/events/{event_id}/staff", headers=manager.headers)
+    assert {(g["user_id"], g["role"]) for g in listed.json()["data"]} >= {
+        (carol.id, "dj"),
+        (carol.id, "routines"),
+    }
+
+    # Revoking Routines leaves the DJ's music side, and none of the floor trials.
+    res = await client.delete(
+        _url(event_id, carol.id, "routines"), headers=manager.headers
+    )
+    assert res.status_code == 200, res.text
+    assert await _explicit(db, carol.id) == {(s, resource) for s in dj}
+    assert "deejaytools.queue.manage" not in dj
+
+
 async def test_me_lists_event_roles(
     client: httpx.AsyncClient, person: Callable
 ) -> None:
@@ -347,10 +382,12 @@ async def test_me_lists_event_roles(
 
     await _grant(client, admin, event_id, carol.id, "dj")
     await _grant(client, admin, event_id, carol.id, "coordinator")
+    await _grant(client, admin, event_id, carol.id, "routines")
     me = (await client.get("/v1/auth/me", headers=carol.headers)).json()["data"]
     assert me["event_roles"] == [
         {"event_id": event_id, "role": "coordinator"},
         {"event_id": event_id, "role": "dj"},
+        {"event_id": event_id, "role": "routines"},
     ]
     # A staff role is not admin on the wire.
     assert me["role"] == "user"
