@@ -1,3 +1,10 @@
+## [1.74.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.74.0...v1.74.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **divisions:** refuse is_priority, keep Superstar for unchosen events, lock sessions on event division changes, gzip large answers ([affc7f1](https://github.com/mini-app-polis/api-deejaytools/commit/affc7f1a7aa13f22c0bea0a7c4d904122618409c))
+
 # [1.74.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.73.0...v1.74.0) (2026-12-12)
 
 
