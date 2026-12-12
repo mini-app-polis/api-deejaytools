@@ -1,3 +1,10 @@
+# [1.76.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.75.0...v1.76.0) (2026-12-12)
+
+
+### Features
+
+* **activity:** name an entered song by its file in the event's folder ([152c00b](https://github.com/mini-app-polis/api-deejaytools/commit/152c00b71b643d46615935a79ef59eb4ef3202ae))
+
 # [1.75.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.74.1...v1.75.0) (2026-12-12)
 
 
