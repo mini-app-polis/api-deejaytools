@@ -1,3 +1,10 @@
+# [1.75.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.74.1...v1.75.0) (2026-12-12)
+
+
+### Features
+
+* **songs:** refuse songs without a partner and move partnerless songs to a Solo placeholder ([1b8e6d9](https://github.com/mini-app-polis/api-deejaytools/commit/1b8e6d966d7b628d8144f9ceb05bf47a40422ccf))
+
 ## [1.74.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.74.0...v1.74.1) (2026-12-12)
 
 
