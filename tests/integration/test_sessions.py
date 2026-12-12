@@ -318,6 +318,48 @@ async def test_put_divisions_upserts_by_name(
     assert set(divisions) == {"Classic", "Showcase", "Other", "Masters"}
 
 
+async def test_the_retired_priority_flag_is_refused_not_dropped(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    session = (await _session(client, admin)).json()["data"]
+    before = await db.fetch(
+        "SELECT division_name, state FROM session_divisions ORDER BY division_name"
+    )
+    sessions = await db.fetchval("SELECT count(*) FROM sessions")
+    message = (
+        "divisions.0: Value error, is_priority is no longer accepted; send "
+        "state (priority, standard or not_eligible) instead"
+    )
+    # An old client's division, with or without a state beside it.
+    for division in (
+        {"division_name": "Classic", "is_priority": True},
+        {"division_name": "Classic", "is_priority": False, "state": "standard"},
+    ):
+        res = await client.put(
+            f"/v1/sessions/{session['id']}/divisions",
+            json={"divisions": [division]},
+            headers=admin.headers,
+        )
+        assert res.status_code == 400, res.text
+        assert res.json()["error"] == {
+            "code": "VALIDATION_ERROR",
+            "message": message,
+        }
+        created = await _session(client, admin, divisions=[division])
+        assert created.status_code == 400, created.text
+        assert created.json()["error"]["message"] == message
+    # Nothing was written.
+    assert (
+        await db.fetch(
+            "SELECT division_name, state FROM session_divisions"
+            " ORDER BY division_name"
+        )
+        == before
+    )
+    assert await db.fetchval("SELECT count(*) FROM sessions") == sessions
+
+
 async def test_a_failed_divisions_update_hides_the_database_text(
     client: httpx.AsyncClient, person: Callable, monkeypatch: pytest.MonkeyPatch
 ) -> None:

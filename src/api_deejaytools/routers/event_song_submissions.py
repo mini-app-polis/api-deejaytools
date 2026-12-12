@@ -340,7 +340,7 @@ async def create_submission(
         raise await slot_taken_error(session, label, holders, user_id)
 
     submission_id = str(uuid.uuid4())
-    replaced_copies: list[str] = []
+    replaced_copies: list[tuple[str, str]] = []
     try:
         # A replacement: the caller's own submissions in the slot go first,
         # in this transaction and under the slot's lock.
@@ -384,12 +384,12 @@ async def create_submission(
 
     # Enqueued after the commit, as a withdrawal does: a failed replacement
     # never trashes the copy of a submission that still exists.
-    if replaced_copies:
+    for withdrawn_id, copy in replaced_copies:
         await enqueue_trash_jobs(
             session,
-            replaced_copies,
+            [copy],
             source="submission_delete",
-            context={"submission_id": submission_id, "user_id": user_id},
+            context={"submission_id": withdrawn_id, "user_id": user_id},
         )
     # The copy runs on the scheduler tick, never here: a Drive outage or a
     # slow copy must not fail or delay a submission.

@@ -15,10 +15,12 @@ from typing import Any
 
 import asyncpg
 import httpx
+import pytest
 
+from api_deejaytools.routers import song_uploads as song_upload_routes
 from api_deejaytools.services import song_builds
 
-from .content_helpers import insert_song, new_id
+from .content_helpers import insert_song, new_id, record_trash_contexts
 from .queue_helpers import insert_partner
 from .test_song_uploads import MP3, FakeDrive, fake_drive  # noqa: F401 - fixture
 
@@ -285,7 +287,9 @@ async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
     person: Callable,
     db: asyncpg.Connection,
     fake_drive: FakeDrive,  # noqa: F811 - the fixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    trashed = record_trash_contexts(monkeypatch, song_upload_routes)
     w = await _world(client, person, db)
     common = {
         "on_behalf_of_user_id": w["dancer"].id,
@@ -302,6 +306,11 @@ async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
     assert refused.status_code == 400
     assert refused.json()["error"]["message"] == "replace must be true or false"
 
+    await db.execute(
+        "UPDATE event_song_submissions SET drive_copy_file_id = 'copy_old'"
+        " WHERE id = $1",
+        old_id,
+    )
     res = await _upload(client, w["routines"], replace="true", **common)
     assert res.status_code == 200, res.text
     await song_builds.wait_for_builds()
@@ -316,6 +325,10 @@ async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
     # as its submitter.
     assert [(r["id"], r["submitted_by_user_id"]) for r in rows] == [
         (new["id"], w["dancer"].id)
+    ]
+    # Its Drive copy is trashed under the withdrawn submission's id.
+    assert trashed == [
+        (["copy_old"], {"submission_id": old_id, "user_id": w["dancer"].id})
     ]
 
 

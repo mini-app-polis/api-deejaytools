@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from mini_app_polis import activity
 from mini_app_polis.environment import log_settings
 from mini_app_polis.logger import LOG_START, LOG_WARNING, get_logger, with_log_prefix
@@ -92,6 +93,11 @@ routes charted on the infra repo's CloudWatch dashboard.
 """
 
 
+GZIP_MINIMUM_BYTES = 1000
+"""Answers smaller than this are sent uncompressed: below it gzip saves too
+little to be worth the work."""
+
+
 #: The share of production requests traced to Sentry. Every query in a traced
 #: request is a span, and the fleet's Sentry plan holds 5M spans a month across
 #: both APIs: at every request they used it up in ten days. Errors are reported
@@ -165,9 +171,16 @@ def _build_app() -> FastAPI:
     # First, so its 500 handling sits inside every middleware below.
     install_error_handlers(app)
 
-    # Starlette runs the last-added middleware first. Inside out: the
+    # Starlette runs the last-added middleware first. Inside out: gzip, the
     # deadline, the rate limit (both /v1/* only), the body limit, then CORS
     # around all of them so its headers reach every answer.
+    #
+    # Gzip compresses answers of GZIP_MINIMUM_BYTES or more for a client that
+    # accepts it (GET /v1/songs carries each song's waveform). It touches only
+    # the answer's encoding, length and Vary: Cache-Control is kept, and the
+    # response cache holds the uncompressed bytes. Audio, partial (206) and
+    # already-encoded answers pass through as they are.
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_BYTES)
     app.add_middleware(DeadlineMiddleware)
     # Windows in Postgres, so the limits hold across workers (ADR-0014).
     app.add_middleware(RateLimitMiddleware, store=PostgresWindows())

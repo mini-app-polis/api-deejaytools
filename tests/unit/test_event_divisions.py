@@ -111,14 +111,18 @@ def test_a_session_division_takes_each_of_three_states(state: str) -> None:
     assert item.state == state
 
 
-def test_a_session_division_refuses_any_other_state_and_ignores_the_old_flag() -> None:
+def test_a_session_division_refuses_any_other_state_and_the_old_flag() -> None:
     from pydantic import ValidationError
 
     from api_deejaytools.routers.sessions import DivisionItem
 
     with pytest.raises(ValidationError):
         DivisionItem.model_validate({"division_name": "Classic", "state": "eligible"})
-    # The old flag is not read: unknown keys are dropped, as zod drops them.
-    old = DivisionItem.model_validate({"division_name": "Classic", "is_priority": True})
-    assert old.state is None
+    # The old flag is refused, not dropped as other unknown keys are: an old
+    # client would otherwise make every division standard without knowing.
+    for flag in (True, False):
+        with pytest.raises(ValidationError, match="is_priority is no longer accepted"):
+            DivisionItem.model_validate(
+                {"division_name": "Classic", "is_priority": flag}
+            )
     assert DivisionItem.model_validate({"division_name": "Classic"}).state is None

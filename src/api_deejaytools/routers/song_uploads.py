@@ -743,7 +743,7 @@ async def _upload_chunk(
         )
     )
     submission_id: str | None = None
-    replaced_copies: list[str] = []
+    replaced_copies: list[tuple[str, str]] = []
     if submit_event_id is not None:
         # A replacement: the dancer's own submissions in the slot go first,
         # in this transaction and still under the slot's lock.
@@ -771,16 +771,13 @@ async def _upload_chunk(
             db, effective_user_id, submission_id=submission_id
         )
     await db.commit()
-    if replaced_copies:
+    for withdrawn_id, copy in replaced_copies:
         # After the commit, as a withdrawal trashes its copy.
         await enqueue_trash_jobs(
             db,
-            replaced_copies,
+            [copy],
             source="submission_delete",
-            context={
-                "submission_id": submission_id or "",
-                "user_id": effective_user_id,
-            },
+            context={"submission_id": withdrawn_id, "user_id": effective_user_id},
         )
     await asyncio.to_thread(
         _write_done,

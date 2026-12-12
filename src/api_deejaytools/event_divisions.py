@@ -19,6 +19,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .clock import now_ms
 from .domain import (
     CHOOSABLE_DIVISIONS,
     DIVISION_GROUPS,
@@ -237,8 +238,17 @@ async def sync_session_divisions(
     division taken from the event goes from each of its sessions, and one
     added comes to each of them as standard, after the divisions it has. A
     division the event keeps keeps its state and limits in every session.
-    Call it once ``divisions_in_use`` has cleared ``removed``."""
-    session_ids = select(Session.id).where(Session.event_id == event_id)
+    Call it once ``divisions_in_use`` has cleared ``removed``.
+
+    Only sessions still to run or running change: one that is over (by the
+    clock, as its status is derived) or cancelled keeps the divisions it
+    ran."""
+    still_open = (
+        Session.event_id == event_id,
+        Session.status != "cancelled",
+        Session.floor_trial_ends_at > now_ms(),
+    )
+    session_ids = select(Session.id).where(*still_open)
     gone = [js_trim(n) for n in removed]
     if gone:
         await db.execute(
@@ -254,7 +264,7 @@ async def sync_session_divisions(
         await db.execute(
             select(Session.id, func.max(SessionDivision.sort_order))
             .outerjoin(SessionDivision, SessionDivision.session_id == Session.id)
-            .where(Session.event_id == event_id)
+            .where(*still_open)
             .group_by(Session.id)
         )
     ).all():
