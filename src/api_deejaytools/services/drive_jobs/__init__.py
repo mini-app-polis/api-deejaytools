@@ -13,8 +13,8 @@ shares it with the partner it has then). Like the folder jobs it is added
 in the transaction of the change that calls for it, and reads the song's
 partner when it runs.
 
-``share_event_folder`` and ``unshare_event_folder`` give an event's DJs and
-event managers read access to the event's folder, and take it away again
+``share_event_folder`` and ``unshare_event_folder`` give an event's DJs,
+Routines staff and event managers read access to the event's folder, and take it away again
 (ADR-0012, "The DJ's Drive folder"). They are added in the transaction of
 the staff change or event change that calls for them (``add_drive_job``),
 so they are as durable as that change. Each checks the staff list when it

@@ -3,8 +3,8 @@
 A dancer checks an entity into a session's waiting queue (``create``),
 lists their live check-ins (``mine``), and withdraws their own
 (``withdraw``). Writes are behind ``deejaytools.checkins.write``, the list
-behind ``deejaytools.checkins.read``; an admin, or the DJ or event manager
-of the session's event, may check in for someone else with
+behind ``deejaytools.checkins.read``; an admin, or the Routines staff or event
+manager of the session's event, may check in for someone else with
 ``on_behalf_of_user_id``, which is a second decision
 (``deejaytools.delegation.act`` on the session's event, ADR-0008 and
 ADR-0012).

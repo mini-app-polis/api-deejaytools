@@ -114,10 +114,11 @@ ROLE_ADMIN = "deejaytools-admin"
 # Per-event staff roles (ADR-0012): the name on the wire and in
 # event_staff_grants.role, and the identity role that defines its scopes.
 # Granted on one event only, as explicit grants; never a principal role.
-StaffRole = Literal["coordinator", "dj", "event-manager"]
+StaffRole = Literal["coordinator", "dj", "routines", "event-manager"]
 STAFF_ROLES: dict[str, str] = {
     "coordinator": "deejaytools-event-coordinator",
     "dj": "deejaytools-event-dj",
+    "routines": "deejaytools-event-routines",
     "event-manager": "deejaytools-event-manager",
 }
 EVENT_MANAGER = "event-manager"
@@ -750,8 +751,8 @@ async def authorize_delegation(
     The route's own scope has already allowed the caller to act at all; this
     decides whether they may act for someone else, through the same
     authorize-and-audit path. With ``event_id`` (the event the action is at)
-    the decision is on ``event:<event_id>``, so the event's DJ or event
-    manager is allowed there (ADR-0012); without one, only the scope held
+    the decision is on ``event:<event_id>``, so the event's Routines staff
+    and event managers are allowed there (ADR-0012); without one, only the scope held
     through a role (an admin's) allows. The target is the subject of the
     action, never the caller's identity: the audit event's resource names
     it, as ``<target>`` or, with an event,

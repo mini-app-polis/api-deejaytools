@@ -1,8 +1,8 @@
 """``POST /v1/checkins``: a dancer checks an entity into a session's waiting
 queue.
 
-Behind ``deejaytools.checkins.write``; an admin, or the DJ or event manager
-of the session's event, may check in for someone else with
+Behind ``deejaytools.checkins.write``; an admin, or the Routines staff or event
+manager of the session's event, may check in for someone else with
 ``on_behalf_of_user_id``, which is a second decision
 (``deejaytools.delegation.act`` on the session's event, ADR-0008 and
 ADR-0012). The check-in is a queue transaction: it locks the session row
@@ -178,7 +178,7 @@ async def create_checkin(
     """Check an entity in."""
     on_behalf = js_trim(body.on_behalf_of_user_id or "") or None
     if on_behalf:
-        # Decided on the session's event: its DJ or event manager may act
+        # Decided on the session's event: its Routines staff or event manager may act
         # for a dancer there. No such session, or one with no event, leaves
         # it to roles (an admin's); the 404 follows.
         session_event_id = (

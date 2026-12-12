@@ -251,7 +251,7 @@ def _is_int(value: float) -> bool:
         "and nothing references it yet. Requires deejaytools.songs.write; "
         "on_behalf_of_user_id also needs deejaytools.delegation.act: through "
         "a role (an admin's), or on the event event_id names (that event's "
-        "DJ or event manager). submit_to_event=true (with on_behalf_of_user_id "
+        "Routines staff or event manager). submit_to_event=true (with on_behalf_of_user_id "
         "and event_id) also submits the song to that event in the same "
         "request, the dancer as submitter, refused with 409 "
         "ENTITY_SLOT_TAKEN before anything is saved when the slot is taken; "
@@ -327,8 +327,8 @@ async def _upload_chunk(
     routine_name = _trimmed_or_none(form, "routine_name")
     personal_descriptor = _trimmed_or_none(form, "personal_descriptor")
     on_behalf_of = _trimmed_or_none(form, "on_behalf_of_user_id")
-    # The event an upload on behalf is for (ADR-0012): what the event's DJ or
-    # event manager is authorized against. Not stored, and ignored otherwise.
+    # The event an upload on behalf is for (ADR-0012): what the event's Routines
+    # staff or event manager is authorized against. Not stored, and ignored otherwise.
     event_id = _trimmed_or_none(form, "event_id")
     entity_type = js_trim(_text(form, "entity_type") or "")
     entity_name = js_trim(_text(form, "entity_name") or "")

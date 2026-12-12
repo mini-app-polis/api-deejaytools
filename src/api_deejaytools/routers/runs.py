@@ -5,8 +5,8 @@ completed run with display-ready labels for its song, entity and the admin
 who completed it.
 
 Event-scoped (ADR-0012): with ``event_id`` the decision is on that event,
-else with ``session_id`` on the session's event, so the event's DJ or event
-manager may read it. With neither filter only the scope held through a role
+else with ``session_id`` on the session's event, so the event's Routines staff
+and event managers may read it. With neither filter only the scope held through a role
 (an admin's) allows: that is every event's history.
 """
 

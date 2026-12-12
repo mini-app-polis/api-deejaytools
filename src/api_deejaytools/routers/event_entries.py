@@ -6,12 +6,12 @@ Reading the registration list takes event-scoped ``deejaytools.entries.read``;
 importing it (replacing it, or adding only the entries not on it yet), adding
 or removing one entry, and marking an entry take
 event-scoped ``deejaytools.registrations.write``, which the event's
-coordinator and event manager carry on it (its DJ reads the list but does
-not change it). Only an admin sees or sets an entry's ``note``.
+coordinator and event manager carry on it (its DJ and Routines staff read the
+list but do not change it). Only an admin sees or sets an entry's ``note``.
 
 What ``GET /v1/admin/event-song-submissions`` and
 ``GET /v1/admin/events/{id}/registrations`` answer for one event, outside
-``/v1/admin``, so the event's coordinator, DJ and event manager can see who is
+``/v1/admin``, so the event's coordinator, DJ, Routines staff and event manager can see who is
 entered and who is still missing music. Event-scoped
 ``deejaytools.entries.read``: the scope held through a role (an admin's)
 allows on any event, a grant of it on ``event:<id>`` allows on that event

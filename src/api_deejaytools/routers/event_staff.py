@@ -1,6 +1,7 @@
 """``/v1/events/{id}/staff``: an event's staff roles (ADR-0012).
 
-Who is on an event's staff as coordinator, DJ or event manager, and the
+Who is on an event's staff as coordinator, DJ, Routines or event manager,
+and the
 grant and revoke of those roles. Every route here is event-scoped: the scope
 held through a role (an admin's) allows on any event, a grant of it on
 ``event:<id>`` allows on that event only. Listing needs
@@ -10,7 +11,8 @@ which keeps the event-manager role an admin's to take away (``auth``'s
 ``authorize_staff_change``). An event has at most ``MAX_EVENT_MANAGERS``.
 
 ``/v1/events/{id}/drive-folder`` is the event's shared Drive folder, for the
-people it is shared with: the event's DJs and event managers (and admins);
+people it is shared with: the event's DJs, Routines staff and event
+managers (and admins), through ``deejaytools.drive-folder.read``;
 ``/v1/events/{id}/drive-folder/divisions`` lists its division folders, so
 each division's music can be opened, and downloaded, in Drive.
 """
@@ -64,7 +66,9 @@ class StaffGrantData(BaseModel):
 
     event_id: str = Field(..., description="Event id.")
     user_id: str = Field(..., description="users.id of the staff member.")
-    role: StaffRole = Field(..., description="coordinator, dj or event-manager.")
+    role: StaffRole = Field(
+        ..., description="coordinator, dj, routines or event-manager."
+    )
     email: str = Field(
         ...,
         description="The staff member's email, masked unless the caller is an admin.",
@@ -123,7 +127,9 @@ MAX_EVENT_MANAGERS = 3
 
 EventId = Annotated[str, Path(description="Event id.")]
 UserId = Annotated[str, Path(description="users.id of the staff member.")]
-RoleName = Annotated[StaffRole, Path(description="coordinator, dj or event-manager.")]
+RoleName = Annotated[
+    StaffRole, Path(description="coordinator, dj, routines or event-manager.")
+]
 
 AUTH: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse, "description": "Missing or invalid token."},
@@ -210,10 +216,11 @@ async def list_staff(
     response_model=DriveFolderResponse,
     summary="An event's shared Drive folder",
     description=(
-        "The Drive folder the event's DJs and event managers are shared on, "
-        "as recorded by the newest completed share. Both fields are null "
-        "until a share has recorded one. Requires deejaytools.queue.read on "
-        "the event: its DJs, event managers and admins."
+        "The Drive folder the event's DJs, Routines staff and event managers "
+        "are shared on, as recorded by the newest completed share. Both "
+        "fields are null until a share has recorded one. Requires "
+        "deejaytools.drive-folder.read on the event: its DJs, Routines staff, "
+        "event managers and admins."
     ),
     responses={
         **AUTH,
@@ -223,12 +230,12 @@ async def list_staff(
 async def get_drive_folder(
     id: EventId,
     # Who reads the Drive folder link: the people it is shared with
-    # (services.drive_jobs.DRIVE_FOLDER_ROLES: dj and event-manager) and
-    # admins. deejaytools.queue.read is held by exactly those: both roles
-    # carry it on the event and the admin role globally, while the
+    # (services.drive_jobs.DRIVE_FOLDER_ROLES) and admins.
+    # deejaytools.drive-folder.read is held by exactly those: each of those
+    # roles carries it on the event and the admin role globally, while the
     # coordinator and dancer roles do not (ADR-0012's role table).
     _caller: Caller = Depends(
-        require_event_scope("deejaytools.queue.read", THIS_EVENT)
+        require_event_scope("deejaytools.drive-folder.read", THIS_EVENT)
     ),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -266,8 +273,8 @@ class DriveDivisionListResponse(Envelope[list[DriveDivisionData]]):
         "division, by name, each with its Drive URL; empty until a share has "
         "recorded the folder. The event's FX folder is left out (GET "
         "/v1/events/{id}/fx lists it). Read from Drive on each call. Requires "
-        "deejaytools.queue.read on the event: its DJs, event managers and "
-        "admins."
+        "deejaytools.drive-folder.read on the event: its DJs, Routines staff, "
+        "event managers and admins."
     ),
     responses={
         **AUTH,
@@ -278,7 +285,9 @@ class DriveDivisionListResponse(Envelope[list[DriveDivisionData]]):
 async def list_drive_divisions(
     id: EventId,
     # The same readers as the folder itself (get_drive_folder).
-    caller: Caller = Depends(require_event_scope("deejaytools.queue.read", THIS_EVENT)),
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.drive-folder.read", THIS_EVENT)
+    ),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """List the division folders in the event's Drive folder."""
@@ -322,9 +331,9 @@ async def list_drive_divisions(
         "The event's FX folder (ADR-0015), <event>/FX/, inside its shared Drive "
         "folder, so its DJs open every FX song at once. Both fields are null "
         "until the folder is shared and an FX song has been copied into it. "
-        "Read from Drive on each call. Requires deejaytools.queue.read on the "
-        "event: the people the folder is shared with (its DJs and event "
-        "managers) and admins."
+        "Read from Drive on each call. Requires deejaytools.drive-folder.read on "
+        "the event: the people the folder is shared with (its DJs, Routines "
+        "staff and event managers) and admins."
     ),
     responses={
         **AUTH,
@@ -335,7 +344,9 @@ async def list_drive_divisions(
 async def get_fx_drive_folder(
     id: EventId,
     # The same readers as the event folder itself (get_drive_folder).
-    caller: Caller = Depends(require_event_scope("deejaytools.queue.read", THIS_EVENT)),
+    caller: Caller = Depends(
+        require_event_scope("deejaytools.drive-folder.read", THIS_EVENT)
+    ),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """The event's FX folder, found in its shared Drive folder."""

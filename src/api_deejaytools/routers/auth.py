@@ -113,7 +113,9 @@ class EventRoleData(BaseModel):
     """One staff role the caller holds on one event (ADR-0012)."""
 
     event_id: str = Field(..., description="Event id.")
-    role: StaffRole = Field(..., description="coordinator, dj or event-manager.")
+    role: StaffRole = Field(
+        ..., description="coordinator, dj, routines or event-manager."
+    )
 
 
 class MeData(UserData):

@@ -1,7 +1,7 @@
 """The ``share_event_folder``, ``unshare_event_folder``, ``share_song`` and
 ``move_user_shares`` job runners.
 
-The folder jobs give an event's DJs and event managers read access to the
+The folder jobs give an event's DJs, Routines staff and event managers read access to the
 event's folder and take it away again; each checks the staff list when it
 runs, so jobs that run out of order still leave access matching it.
 ``share_song`` gives a song's partner reader access to the song's Drive
@@ -57,7 +57,8 @@ def _is_unauthorized_child(error: Exception) -> bool:
 
 
 async def _holds_folder_role(db: AsyncSession, event_id: str, user_id: str) -> bool:
-    """Whether the person is the event's DJ or event manager now."""
+    """Whether the person holds a role on the event that its folder is
+    shared with (``DRIVE_FOLDER_ROLES``) now."""
     held = (
         await db.execute(
             select(EventStaffGrant.role)
@@ -309,7 +310,7 @@ async def _run_move_user_shares_job(db: AsyncSession, job: _Job) -> None:
     changed. Drive access belongs to an address, so the new one is given
     what the old one had and the old one loses it:
 
-    - each event folder they reach as DJ or event manager now gets a
+    - each event folder they reach through a staff role now gets a
       ``share_event_folder`` job (which reads ``users.email`` when it runs),
       and the old address's reader permission is removed from every folder
       a share for them recorded;

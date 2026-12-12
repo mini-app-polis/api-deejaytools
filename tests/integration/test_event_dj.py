@@ -1,8 +1,10 @@
-"""The DJ's routes, event-scoped (ADR-0012): queue, runs, sessions, delegation.
+"""The floor-trial routes, event-scoped (ADR-0012): queue, runs, sessions,
+delegation.
 
-Every route the DJ gains is decided on the event the request is about: a DJ
-(or event manager) of event A is allowed on A and refused on B, a plain
-dancer is refused, and an admin, holding the scope through a role, is
+Every floor-trial route is decided on the event the request is about: its
+Routines staff (or event manager) of event A is allowed on A and refused on
+B, the event's DJ (who plays the music, not the floor trials) and a plain
+dancer are refused, and an admin, holding the scope through a role, is
 allowed everywhere. Each decision is audited on ``event:<id>``.
 """
 
@@ -59,11 +61,12 @@ async def _grant(
 
 @dataclass
 class World:
-    """Events A and B; a DJ and an event manager of A; a dancer; an admin;
-    and a dancer staff may act for."""
+    """Events A and B; a DJ, a Routines holder and an event manager of A; a
+    dancer; an admin; and a dancer staff may act for."""
 
     admin: Any
     dj: Any
+    routines: Any
     manager: Any
     dancer: Any
     target: Any
@@ -75,14 +78,16 @@ class World:
 async def world(client: httpx.AsyncClient, person: Callable[..., Any]) -> World:
     admin = await person("admin", admin=True)
     dj = await person("dj")
+    routines = await person("routines")
     manager = await person("manager")
     dancer = await person("dancer")
     target = await person("target")
     event_a = await _event(client, admin, "A")
     event_b = await _event(client, admin, "B")
     await _grant(client, admin, event_a, dj.id, "dj")
+    await _grant(client, admin, event_a, routines.id, "routines")
     await _grant(client, admin, event_a, manager.id, "event-manager")
-    return World(admin, dj, manager, dancer, target, event_a, event_b)
+    return World(admin, dj, routines, manager, dancer, target, event_a, event_b)
 
 
 # --- per-route setups --------------------------------------------------------------
@@ -343,8 +348,8 @@ ROUTES = [
 ]
 
 #: Changing an event's sessions, status included, is its event manager's
-#: and an admin's, never its DJ's: not every DJ on an event works its floor
-#: trials (migration 014).
+#: and an admin's, never its DJ's or its Routines staff's (migrations 014
+#: and 039).
 MANAGER_ROUTES = [
     Route("create-session", "deejaytools.sessions.write", _create_session),
     Route("put-divisions", "deejaytools.sessions.write", _put_divisions),
@@ -359,14 +364,20 @@ async def test_the_event_staff_are_allowed_on_their_event_only(
     route: Route, client: httpx.AsyncClient, db: asyncpg.Connection, world: World
 ) -> None:
     w = world
-    for who in (w.dj, w.manager, w.admin):
+    for who in (w.routines, w.manager, w.admin):
         res = await route.call(client, db, w, who, w.event_a)
         assert res.status_code < 300, (route.name, who.id, res.text)
     # An admin holds the scope through a role: every event.
     res = await route.call(client, db, w, w.admin, w.event_b)
     assert res.status_code < 300, res.text
 
-    for who, event_id in ((w.dj, w.event_b), (w.manager, w.event_b)):
+    # Staff on another event, and the event's own DJ: the DJ plays the
+    # music and does not run the floor trials.
+    for who, event_id in (
+        (w.routines, w.event_b),
+        (w.manager, w.event_b),
+        (w.dj, w.event_a),
+    ):
         res = await route.call(client, db, w, who, event_id)
         assert res.status_code == 403, (route.name, who.id, res.text)
         assert res.json()["error"] == {
@@ -383,18 +394,24 @@ async def test_the_event_staff_are_allowed_on_their_event_only(
         "SELECT subject, resource, allowed, reason FROM identity_audit_events"
         " WHERE scope = $1 AND subject = ANY($2::text[])",
         route.scope,
-        [w.dj.id, w.dancer.id],
+        [w.routines.id, w.dj.id, w.dancer.id],
     )
     assert {
         (r["subject"], r["resource"], r["allowed"], r["reason"]) for r in audited
     } == {
         (
-            w.dj.id,
+            w.routines.id,
             route.resource(w.event_a, w.target.id),
             True,
             "granted_by_explicit_grant",
         ),
-        (w.dj.id, route.resource(w.event_b, w.target.id), False, "no_matching_scope"),
+        (
+            w.routines.id,
+            route.resource(w.event_b, w.target.id),
+            False,
+            "no_matching_scope",
+        ),
+        (w.dj.id, route.resource(w.event_a, w.target.id), False, "no_matching_scope"),
         (
             w.dancer.id,
             route.resource(w.event_a, w.target.id),
@@ -421,8 +438,13 @@ async def test_only_the_event_manager_and_an_admin_change_sessions(
     res = await route.call(client, db, w, w.admin, w.event_b)
     assert res.status_code < 300, res.text
 
-    # The event's own DJ is refused, as is anyone on another event.
-    for who, event_id in ((w.dj, w.event_a), (w.manager, w.event_b)):
+    # The event's own DJ and Routines staff are refused, as is anyone on
+    # another event.
+    for who, event_id in (
+        (w.dj, w.event_a),
+        (w.routines, w.event_a),
+        (w.manager, w.event_b),
+    ):
         res = await route.call(client, db, w, who, event_id)
         assert res.status_code == 403, (route.name, who.id, res.text)
     for event_id in (w.event_a, w.event_b):
@@ -444,17 +466,18 @@ async def test_runs_without_a_filter_need_the_scope_through_a_role(
     client: httpx.AsyncClient, db: asyncpg.Connection, world: World
 ) -> None:
     w = world
-    assert (await client.get("/v1/runs", headers=w.dj.headers)).status_code == 403
+    assert (await client.get("/v1/runs", headers=w.routines.headers)).status_code == 403
     assert (await client.get("/v1/runs", headers=w.admin.headers)).status_code == 200
     denied = await db.fetchval(
         "SELECT count(*) FROM identity_audit_events WHERE subject = $1"
         " AND scope = 'deejaytools.runs.read' AND resource IS NULL AND NOT allowed",
-        w.dj.id,
+        w.routines.id,
     )
     assert denied == 1
     # A repeated event_id names no event, so it decides as if none were sent.
     res = await client.get(
-        f"/v1/runs?event_id={w.event_a}&event_id={w.event_a}", headers=w.dj.headers
+        f"/v1/runs?event_id={w.event_a}&event_id={w.event_a}",
+        headers=w.routines.headers,
     )
     assert res.status_code == 403
 
@@ -466,32 +489,34 @@ async def test_runs_by_event_list_only_that_events_runs(
     for event_id in (w.event_a, w.event_b):
         await _runs_by_event(client, db, w, w.admin, event_id)
     res = await client.get(
-        "/v1/runs", params={"event_id": w.event_a}, headers=w.dj.headers
+        "/v1/runs", params={"event_id": w.event_a}, headers=w.routines.headers
     )
     assert res.status_code == 200
     assert {r["event_id"] for r in res.json()["data"]} == {w.event_a}
 
 
-async def test_a_session_outside_the_djs_event_is_refused(
+async def test_a_session_outside_the_routines_event_is_refused(
     client: httpx.AsyncClient, db: asyncpg.Connection, world: World
 ) -> None:
     w = world
     # A session with no event, an unknown one, and a create with no event:
-    # only a role can allow them, and the DJ learns nothing about the id.
+    # only a role can allow them, and Routines learns nothing about the id.
     loose = await insert_floor_session(db)
     for res in (
         await client.patch(
-            f"/v1/sessions/{loose}", json={"name": "x"}, headers=w.dj.headers
+            f"/v1/sessions/{loose}", json={"name": "x"}, headers=w.routines.headers
         ),
-        await client.delete("/v1/sessions/ses_none", headers=w.dj.headers),
-        await client.get("/v1/queue/ses_none/priority", headers=w.dj.headers),
+        await client.delete("/v1/sessions/ses_none", headers=w.routines.headers),
+        await client.get("/v1/queue/ses_none/priority", headers=w.routines.headers),
         await client.post(
-            "/v1/queue/promote", json={"queueEntryId": "qe_none"}, headers=w.dj.headers
+            "/v1/queue/promote",
+            json={"queueEntryId": "qe_none"},
+            headers=w.routines.headers,
         ),
         await client.post(
             "/v1/sessions",
             json={"name": "Loose", **_session_times(0)},
-            headers=w.dj.headers,
+            headers=w.routines.headers,
         ),
     ):
         assert res.status_code == 403, res.text
@@ -562,25 +587,29 @@ async def test_uploads_on_behalf_by_staff_name_the_event(
     await _connect(db, w.event_a, w.target.id)
     # A scoped caller without event_id: refused, and the decision audited,
     # naming the dancer acted for.
-    res = await _upload_chunk(client, w.dj, w.target.id, None)
+    res = await _upload_chunk(client, w.routines, w.target.id, None)
     assert res.status_code == 403
     assert res.json()["error"]["code"] == "FORBIDDEN"
     assert (
-        await _upload_chunk(client, w.dj, w.target.id, w.event_a)
+        await _upload_chunk(client, w.routines, w.target.id, w.event_a)
     ).status_code == 200
-    # Someone with no tie to the event: the DJ's grant there does not reach
+    # Someone with no tie to the event: the Routines grant there does not reach
     # them, so it is decided on roles alone, and refused.
     assert (
-        await _upload_chunk(client, w.dj, stranger.id, w.event_a)
+        await _upload_chunk(client, w.routines, stranger.id, w.event_a)
     ).status_code == 403
     assert (
-        await _upload_chunk(client, w.dj, w.target.id, "evt_none")
+        await _upload_chunk(client, w.routines, w.target.id, "evt_none")
     ).status_code == 403
     # An admin needs no event_id, and may act for anyone.
     assert (await _upload_chunk(client, w.admin, w.target.id, None)).status_code == 200
     assert (
         await _upload_chunk(client, w.admin, stranger.id, w.event_a)
     ).status_code == 200
+    # The event's DJ does not act for its dancers: that is the floor trials'.
+    assert (
+        await _upload_chunk(client, w.dj, w.target.id, w.event_a)
+    ).status_code == 403
 
     audited = await db.fetch(
         "SELECT subject, resource, allowed FROM identity_audit_events"
@@ -588,16 +617,17 @@ async def test_uploads_on_behalf_by_staff_name_the_event(
         DELEGATION,
     )
     assert [(r["subject"], r["resource"], r["allowed"]) for r in audited] == [
-        (w.dj.id, w.target.id, False),
-        (w.dj.id, f"event:{w.event_a}/on-behalf-of/{w.target.id}", True),
-        (w.dj.id, stranger.id, False),
-        (w.dj.id, w.target.id, False),
+        (w.routines.id, w.target.id, False),
+        (w.routines.id, f"event:{w.event_a}/on-behalf-of/{w.target.id}", True),
+        (w.routines.id, stranger.id, False),
+        (w.routines.id, w.target.id, False),
         (w.admin.id, w.target.id, True),
         (w.admin.id, stranger.id, True),
+        (w.dj.id, f"event:{w.event_a}/on-behalf-of/{w.target.id}", False),
     ]
 
 
-async def test_a_dj_cannot_check_in_someone_with_no_tie_to_the_event(
+async def test_routines_cannot_check_in_someone_with_no_tie_to_the_event(
     client: httpx.AsyncClient,
     db: asyncpg.Connection,
     world: World,
@@ -623,7 +653,7 @@ async def test_a_dj_cannot_check_in_someone_with_no_tie_to_the_event(
             "songId": pair["song_id"],
             "on_behalf_of_user_id": stranger.id,
         },
-        headers=w.dj.headers,
+        headers=w.routines.headers,
     )
     assert res.status_code == 403, res.text
     assert (
@@ -634,11 +664,11 @@ async def test_a_dj_cannot_check_in_someone_with_no_tie_to_the_event(
     )
 
 
-async def test_a_dj_checks_in_a_dancer_and_is_named_as_actor(
+async def test_routines_checks_in_a_dancer_and_is_named_as_actor(
     client: httpx.AsyncClient, db: asyncpg.Connection, world: World
 ) -> None:
     w = world
-    res = await _checkin_for(client, db, w, w.dj, w.event_a)
+    res = await _checkin_for(client, db, w, w.routines, w.event_a)
     assert res.status_code == 201, res.text
     checkin = await db.fetchrow(
         "SELECT session_id, submitted_by_user_id FROM checkins WHERE id = $1",
@@ -649,23 +679,24 @@ async def test_a_dj_checks_in_a_dancer_and_is_named_as_actor(
         "SELECT actor_user_id FROM queue_events WHERE session_id = $1",
         checkin["session_id"],
     )
-    assert actor == w.dj.id
+    assert actor == w.routines.id
 
 
-async def test_a_dj_gets_no_admin_route(
+async def test_a_dj_or_routines_gets_no_admin_route(
     client: httpx.AsyncClient, world: World
 ) -> None:
     w = world
-    for path in (
-        "/v1/admin/users",
-        "/v1/admin/songs",
-        "/v1/admin/drive-jobs",
-        "/v1/admin/checkins/test",
-        f"/v1/admin/event-song-submissions?event_id={w.event_a}",
-    ):
-        res = await client.get(path, headers=w.dj.headers)
-        assert res.status_code == 403, path
-    res = await client.patch(
-        f"/v1/events/{w.event_a}", json={"name": "Mine"}, headers=w.dj.headers
-    )
-    assert res.status_code == 403
+    for who in (w.dj, w.routines):
+        for path in (
+            "/v1/admin/users",
+            "/v1/admin/songs",
+            "/v1/admin/drive-jobs",
+            "/v1/admin/checkins/test",
+            f"/v1/admin/event-song-submissions?event_id={w.event_a}",
+        ):
+            res = await client.get(path, headers=who.headers)
+            assert res.status_code == 403, path
+        res = await client.patch(
+            f"/v1/events/{w.event_a}", json={"name": "Mine"}, headers=who.headers
+        )
+        assert res.status_code == 403

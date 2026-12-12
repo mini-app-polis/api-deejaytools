@@ -1,5 +1,6 @@
 """/v1/events/{id}/drive-folder: the event's shared Drive folder, for the
-people it is shared with (its DJs and event managers) and admins."""
+people it is shared with (its DJs, Routines staff and event managers) and
+admins."""
 
 from __future__ import annotations
 
@@ -120,20 +121,59 @@ async def test_an_event_manager_and_an_admin_read_it(
         assert res.json()["data"]["folder_id"] == "folder_1"
 
 
+async def test_its_dj_and_its_routines_staff_both_read_it(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    monkeypatch: Any,
+) -> None:
+    from api_deejaytools.services import drive
+
+    admin = await person("root", admin=True)
+    dj = await person("dj")
+    routines = await person("routines")
+    event = await _event(client, admin, "Fling")
+    await _grant(client, admin, event, dj.id, "dj")
+    await _grant(client, admin, event, routines.id, "routines")
+    await _share_job(db, "j1", event, file_id="folder_1")
+
+    async def fake_list(folder_id: str) -> list[drive.Subfolder]:
+        return [
+            drive.Subfolder("f_classic", "Classic"),
+            drive.Subfolder("f_fx", drive.FX_FOLDER),
+        ]
+
+    monkeypatch.setattr(drive, "list_subfolders", fake_list)
+    # The one whole folder, its division folders and its FX folder: the
+    # same for both roles.
+    for who in (dj, routines):
+        res = await client.get(_url(event), headers=who.headers)
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["folder_id"] == "folder_1"
+        res = await client.get(f"{_url(event)}/divisions", headers=who.headers)
+        assert res.status_code == 200, res.text
+        assert [d["name"] for d in res.json()["data"]] == ["Classic"]
+        res = await client.get(f"{_url(event)}/fx", headers=who.headers)
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["folder_id"] == "f_fx"
+
+
 async def test_only_the_events_djs_and_managers_are_allowed(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:
     admin = await person("root", admin=True)
     coordinator = await person("coord")
     other_dj = await person("otherdj")
+    other_routines = await person("otherroutines")
     dancer = await person("dancer")
     event = await _event(client, admin, "Fling")
     other = await _event(client, admin, "Other")
     await _grant(client, admin, event, coordinator.id, "coordinator")
     await _grant(client, admin, other, other_dj.id, "dj")
+    await _grant(client, admin, other, other_routines.id, "routines")
     await _share_job(db, "j1", event, file_id="folder_1")
 
-    for who in (coordinator, other_dj, dancer):
+    for who in (coordinator, other_dj, other_routines, dancer):
         res = await client.get(_url(event), headers=who.headers)
         assert res.status_code == 403, res.text
         assert "folder_1" not in res.text

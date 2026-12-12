@@ -191,6 +191,16 @@ def _e(
         ),
         (
             _e(
+                "event_staff_grants",
+                CREATED,
+                event_id="e1",
+                user_id="u2",
+                role="routines",
+            ),
+            "🎟️ made Dee Jay Routines staff at The Open",
+        ),
+        (
+            _e(
                 "event_staff_grants", DELETED, event_id="e1", user_id="u2", role="judge"
             ),
             "🎟️ removed Dee Jay as judge at The Open",
