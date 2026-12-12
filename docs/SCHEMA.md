@@ -160,7 +160,7 @@ Per-user address book of dance partners and placeholder entities (solo/team/othe
 | `first_name` | `text` | NO | — | |
 | `last_name` | `text` | NO | — | |
 | `partner_role` | `partner_role` | NO | `follower` | `leader` or `follower`; used when building processed filenames and pair labels |
-| `kind` | `text` | NO | `partner` | Discriminator: `partner`, `solo`, `team`, or `other`. Non-`partner` rows are single-name placeholders (portal uploads); excluded from partner counts in admin APIs |
+| `kind` | `text` | NO | `partner` | Discriminator: `partner`, `solo`, `team`, or `other`. Non-`partner` rows are single-name placeholders (portal uploads; `solo` named as its owner by migration 044); excluded from partner counts in admin APIs |
 | `email` | `text` | YES | — | Optional contact email |
 | `linked_user_id` | `text` | YES | — | The account whose email is the row's (trimmed, any case); set by the API on create, email change and that account's sign-in (migration 019 for earlier rows). Shares the owner's songs with this partner with that account |
 | `created_at` | `bigint` | NO | — | Epoch ms |
@@ -272,7 +272,7 @@ Uploaded or metadata-only music records tied to a user (and optional partner or 
 | `id` | `text` | NO | — | PK |
 | `user_id` | `text` | NO | — | Owner |
 | `partner_id` | `text` | YES | — | `partners.id` for self/managed/special uploads |
-| `managed_partnership_id` | `text` | YES | — | Mutually exclusive with `partner_id` for uploads |
+| `managed_partnership_id` | `text` | YES | — | Mutually exclusive with `partner_id` for uploads. The API sets one of the two on every song (migration 044 gave songs with neither their owner's Solo placeholder) |
 | `display_name` | `text` | YES | — | User-facing title; API falls back to `processed_filename` then `original_filename` |
 | `original_filename` | `text` | YES | — | Client filename at upload time |
 | `drive_file_id` | `text` | YES | — | Google Drive file id after successful upload; null while pending or for legacy rows |

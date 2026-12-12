@@ -56,6 +56,7 @@ from ..services import song_builds
 from ..services.audio_format import detect_audio_format
 from ..services.drive_jobs import enqueue_trash_jobs
 from ..song_records import (
+    NO_PARTNER_MSG,
     assert_managed_partnership_owned,
     assert_partner_owned,
     map_song,
@@ -539,6 +540,8 @@ async def _upload_chunk(
         elif partner_id:
             if not await assert_partner_owned(db, effective_user_id, partner_id):
                 raise refuse("Partner not found or does not belong to you")
+        else:
+            raise refuse(NO_PARTNER_MSG)
 
     # The song's division and typed division, and the event entry's override.
     song_division = division

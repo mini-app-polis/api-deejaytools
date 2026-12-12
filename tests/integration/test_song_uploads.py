@@ -19,6 +19,8 @@ from api_deejaytools.services import drive, song_builds
 from api_deejaytools.services.drive import DriveNotConfiguredError
 from api_deejaytools.services.song_builds import claims, completion, scheduling
 
+from .queue_helpers import insert_partner
+
 AUDIO = b"audio-frames-" + b"x" * 3000 + b"-end"
 MP3 = bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]) + AUDIO
 UPLOAD_URL = "/v1/songs/upload/chunk"
@@ -90,6 +92,15 @@ async def _send(
     data: bytes,
     **extra: str,
 ) -> httpx.Response:
+    """One chunk. A final chunk that names no entity, uploaded for the caller,
+    is for a new partner of theirs: every song is for a partner."""
+    entity = {"partner_id", "managed_partnership_id", "entity_type"}
+    if (
+        index == total - 1
+        and not extra.keys() & entity
+        and "on_behalf_of_user_id" not in extra
+    ):
+        extra["partner_id"] = await _partner(client, who)
     return await client.post(
         UPLOAD_URL,
         data=_form(upload_id, index, total, **extra),
@@ -266,9 +277,10 @@ async def test_validation_order_and_messages(
         assert res.json()["error"] == {"code": "BAD_REQUEST", "message": message}
 
     # JavaScript Number(): "" is 0, so this is chunk 0 of 1.
+    partner = await _partner(client, alice)
     res = await client.post(
         UPLOAD_URL,
-        data={**_form(uid, 0, 1), "chunk_index": ""},
+        data={**_form(uid, 0, 1), "chunk_index": "", "partner_id": partner},
         files={"chunk": ("chunk", MP3)},
         headers=alice.headers,
     )
@@ -322,6 +334,37 @@ async def test_final_chunk_refusals(
         "message": "That file doesn't look like a supported audio format. "
         "Please upload an MP3, WAV, FLAC, or M4A.",
     }
+    assert fake_drive.uploads == []
+
+
+async def test_an_upload_without_a_partner_is_refused(
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    fake_drive: FakeDrive,
+) -> None:
+    """A song is for a partner or a managed partnership, for the dancer and
+    for staff uploading for them: the final chunk naming neither saves nothing."""
+    admin = await person("admin", admin=True)
+    alice = await person("alice")
+    for who, extra in (
+        (alice, {}),
+        (alice, {"partner_id": "", "managed_partnership_id": ""}),
+        (admin, {"on_behalf_of_user_id": alice.id}),
+    ):
+        res = await client.post(
+            UPLOAD_URL,
+            data=_form(str(uuid.uuid4()), 0, 1, **extra),
+            files={"chunk": ("chunk", MP3)},
+            headers=who.headers,
+        )
+        assert res.status_code == 400, extra
+        assert res.json()["error"] == {
+            "code": "BAD_REQUEST",
+            "message": "A song needs a partner or a managed partnership",
+        }
+    assert await db.fetchval("SELECT count(*) FROM songs") == 0
+    assert await db.fetchval("SELECT count(*) FROM song_uploads") == 0
     assert fake_drive.uploads == []
 
 
@@ -491,6 +534,7 @@ async def test_a_resent_submit_to_event_chunk_answers_the_same_submission(
         "on_behalf_of_user_id": jane.id,
         "event_id": event.json()["data"]["id"],
         "submit_to_event": "true",
+        "partner_id": await insert_partner(db, jane.id),
     }
     upload_id = str(uuid.uuid4())
     first = await _send(client, admin, upload_id, 0, 1, MP3, **extra)
@@ -708,7 +752,12 @@ async def test_upload_on_behalf_needs_delegation(
         "message": "Admin access required",
     }
 
-    song = await _upload(client, admin, on_behalf_of_user_id=target.id)
+    song = await _upload(
+        client,
+        admin,
+        on_behalf_of_user_id=target.id,
+        partner_id=await insert_partner(db, target.id),
+    )
     assert song["user_id"] == target.id
     audit = await db.fetch(
         "SELECT allowed, resource FROM identity_audit_events "
@@ -853,7 +902,11 @@ async def test_concurrent_uploads_for_one_slot_get_distinct_versions(
     """Two builds in flight for a slot never both take v01."""
     alice = await person("alice")
     fake_drive.gate = asyncio.Event()
-    await asyncio.gather(_upload(client, alice), _upload(client, alice))
+    partner = await _partner(client, alice)
+    await asyncio.gather(
+        _upload(client, alice, partner_id=partner),
+        _upload(client, alice, partner_id=partner),
+    )
     fake_drive.gate.set()
     await song_builds.wait_for_builds()
 

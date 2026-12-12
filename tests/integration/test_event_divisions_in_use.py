@@ -15,7 +15,13 @@ import httpx
 from api_deejaytools.services import song_builds
 
 from .content_helpers import insert_event, insert_song, new_id
-from .queue_helpers import HOUR, dancer_pair, insert_floor_session, now_ms
+from .queue_helpers import (
+    HOUR,
+    dancer_pair,
+    insert_floor_session,
+    insert_partner,
+    now_ms,
+)
 from .test_song_uploads import MP3, FakeDrive, fake_drive  # noqa: F401 - fixture
 
 SUBMIT_URL = "/v1/event-song-submissions"
@@ -248,7 +254,13 @@ async def test_an_other_upload_is_named_and_tagged_by_its_typed_division(
     assert refused.status_code == 400
     assert "other_division is required" in refused.json()["error"]["message"]
 
-    res = await _upload(client, alice, division="Other", other_division="Solo Jazz")
+    res = await _upload(
+        client,
+        alice,
+        division="Other",
+        other_division="Solo Jazz",
+        partner_id=await insert_partner(db, alice.id),
+    )
     assert res.status_code == 200, res.text
     song = res.json()["data"]["song"]
     assert (song["division"], song["other_division"]) == ("Other", "Solo Jazz")
@@ -289,6 +301,7 @@ async def test_a_staff_upload_into_an_events_own_division(
         "on_behalf_of_user_id": dancer.id,
         "event_id": event,
         "submit_to_event": "true",
+        "partner_id": await insert_partner(db, dancer.id),
     }
 
     refused = await _upload(client, routines, division="Showcase", **common)

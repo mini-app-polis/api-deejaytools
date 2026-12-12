@@ -110,16 +110,22 @@ async def test_song_record_fields(
     client: httpx.AsyncClient, person: Callable[..., Any], field: str, limit: int
 ) -> None:
     alice = await person("alice")
+    partner = await client.post(
+        "/v1/partners",
+        json={"first_name": "Pat", "last_name": "P", "partner_role": "follower"},
+        headers=alice.headers,
+    )
+    body = {"division": "Classic", "partner_id": partner.json()["data"]["id"]}
 
     res = await client.post(
         "/v1/songs",
-        json={"division": "Classic", field: "x" * (limit + 1)},
+        json={**body, field: "x" * (limit + 1)},
         headers=alice.headers,
     )
     _too_long(res, limit)
     ok = await client.post(
         "/v1/songs",
-        json={"division": "Classic", field: "x" * limit},
+        json={**body, field: "x" * limit},
         headers=alice.headers,
     )
     assert ok.status_code == 201, ok.text

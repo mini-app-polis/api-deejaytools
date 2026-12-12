@@ -2672,7 +2672,7 @@ it.
 
 **Path params / Query params:** none
 
-**Request body:** `createBody`. With `division` Other, `other_division` (the division typed in) is required ([ADR-0018](decisions/ADR-0018-event-divisions.md)).
+**Request body:** `createBody`. `partner_id` is required: every song is for a partner (a real one or a solo, team or other placeholder) or a managed partnership. With `division` Other, `other_division` (the division typed in) is required ([ADR-0018](decisions/ADR-0018-event-divisions.md)).
 
 **Response:** **201** — song in `data` (Drive fields null). Every song on the wire carries `other_division`: the typed division when `division` is Other, else null.
 
@@ -2680,6 +2680,7 @@ it.
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
+| 400 | `BAD_REQUEST` | A song needs a partner or a managed partnership | `partner_id` missing or empty |
 | 400 | `BAD_REQUEST` | Partner not found or does not belong to you | Invalid `partner_id` |
 
 ---
@@ -2716,7 +2717,7 @@ it.
 
 **Query params:** none
 
-**Request body:** `patchBody`. Sending `division` or `other_division` sets the typed division: required when the division is (or stays) Other, dropped for any other division. The file is not renamed.
+**Request body:** `patchBody`. Sending `division` or `other_division` sets the typed division: required when the division is (or stays) Other, dropped for any other division. `partner_id` null or empty is refused unless the song is a managed partnership's: a song keeps a partner. The file is not renamed.
 
 **Response:** Updated song in `data`.
 
@@ -2726,6 +2727,7 @@ it.
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Song not found | |
 | 400 | `BAD_REQUEST` | Partner not found or does not belong to you | |
+| 400 | `BAD_REQUEST` | A song needs a partner or a managed partnership | `partner_id` null or empty on a song with no managed partnership; nothing changes |
 
 ---
 
@@ -2846,6 +2848,7 @@ In this response `processed_filename`, `season_year`, `drive_file_id` and `drive
 | 400 | `BAD_REQUEST` | Specify either partner_id or managed_partnership_id, not both | |
 | 400 | `BAD_REQUEST` | Managed partnership not found or does not belong to you | |
 | 400 | `BAD_REQUEST` | Partner not found or does not belong to you | |
+| 400 | `BAD_REQUEST` | A song needs a partner or a managed partnership | Final chunk: no `entity_type`, `partner_id` or `managed_partnership_id`, also uploading on behalf; nothing is saved |
 | 400 | `BAD_REQUEST` | submit_to_event is not available for portal uploads | `submit_to_event` with `entity_type` (checked before the partner fields) |
 | 400 | `BAD_REQUEST` | Partner is not on the dancer's partner list | `submit_to_event`: the partner is the dancer's but not of kind `partner` |
 | 404 | `NOT_FOUND` | Event not found | `submit_to_event`: unknown `event_id` |

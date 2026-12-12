@@ -41,7 +41,7 @@ from api_deejaytools.services import (
 from api_deejaytools.services.song_builds import completion, failure
 
 from .conftest import Clerk, bearer
-from .queue_helpers import dancer_pair, insert_floor_session
+from .queue_helpers import dancer_pair, insert_floor_session, insert_partner
 from .test_checkins import _body as checkin_body
 from .test_checkins import _waiting_session
 from .test_drive_jobs_processor import (
@@ -180,16 +180,23 @@ async def test_upload_for_names_both_people(
     await _named(db, admin, "Org", "Anizer")
     target = await person("target")
     await _named(db, target, "John", "Smith")
-    await _upload(client, admin, routine_name="Show", on_behalf_of_user_id=target.id)
-    await _upload(client, target, routine_name="Own")
+    partner = await insert_partner(db, target.id)
+    await _upload(
+        client,
+        admin,
+        routine_name="Show",
+        on_behalf_of_user_id=target.id,
+        partner_id=partner,
+    )
+    await _upload(client, target, routine_name="Own", partner_id=partner)
 
     by_title = {
         e["title"]: e["description"].split(" · ")[0]
         for e in await discord_posts.changes()
     }
     assert by_title == {
-        "John Smith": "🎵 added 'Own' (Classic)",
-        "Org Anizer": "🎵 uploaded 'Show' for John Smith (Classic)",
+        "John Smith": "🎵 added 'Own' (Classic, with Bob Jones)",
+        "Org Anizer": "🎵 uploaded 'Show' for John Smith (Classic, with Bob Jones)",
     }
 
 
@@ -208,7 +215,11 @@ async def test_upload_for_survives_a_resumed_build(
     fake_drive.fail_upload = RuntimeError("Drive is down")
     fake_drive.gate = asyncio.Event()
     song = await _upload(
-        client, admin, routine_name="Show", on_behalf_of_user_id=target.id
+        client,
+        admin,
+        routine_name="Show",
+        on_behalf_of_user_id=target.id,
+        partner_id=await insert_partner(db, target.id),
     )
     assert await db.fetchval("SELECT uploaded_by_user_id FROM song_uploads") == admin.id
     # Submitted while building, so the failed build is kept for a retry.
@@ -234,7 +245,7 @@ async def test_upload_for_survives_a_resumed_build(
     async with get_sessionmaker()() as s:
         assert await song_builds.process_song_uploads(s) == 1
     assert await discord_posts.songs_added() == [
-        "🎵 uploaded 'Show' for Target (Classic)"
+        "🎵 uploaded 'Show' for Target (Classic, with Bob Jones)"
     ]
 
 
@@ -532,7 +543,9 @@ async def test_change_feed_can_be_switched_off(
     await _upload(client, jane, routine_name="Ballad")
 
     # The team is not in it; the song is.
-    assert await discord_posts.songs_added() == ["🎵 added 'Ballad' (Classic)"]
+    assert await discord_posts.songs_added() == [
+        "🎵 added 'Ballad' (Classic, with Pat Partner)"
+    ]
     assert "team" not in str(await discord_posts.changes())
 
 

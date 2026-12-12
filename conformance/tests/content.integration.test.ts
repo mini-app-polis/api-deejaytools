@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { actor, eventDates } from "../harness/harness.js";
+import { actor, eventDates, type Actor } from "../harness/harness.js";
+
+/** A new partner of the actor's: every song is for a partner. */
+async function partnerOf(who: Actor): Promise<string> {
+  const partner = await who.post("/v1/partners", { first_name: "Pat", last_name: "P", partner_role: "follower" });
+  return partner.body.data.id as string;
+}
 
 describe("a dancer's content (integration)", () => {
   it("songs: create, list, read, edit and delete, visible only to their owner", async () => {
     const alice = await actor("alice");
     const bob = await actor("bob");
 
-    const created = await alice.post("/v1/songs", { display_name: "Blue Monday", division: "Classic" });
+    const refused = await alice.post("/v1/songs", { display_name: "Blue Monday", division: "Classic" });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.message).toBe("A song needs a partner or a managed partnership");
+    const partner_id = await partnerOf(alice);
+    const created = await alice.post("/v1/songs", { display_name: "Blue Monday", division: "Classic", partner_id });
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;
 
@@ -16,6 +26,8 @@ describe("a dancer's content (integration)", () => {
 
     const edited = await alice.patch(`/v1/songs/${id}`, { display_name: "Blue Tuesday" });
     expect(edited.status).toBe(200);
+    expect((await alice.patch(`/v1/songs/${id}`, { partner_id: null })).status).toBe(400);
+    expect((await alice.get(`/v1/songs/${id}`)).body.data.partner_id).toBe(partner_id);
     expect((await alice.get(`/v1/songs/${id}`)).body.data.display_name).toBe("Blue Tuesday");
 
     expect((await bob.del(`/v1/songs/${id}`)).status).toBe(404);
@@ -28,7 +40,7 @@ describe("a dancer's content (integration)", () => {
     const event = await admin.post("/v1/events", { name: "Submissions", ...eventDates() });
     const eventId = event.body.data.id as string;
     const alice = await actor("alice");
-    const song = await alice.post("/v1/songs", { display_name: "Tune", division: "Classic" });
+    const song = await alice.post("/v1/songs", { display_name: "Tune", division: "Classic", partner_id: await partnerOf(alice) });
     const submitted = await alice.post("/v1/event-song-submissions", { event_id: eventId, song_id: song.body.data.id });
     expect(submitted.status).toBe(201);
     const submissionId = submitted.body.data.id as string;
@@ -47,8 +59,9 @@ describe("a dancer's content (integration)", () => {
     const event = await admin.post("/v1/events", { name: "Replacements", ...eventDates() });
     const eventId = event.body.data.id as string;
     const alice = await actor("alice");
-    const first = await alice.post("/v1/songs", { display_name: "First", division: "Classic" });
-    const second = await alice.post("/v1/songs", { display_name: "Second", division: "Classic" });
+    const partner_id = await partnerOf(alice);
+    const first = await alice.post("/v1/songs", { display_name: "First", division: "Classic", partner_id });
+    const second = await alice.post("/v1/songs", { display_name: "Second", division: "Classic", partner_id });
     const held = await alice.post("/v1/event-song-submissions", { event_id: eventId, song_id: first.body.data.id });
     expect(held.status).toBe(201);
 

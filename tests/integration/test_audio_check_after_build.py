@@ -35,6 +35,8 @@ from api_deejaytools.services.shlabs import AiDetection
 
 from .conftest import TEST_DATABASE_URL
 from .content_helpers import insert_song
+from .queue_helpers import insert_partner
+from .test_song_uploads import _partner
 
 if shutil.which("ffmpeg") is None:
     if os.environ.get("CI"):
@@ -154,6 +156,9 @@ async def session(db: asyncpg.Connection) -> AsyncIterator[AsyncSession]:
 async def _upload(
     client: httpx.AsyncClient, who: Any, data: bytes, **extra: str
 ) -> dict[str, Any]:
+    """An upload for ``extra``'s entity, or for a new partner of ``who``'s."""
+    if not extra.keys() & {"partner_id", "managed_partnership_id", "entity_type"}:
+        extra["partner_id"] = await _partner(client, who)
     res = await client.post(
         UPLOAD_URL,
         data={
@@ -282,7 +287,13 @@ async def test_every_kind_of_upload_is_checked_after_its_build(
     alice = await person("alice")
     if kind == "on_behalf":
         admin = await person("admin", admin=True)
-        song = await _upload(client, admin, tone, on_behalf_of_user_id=alice.id)
+        song = await _upload(
+            client,
+            admin,
+            tone,
+            on_behalf_of_user_id=alice.id,
+            partner_id=await insert_partner(db, alice.id),
+        )
     else:
         extra = await (_team if kind == "team" else _managed)(client, alice)
         song = await _upload(client, alice, tone, **extra)

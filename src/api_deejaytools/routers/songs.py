@@ -48,6 +48,7 @@ from ..services import change_feed
 from ..services.drive_jobs import SHARE_SONG, add_drive_job, enqueue_trash_jobs
 from ..song_audio_checks import attach_audio_checks
 from ..song_records import (
+    NO_PARTNER_MSG,
     SongData,
     assert_partner_owned,
     load_song_with_partner,
@@ -86,7 +87,9 @@ class CreateSongBody(ZodModel):
         {"routine_name", "personal_descriptor"}
     )
 
-    partner_id: str | None = Field(None, description="One of the caller's partners.")
+    partner_id: str | None = Field(
+        None, description="One of the caller's partners or placeholders; required."
+    )
     display_name: TitleText | None = Field(None, description="Display name.")
     original_filename: FilenameText | None = Field(
         None, description="Original filename."
@@ -117,7 +120,13 @@ class PatchSongBody(ZodModel):
         }
     )
 
-    partner_id: str | None = Field(None, description="Partner; null or '' clears.")
+    partner_id: str | None = Field(
+        None,
+        description=(
+            "Partner or placeholder; null or '' is refused unless the song is "
+            "a managed partnership's."
+        ),
+    )
     display_name: TitleText | None = Field(
         None, description="Display name; blank clears."
     )
@@ -182,7 +191,10 @@ NOT_FOUND: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse, "description": "No such live song of the caller's."}
 }
 BAD_PARTNER: dict[int | str, dict[str, Any]] = {
-    400: {"model": ErrorResponse, "description": "Not the caller's partner."}
+    400: {
+        "model": ErrorResponse,
+        "description": "No partner, or not the caller's partner.",
+    }
 }
 
 
@@ -279,9 +291,11 @@ async def list_songs(
     summary="Create a song record",
     description=(
         "A metadata row with no file (legacy path; uploads use the chunked "
-        "route). Text fields are trimmed, blanks stored as null; the display "
-        "name defaults to the routine name, then the original filename. The "
-        "response carries no partner names. Requires deejaytools.songs.write."
+        "route). partner_id is required: a song is for a partner or "
+        "placeholder. Text fields are trimmed, blanks stored as null; the "
+        "display name defaults to the routine name, then the original "
+        "filename. The response carries no partner names. Requires "
+        "deejaytools.songs.write."
     ),
     responses={**AUTH, **BAD_PARTNER},
 )
@@ -291,9 +305,9 @@ async def create_song(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Create a song record."""
-    if body.partner_id and not await assert_partner_owned(
-        session, caller.user_id, body.partner_id
-    ):
+    if not body.partner_id:
+        raise api_error(400, ErrorCode.BAD_REQUEST, NO_PARTNER_MSG)
+    if not await assert_partner_owned(session, caller.user_id, body.partner_id):
         raise api_error(400, ErrorCode.BAD_REQUEST, PARTNER_NOT_OWNED)
     other_division = typed_other_division(body.division, body.other_division)
 
@@ -303,7 +317,7 @@ async def create_song(
         Song(
             id=song_id,
             user_id=caller.user_id,
-            partner_id=body.partner_id or None,
+            partner_id=body.partner_id,
             display_name=(
                 _blank_to_none(body.display_name)
                 or _blank_to_none(body.routine_name)
@@ -359,7 +373,9 @@ async def get_song(
     response_model=SongResponse,
     summary="Update a song",
     description=(
-        "The owner's only: a linked partner gets 404. Only the fields sent change. partner_id null or '' clears it; a blank "
+        "The owner's only: a linked partner gets 404. Only the fields sent "
+        "change. partner_id null or '' is refused (400) unless the song is a "
+        "managed partnership's: a song keeps a partner. A blank "
         "display_name is stored as null; other fields are stored as sent. "
         "Setting a new partner on a song that has its Drive file queues "
         "sharing the file with the partner's email. "
@@ -382,6 +398,8 @@ async def patch_song(
         raise api_error(400, ErrorCode.BAD_REQUEST, PARTNER_NOT_OWNED)
 
     sent = body.model_fields_set
+    if "partner_id" in sent and not body.partner_id and not song.managed_partnership_id:
+        raise api_error(400, ErrorCode.BAD_REQUEST, NO_PARTNER_MSG)
     values: dict[str, Any] = {"updated_at": now_ms()}
     if "partner_id" in sent:
         values["partner_id"] = body.partner_id or None
