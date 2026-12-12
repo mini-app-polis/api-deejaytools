@@ -28,6 +28,7 @@ class FakeLookups(activity_feed.Lookups):
         self.events = {"e1": "The Open"}
         self.songs = {"s1": ("Ballad", "Classic")}
         self.floors = {"f1": ("Friday", "e1")}
+        self.files: dict[tuple[str, str], str] = {}
 
     async def user(self, user_id: str | None) -> str:
         if not user_id:
@@ -44,6 +45,13 @@ class FakeLookups(activity_feed.Lookups):
 
     async def session(self, session_id: str | None) -> tuple[str, str | None]:
         return self.floors.get(session_id or "", ("a session", None))
+
+    async def event_file(
+        self, song_id: str | None, division: str | None, other_division: str | None
+    ) -> str | None:
+        # No file held: the song's title stands in, as for a song gone from
+        # the database.
+        return self.files.get((song_id or "", division or ""))
 
 
 def _lines(*entries: Entry) -> list[str]:
@@ -314,3 +322,20 @@ def test_lookups_without_an_id_name_nothing() -> None:
         (None, None),
         ("a session", None),
     )
+
+
+def test_an_entered_song_is_named_by_its_file_in_the_event() -> None:
+    """Staff know an entered song by its event copy: the processed filename
+    under the division it is entered in, not the dancer's title."""
+    look = FakeLookups()
+    look.files[("s1", "Exhibition")] = "Ann_Bo_Exhibition_2027_Ballad_v01.mp3"
+    entry = _e(
+        "event_song_submissions",
+        CREATED,
+        song_id="s1",
+        event_id="e1",
+        division="Exhibition",
+    )
+    assert asyncio.run(activity_feed.lines_for([entry], look)) == [
+        "📨 submitted 'Ann\\_Bo\\_Exhibition\\_2027\\_Ballad\\_v01.mp3' to The Open (Exhibition)"
+    ]

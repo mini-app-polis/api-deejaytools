@@ -13,7 +13,9 @@ one line a change:
 
 Names are read when the message is sent: song titles, events and people
 from the database, by the ids the rows kept; what a deleted row was called,
-from the row itself. Before a line is written:
+from the row itself. A submission, a withdrawal or a move names the song by
+its file in the event's folder, the name staff know it by. Before a line is
+written:
 
 - a record's ``covers`` drops the rows of the same request it speaks for (a
   song delete's cascaded submissions), and a request that said what it did
@@ -39,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..config import get_settings
+from ..domain import division_label
 from ..models import Event, Song, User
 from ..models import Session as FloorSession
 from . import change_feed, notifications
@@ -139,6 +142,7 @@ class Lookups:
         self._events: dict[str, str | None] = {}
         self._songs: dict[str, tuple[str | None, str | None] | None] = {}
         self._sessions: dict[str, tuple[str, str | None] | None] = {}
+        self._files: dict[str, Any] = {}
 
     async def user(self, user_id: str | None) -> str:
         """The person's first and last name, else their id; "someone" for none."""
@@ -182,6 +186,43 @@ class Lookups:
                 (row.routine_name or row.display_name, row.division) if row else None
             )
         return self._songs[song_id] or (None, None)
+
+    async def event_file(
+        self, song_id: str | None, division: str | None, other_division: str | None
+    ) -> str | None:
+        """The filename of the song's copy in an event, entered in ``division``:
+        the processed filename with the entered division in it, as the event's
+        Drive folder has it (what staff know the file by). None for an unknown
+        song."""
+        # Imported here: submissions imports routers.events, which imports
+        # the services.
+        from ..submissions import resolve_submission_filename, submission_division_label
+
+        if not song_id:
+            return None
+        if song_id not in self._files:
+            self._files[song_id] = (
+                await self.db.execute(
+                    select(
+                        Song.processed_filename,
+                        Song.original_filename,
+                        Song.division,
+                        Song.other_division,
+                    ).where(Song.id == song_id)
+                )
+            ).first()
+        row = self._files[song_id]
+        if row is None:
+            return None
+        return resolve_submission_filename(
+            processed_filename=row.processed_filename,
+            original_filename=row.original_filename,
+            song_id=song_id,
+            song_division=division_label(row.division, row.other_division),
+            division=submission_division_label(
+                division, other_division, row.division, row.other_division
+            ),
+        )
 
     async def session(self, session_id: str | None) -> tuple[str, str | None]:
         """(name, event id) of a floor session; "a session" when it is unknown."""
@@ -277,6 +318,13 @@ async def _submission(e: Entry, look: Lookups) -> str | None:
     f = e.facts
     title, song_division = await look.song(f.get("song_id"))
     event = await look.event(f.get("event_id"))
+    # Staff know an entered song by its file in the event's folder: the
+    # processed filename, under the division it is entered in.
+    entered = "to" if e.op == UPDATED else "division"
+    title = (
+        await look.event_file(f.get("song_id"), f.get(entered), f.get("other_division"))
+        or title
+    )
     if e.op == CREATED:
         tail = _division_and_round(f.get("division") or song_division, f.get("round"))
         return f"📨 submitted {_quoted(title)} to {event}{tail}"
