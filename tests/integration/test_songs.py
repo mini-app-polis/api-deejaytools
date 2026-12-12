@@ -21,6 +21,10 @@ BAD_PARTNER = {
     "code": "BAD_REQUEST",
     "message": "Partner not found or does not belong to you",
 }
+NO_PARTNER = {
+    "code": "BAD_REQUEST",
+    "message": "A song needs a partner or a managed partnership",
+}
 SONG_KEYS = {
     "id",
     "audio_check",
@@ -62,6 +66,9 @@ async def _partner(client: httpx.AsyncClient, who: Any) -> str:
 
 
 async def _create(client: httpx.AsyncClient, who: Any, **body: Any) -> dict:
+    """A song for ``body``'s partner_id, or for a new partner of ``who``'s."""
+    if "partner_id" not in body:
+        body["partner_id"] = await _partner(client, who)
     res = await client.post(
         "/v1/songs", json={"division": "Classic", **body}, headers=who.headers
     )
@@ -139,8 +146,19 @@ async def test_create_validation_and_partner_check(
         headers=alice.headers,
     )
     assert (res.status_code, res.json()["error"]) == (400, BAD_PARTNER)
-    # "" means no partner.
-    assert (await _create(client, alice, partner_id=""))["partner_id"] is None
+
+
+async def test_create_refuses_a_song_without_a_partner(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    alice = await person("alice")
+    for body in (
+        {"division": "Classic"},
+        {"division": "Classic", "partner_id": ""},
+    ):
+        res = await client.post("/v1/songs", json=body, headers=alice.headers)
+        assert (res.status_code, res.json()["error"]) == (400, NO_PARTNER), body
+    assert await db.fetchval("SELECT count(*) FROM songs") == 0
 
 
 async def test_list_joins_names_and_filters(
@@ -323,8 +341,16 @@ async def test_patch(client: httpx.AsyncClient, person: Callable) -> None:
     assert data["season_year"] == "2027"
     assert data["display_name"] is None
 
-    res = await client.patch(url, json={"partner_id": ""}, headers=alice.headers)
-    assert res.json()["data"]["partner_id"] is None
+    # A song keeps its partner: clearing it is refused, and nothing changes.
+    for cleared in ("", None):
+        res = await client.patch(
+            url,
+            json={"partner_id": cleared, "routine_name": "Lost"},
+            headers=alice.headers,
+        )
+        assert (res.status_code, res.json()["error"]) == (400, NO_PARTNER)
+    kept = (await client.get(url, headers=alice.headers)).json()["data"]
+    assert (kept["partner_id"], kept["routine_name"]) == (pid, None)
     res = await client.patch(url, json={"display_name": None}, headers=alice.headers)
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
 
@@ -333,6 +359,29 @@ async def test_patch(client: httpx.AsyncClient, person: Callable) -> None:
         url, json={"partner_id": bobs_partner}, headers=alice.headers
     )
     assert (res.status_code, res.json()["error"]) == (400, BAD_PARTNER)
+
+
+async def test_patch_a_managed_partnerships_song_without_a_partner(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    """A managed partnership's song has no partner: partner_id null leaves it so."""
+    alice = await person("alice")
+    await db.execute(
+        "INSERT INTO managed_partnerships (id, user_id, leader_first_name,"
+        " leader_last_name, follower_first_name, follower_last_name, created_at,"
+        " updated_at) VALUES ('mp1', $1, 'Lee', 'L', 'Fay', 'F', 1, 1)",
+        alice.id,
+    )
+    song = await insert_song(db, alice.id, managed_partnership_id="mp1")
+    res = await client.patch(
+        f"/v1/songs/{song}",
+        json={"partner_id": None, "routine_name": "Blue"},
+        headers=alice.headers,
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert (data["partner_id"], data["managed_partnership_id"]) == (None, "mp1")
+    assert data["routine_name"] == "Blue"
 
 
 async def test_delete_blocked_by_active_checkin(

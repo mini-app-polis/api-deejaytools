@@ -219,6 +219,11 @@ async def load_song_with_partner(
     )
 
 
+# Every song is for a partner (a real one or a placeholder) or a managed
+# partnership.
+NO_PARTNER_MSG = "A song needs a partner or a managed partnership"
+
+
 async def assert_partner_owned(
     session: AsyncSession, user_id: str, partner_id: str | None
 ) -> bool:

@@ -85,14 +85,20 @@ async def test_a_minute_of_signing_up_is_one_message(
         headers=greg.headers,
     )
     assert named.status_code == 200, named.text
-    song = await _upload(client, greg, routine_name="What's up Danger")
+    song = await _upload(
+        client,
+        greg,
+        routine_name="What's up Danger",
+        managed_partnership_id=made.json()["data"]["id"],
+    )
     await _submit(client, greg, event["id"], song["id"])
 
     messages = await _by_title(discord_posts)
     assert messages["Gregory Rollinscott"] == [
         "🤝 created managed partnership Leigh Yu & Lemery Rollinscott",
         "👥 created team 'Future WOW'",
-        "🎵 added 'What's up Danger' (Classic) to The Open · "
+        "🎵 added 'What's up Danger' (Classic, managed partnership Leigh Yu & "
+        "Lemery Rollinscott) to The Open · "
         "[Drive file](https://drive.google.com/file/d/file-1/view)",
     ]
     assert messages["Admin"] == ["📅 created event The Open (2026-05-01 – 2026-05-03)"]
@@ -175,8 +181,9 @@ async def test_a_replacement_is_a_withdrawal_and_a_submission(
     admin = await person("admin", admin=True)
     event = await create_event(client, admin)
     jane = await person("jane")
-    old = await _upload(client, jane, routine_name="Ballad")
-    new = await _upload(client, jane, routine_name="Ballad Remix")
+    partner = await _partner(client, jane)
+    old = await _upload(client, jane, routine_name="Ballad", partner_id=partner)
+    new = await _upload(client, jane, routine_name="Ballad Remix", partner_id=partner)
     await _submit(client, jane, event["id"], old["id"])
     await discord_posts.changes()
 

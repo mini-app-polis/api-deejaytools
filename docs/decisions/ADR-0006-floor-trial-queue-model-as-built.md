@@ -49,7 +49,10 @@ on `checkins`, `queue_entries` and `runs`:
 Solo is no longer creatable. No UI produces a partnerless song, both
 creation paths have been closed, and the columns remain only so historical
 rows keep rendering and keep counting toward run limits. New code must not
-write a solo entity; read paths must continue to handle it.
+write a solo entity; read paths must continue to handle it. The API refuses
+a song with neither a partner nor a managed partnership on upload, create
+and edit, and migration 044 gave the songs stored that way their owner's
+Solo placeholder partner.
 
 Note `partners.kind = 'solo'` is unrelated — a placeholder partner record
 with a **non-null** `partner_id`. Those are pair entities.

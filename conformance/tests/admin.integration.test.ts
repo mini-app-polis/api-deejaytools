@@ -16,8 +16,8 @@ describe("admin tools (integration)", () => {
     const admin = await actor("admin", { admin: true });
     const event = await admin.post("/v1/events", { name: "Admin View", ...eventDates() });
     const alice = await actor("alice");
-    await alice.post("/v1/partners", { first_name: "Pat", last_name: "P", partner_role: "follower" });
-    const song = await alice.post("/v1/songs", { display_name: "Tune", division: "Classic" });
+    const partner = await alice.post("/v1/partners", { first_name: "Pat", last_name: "P", partner_role: "follower" });
+    const song = await alice.post("/v1/songs", { display_name: "Tune", division: "Classic", partner_id: partner.body.data.id });
     await alice.post("/v1/event-song-submissions", { event_id: event.body.data.id, song_id: song.body.data.id });
 
     expect((await admin.get(`/v1/admin/users/${alice.id}/partners`)).body.data).toHaveLength(1);

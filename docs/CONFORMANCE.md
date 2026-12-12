@@ -92,6 +92,12 @@ One difference is intended: a malformed JSON body answers **400**
 decision of 2026-11-02). A target that reproduces the old 500 fails the
 suite's malformed-JSON test.
 
+A second: a song with neither a partner nor a managed partnership is
+refused with **400** `A song needs a partner or a managed partnership` on
+`POST /v1/songs`, `PATCH /v1/songs/{id}` and the upload's final chunk, where
+the old API stored it. The suite's songs name a partner, and its content and
+upload tests check the refusal.
+
 ## What is and isn't covered
 
 Covered: every route in the contract table — request validation, response

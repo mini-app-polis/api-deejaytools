@@ -70,7 +70,7 @@ async def _partner(
 
 
 async def _set_partner(
-    client: httpx.AsyncClient, who: Any, song: str, partner_id: str | None
+    client: httpx.AsyncClient, who: Any, song: str, partner_id: str
 ) -> None:
     res = await client.patch(
         f"/v1/songs/{song}", json={"partner_id": partner_id}, headers=who.headers
@@ -119,7 +119,6 @@ async def test_nothing_is_queued_before_the_build_or_for_no_change(
         db, alice.id, partner_id=partner, drive_file_id=FILE, drive_folder_id="f"
     )
     await _set_partner(client, alice, built, partner)
-    await _set_partner(client, alice, built, None)
     res = await client.patch(
         f"/v1/songs/{built}", json={"routine_name": "Blue"}, headers=alice.headers
     )
@@ -158,7 +157,8 @@ async def test_a_cleared_partner_or_one_with_no_email_shares_nothing(
     alice = await person("alice")
     cleared = await insert_song(db, alice.id, drive_file_id=FILE, drive_folder_id="f")
     await _set_partner(client, alice, cleared, await _partner(client, alice))
-    await _set_partner(client, alice, cleared, None)
+    # The song has no partner by the time the job runs.
+    await db.execute("UPDATE songs SET partner_id = NULL WHERE id = $1", cleared)
 
     no_email = await insert_song(
         db, alice.id, drive_file_id="other-file", drive_folder_id="f"
