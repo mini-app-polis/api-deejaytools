@@ -5,8 +5,10 @@ create themselves, such as sessions, check-ins and queue entries."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import asyncpg
+import pytest
 
 
 def new_id(prefix: str) -> str:
@@ -147,3 +149,21 @@ async def drive_jobs(
         ((r["kind"], r["submission_id"], r["file_id"], r["status"]) for r in rows),
         key=lambda job: tuple(part or "" for part in job),
     )
+
+
+def record_trash_contexts(
+    monkeypatch: pytest.MonkeyPatch, module: Any
+) -> list[tuple[list[str], dict[str, str]]]:
+    """Record the files and context of each ``enqueue_trash_jobs`` call made
+    from ``module``, and still enqueue them."""
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    real = module.enqueue_trash_jobs
+
+    async def recording(
+        session: Any, file_ids: list[str], *, source: str, context: dict[str, str]
+    ) -> None:
+        calls.append((list(file_ids), dict(context)))
+        await real(session, file_ids, source=source, context=context)
+
+    monkeypatch.setattr(module, "enqueue_trash_jobs", recording)
+    return calls

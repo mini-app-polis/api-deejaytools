@@ -8831,7 +8831,7 @@
           "events"
         ],
         "summary": "Set an event's divisions",
-        "description": "Requires deejaytools.events.write on the event: its event managers, and admins. Replaces the shared divisions the event runs and its own (both empty: the whole shared list). The event's sessions follow: a division taken away goes from each of them, and one added comes to each as standard; a division kept keeps its state and limits. 409 DIVISION_IN_USE when a division taken away is still used by the event's song submissions, check-ins or runs; the message says which.",
+        "description": "Requires deejaytools.events.write on the event: its event managers, and admins. Replaces the shared divisions the event runs and its own (both empty: the whole shared list). The event's sessions follow: a division taken away goes from each of them, and one added comes to each as standard; a division kept keeps its state and limits. Sessions that are over or cancelled are left as they ran. 409 DIVISION_IN_USE when a division taken away is still used by the event's song submissions, check-ins or runs; the message says which.",
         "operationId": "put_event_divisions_v1_events__id__divisions_put",
         "parameters": [
           {

@@ -8,13 +8,16 @@ from typing import Any
 
 import asyncpg
 import httpx
+import pytest
 
+from api_deejaytools.routers import event_song_submissions as submission_routes
 from api_deejaytools.routers.events import compute_status
 
 from .content_helpers import (
     drive_jobs,
     insert_event,
     insert_song,
+    record_trash_contexts,
 )
 
 URL = "/v1/event-song-submissions"
@@ -406,8 +409,12 @@ async def _slot(db: asyncpg.Connection, event: str) -> list[tuple[str, str, str]
 
 
 async def test_replace_swaps_the_callers_own_submission_in_one_request(
-    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+    client: httpx.AsyncClient,
+    person: Callable,
+    db: asyncpg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    trashed = record_trash_contexts(monkeypatch, submission_routes)
     alice = await person("alice")
     event = await insert_event(db)
     old = await insert_song(db, alice.id, division="Classic", routine_name="Old")
@@ -433,6 +440,8 @@ async def test_replace_swaps_the_callers_own_submission_in_one_request(
         ("trash", "copy_old")
     }
     assert {j["submission_id"] for j in jobs if j["kind"] == "copy"} >= {data["id"]}
+    # The trash names the submission withdrawn, not the new one.
+    assert trashed == [(["copy_old"], {"submission_id": old_id, "user_id": alice.id})]
 
 
 async def test_without_replace_the_slot_is_still_taken_and_named(

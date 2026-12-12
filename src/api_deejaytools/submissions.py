@@ -312,14 +312,14 @@ async def slot_taken_error(
 
 async def withdraw_slot_holders(
     session: AsyncSession, holders: Sequence[SlotHolder]
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """Withdraw the slot's holders for a replacement, in the caller's
     transaction (under ``lock_entity_slot``), as ``DELETE
     /v1/event-song-submissions/{id}`` withdraws one: each is recorded as a
     withdrawal, so the activity feed says a withdrawal and then the new
-    submission. Returns their Drive copies, to trash once the replacement
-    commits."""
-    copies: list[str] = []
+    submission. Returns each withdrawn submission's id with its Drive copy,
+    for those that had one, to trash once the replacement commits."""
+    copies: list[tuple[str, str]] = []
     for holder in holders:
         gone = (
             await session.execute(
@@ -350,7 +350,7 @@ async def withdraw_slot_holders(
             },
         )
         if gone.drive_copy_file_id:
-            copies.append(gone.drive_copy_file_id)
+            copies.append((holder.id, gone.drive_copy_file_id))
     return copies
 
 

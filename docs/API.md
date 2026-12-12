@@ -1139,6 +1139,7 @@ export const SessionStatusSchema = z.enum([
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | divisions.`<n>`: Value error, is_priority is no longer accepted; send state (priority, standard or not_eligible) instead | A division carries the retired `is_priority` flag (also on `POST /v1/sessions`): refused rather than dropped, so an old client is not silently made standard |
 | 404 | `NOT_FOUND` | Session not found | Unknown id |
 | 500 | `DIVISIONS_UPDATE_FAILED` | Failed to update divisions | Transaction failed (always this message; the cause is logged, never returned) |
 
@@ -2984,7 +2985,7 @@ The divisions an event runs ([ADR-0018](decisions/ADR-0018-event-divisions.md)):
 
 **Auth:** `deejaytools.events.write` on the event: held through a role (an admin's, on any event) or granted on the event (its event manager). Not its DJs or coordinators.
 
-**Purpose:** Replace the shared divisions the event runs and its own. Both empty: the whole shared list again. Other is always offered and is never sent. The event's sessions follow the change: a division taken away goes from each of them, one added comes to each as `standard` (after the divisions the session has), and one kept keeps its state and run limit in every session.
+**Purpose:** Replace the shared divisions the event runs and its own. Both empty: the whole shared list again. Other is always offered and is never sent. The event's sessions follow the change: a division taken away goes from each of them, one added comes to each as `standard` (after the divisions the session has), and one kept keeps its state and run limit in every session. Sessions that are over (completed by the clock) or cancelled are left as they ran. The event's sessions are locked first, as a check-in locks its session, so a check-in made meanwhile either lands before the in-use check (and is counted) or after the change (and is refused).
 
 **Request body:**
 
@@ -3476,7 +3477,7 @@ const moveSubmissionBody = z.object({
 | 400 | `BAD_REQUEST` | Round selection is only available for the Classic division at The Open | A `round` other than `prelims_and_finals` outside Classic at The Open |
 | 404 | `NOT_FOUND` | Event song submission not found | No such submission |
 | 409 | `SUBMISSION_CHECKED_IN` | This entry is checked in to a session in `<old division>`. Complete or withdraw the check-in before moving it. | The song has a check-in with a live queue entry in a session of the event, in the old division, and the session is not `completed` or `cancelled` |
-| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for `<division>`. Remove it before adding another. | The entity already has a song in the new division for the event (for Classic at The Open, in an overlapping round), as for `POST /v1/event-song-submissions` |
+| 409 | `ENTITY_SLOT_TAKEN` | This entity already has a song submitted for `<division>`. Remove it before adding another. | The entity already has a song in the new division for the event (for Classic at The Open, in an overlapping round), as for `POST /v1/event-song-submissions`. Unlike there, the error carries no `details`: it does not name the submission holding the slot, and a move never replaces it |
 | 500 | `INTERNAL` | … | Update failed |
 
 ---

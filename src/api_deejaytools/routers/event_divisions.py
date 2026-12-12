@@ -8,7 +8,8 @@ An event chooses divisions from the shared list and adds its own; Other is
 always offered, last, and is never chosen. A division cannot be taken away
 while the event's song submissions, check-ins or runs use it. Its sessions
 follow the change: a division taken away goes from each of them, and one
-added comes to each as standard.
+added comes to each as standard; a session that is over or cancelled is
+left as it ran.
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, EventRef, require_event_scope
+from ..cache import invalidate_session_cache
 from ..clock import now_ms
 from ..database import get_db_session
 from ..domain import CHOOSABLE_DIVISIONS, OTHER_DIVISION, OTHER_DIVISION_MAX_LENGTH
@@ -40,7 +42,7 @@ from ..event_divisions import (
     load_event_divisions,
     sync_session_divisions,
 )
-from ..models import Event, EventDivision
+from ..models import Event, EventDivision, Session
 from ..services import change_feed
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
@@ -191,7 +193,8 @@ async def get_event_divisions(
         "and admins. Replaces the shared divisions the event runs and its own "
         "(both empty: the whole shared list). The event's sessions follow: a "
         "division taken away goes from each of them, and one added comes to "
-        "each as standard; a division kept keeps its state and limits. 409 "
+        "each as standard; a division kept keeps its state and limits. "
+        "Sessions that are over or cancelled are left as they ran. 409 "
         "DIVISION_IN_USE when a division taken away is still used by the "
         "event's song submissions, check-ins or runs; the message says which."
     ),
@@ -212,6 +215,20 @@ async def put_event_divisions(
     """Set an event's divisions."""
     event = change_feed.snapshot(await _load(db, id))
     shared, own = _checked(body)
+    # The event's sessions are locked before the in-use check, as a check-in
+    # locks its session before it inserts (lock_session_for_fill): a check-in
+    # made meanwhile is either committed, and counted below, or waits, and
+    # then finds its division gone.
+    session_ids = list(
+        (
+            await db.execute(
+                select(Session.id)
+                .where(Session.event_id == id)
+                .order_by(Session.id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
     before = await load_event_divisions(db, id)
     after = build_event_divisions(shared, own)
     removed = [d for d in before.divisions if d not in after.divisions]
@@ -254,4 +271,6 @@ async def put_event_divisions(
         covers=["event_divisions"],
     )
     await db.commit()
+    for session_id in session_ids:
+        invalidate_session_cache(session_id)
     return success((await load_event_divisions(db, id)).as_wire())

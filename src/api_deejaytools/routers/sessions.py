@@ -27,7 +27,7 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, Header, Path, Request, Response
 from fastapi.responses import JSONResponse
 from mini_app_polis.logger import LOG_FAILURE, get_logger, with_log_prefix
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
@@ -119,6 +119,19 @@ class DivisionItem(ZodModel):
     priority_run_limit: NonNegativeJsInt | None = Field(
         None, description="Runs before an entry loses priority; default 0."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_priority_flag(cls, data: Any) -> Any:
+        # The flag became ``state`` (ADR-0018). Unknown keys are dropped, so
+        # an old client's is_priority would silently make every division
+        # standard: refused instead, so the client hears of it.
+        if isinstance(data, dict) and "is_priority" in data:
+            raise ValueError(
+                "is_priority is no longer accepted; send state "
+                "(priority, standard or not_eligible) instead"
+            )
+        return data
 
 
 class CreateSessionBody(ZodModel):

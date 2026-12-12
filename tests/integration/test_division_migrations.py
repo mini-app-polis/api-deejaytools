@@ -1,10 +1,12 @@
-"""Migrations 040 and 041 over data stored before them (ADR-0018).
+"""Migrations 040, 041 and 043 over data stored before them (ADR-0018).
 
 040 turns each session division's priority flag into its state. 041 renames
 the shared NovInt Routines NextGen wherever it is stored, merging it with an
 event's own NextGen, and moves Superstar, chosen from the shared list, to the
-event's own divisions. Each is run again over rows written as they were
-before it, and again after that: both are idempotent.
+event's own divisions. 043 does the same for an event that never chose its
+divisions and stores data under Superstar: it chooses the whole shared list
+and Superstar as its own. Each is run again over rows written as they were
+before it, and again after that: all are idempotent.
 """
 
 from __future__ import annotations
@@ -13,6 +15,9 @@ from collections.abc import Callable
 from typing import Any
 
 import asyncpg
+import httpx
+
+from api_deejaytools.domain import CHOOSABLE_DIVISIONS
 
 from .conftest import ROOT
 from .content_helpers import insert_event, insert_song, new_id
@@ -20,6 +25,7 @@ from .queue_helpers import dancer_pair, insert_floor_session, insert_run
 
 MIGRATION_040 = ROOT / "migrations" / "040_session_division_states.sql"
 MIGRATION_041 = ROOT / "migrations" / "041_nextgen_and_superstar.sql"
+MIGRATION_043 = ROOT / "migrations" / "043_superstar_for_unchosen_events.sql"
 
 
 async def _event_division(
@@ -323,3 +329,67 @@ async def test_041_keeps_superstar_as_an_events_own_division(
         == "Superstar"
     )
     assert await _session_divisions(db, session_id) == {("Superstar", "priority", 0, 1)}
+
+
+async def test_043_keeps_superstar_for_events_that_never_chose_divisions(
+    client: httpx.AsyncClient, db: asyncpg.Connection, person: Callable[..., Any]
+) -> None:
+    dancer = await person("dancer")
+    # Never chose; a song entered under Superstar (the song's own division).
+    entered = await insert_event(db, name="Entered")
+    song = await insert_song(db, dancer.id, division="Superstar")
+    await db.execute(
+        "INSERT INTO event_song_submissions (id, event_id, song_id,"
+        " submitted_by_user_id, created_at) VALUES ($1, $2, $3, $4, 1)",
+        new_id("ess"),
+        entered,
+        song,
+        dancer.id,
+    )
+    # Never chose; only a session that runs Superstar, with its state.
+    floor = await insert_event(db, name="Floor")
+    session_id = await insert_floor_session(
+        db,
+        event_id=floor,
+        divisions=(("Classic", "standard", 0), ("Superstar", "priority", 2)),
+    )
+    # Never chose; only a run limit for Superstar.
+    ran = await insert_event(db, name="Limited")
+    await db.execute(
+        "INSERT INTO event_division_run_limits VALUES ($1, 'Superstar', 3)", ran
+    )
+    # Never chose, no Superstar: still the shared list, nothing written.
+    plain = await insert_event(db, name="Plain")
+    await insert_floor_session(db, event_id=plain)
+    # Chose its divisions: left as it chose them.
+    chose = await insert_event(db, name="Chose")
+    await _event_division(db, chose, "Classic", own=False)
+    await db.execute(
+        "INSERT INTO event_division_run_limits VALUES ($1, 'Superstar', 1)", chose
+    )
+
+    await db.execute(MIGRATION_043.read_text())
+    await db.execute(MIGRATION_043.read_text())
+
+    # What each ran before 041: the whole shared list, Superstar as its own.
+    ran_before = {(name, False, 0) for name in CHOOSABLE_DIVISIONS} | {
+        ("Superstar", True, 0)
+    }
+    for event_id in (entered, floor, ran):
+        assert await _event_divisions(db, event_id) == ran_before, event_id
+    assert await _event_divisions(db, plain) == set()
+    assert await _event_divisions(db, chose) == {("Classic", False, 0)}
+    # Read back as the event's divisions: the shared list, then Superstar,
+    # then Other.
+    res = await client.get(f"/v1/events/{floor}/divisions")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["chosen"] is True
+    assert data["shared"] == list(CHOOSABLE_DIVISIONS)
+    assert data["own"] == ["Superstar"]
+    assert data["divisions"] == [*CHOOSABLE_DIVISIONS, "Superstar", "Other"]
+    # The session is as it was.
+    assert await _session_divisions(db, session_id) == {
+        ("Classic", "standard", 0, 0),
+        ("Superstar", "priority", 1, 2),
+    }
