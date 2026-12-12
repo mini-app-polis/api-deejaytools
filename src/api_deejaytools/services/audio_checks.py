@@ -486,7 +486,7 @@ async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
     last check failed (the measuring, or the AI result) at least
     ``RETRY_AFTER_MS`` ago, oldest first. A song with no Drive file yet, or
     deleted, waits. A song its build is checking meanwhile is skipped, and
-    one it has just checked is no longer due (:func:`check_song_if_due`).
+    one it has just checked is not due (:func:`check_song_if_due`).
     Never raises for one song: a file that cannot be downloaded or measured
     is stored with its error.
     """
