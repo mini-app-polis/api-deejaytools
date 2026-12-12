@@ -56,6 +56,10 @@ jobs:
       # web app's schemas against docs/openapi.json, and the conformance
       # suite. The script says what each is.
       integration-commands: bash scripts/integration_checks.sh
+      # The integration stage as three parallel jobs, each with its own
+      # Postgres and every third test file; coverage is combined and held to
+      # the floor once.
+      integration-shards: 3
       railway-service: api-deejaytools
       url: ${{ vars.API_URL_PRODUCTION }}
       url-development: ${{ vars.API_URL_DEVELOPMENT }}
