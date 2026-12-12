@@ -352,8 +352,7 @@ async def test_the_retired_priority_flag_is_refused_not_dropped(
     # Nothing was written.
     assert (
         await db.fetch(
-            "SELECT division_name, state FROM session_divisions"
-            " ORDER BY division_name"
+            "SELECT division_name, state FROM session_divisions ORDER BY division_name"
         )
         == before
     )
