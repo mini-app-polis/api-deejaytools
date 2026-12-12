@@ -1,3 +1,18 @@
+# [1.74.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.73.0...v1.74.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.17.5 ([31048d0](https://github.com/mini-app-polis/api-deejaytools/commit/31048d0e9df1342ea437e5d9aa78fdd73fd6dcfb))
+
+
+### Features
+
+* **audio-checks:** store waveform RMS beside 800 peaks ([9e22a1b](https://github.com/mini-app-polis/api-deejaytools/commit/9e22a1b219db9d694f0bf4e0914f0ac96a581b2f))
+* **divisions:** per-session division states, event divisions that follow into sessions, NextGen and Superstar ([799ccbf](https://github.com/mini-app-polis/api-deejaytools/commit/799ccbf0e448be86aa4c70e5a65e6e11c9e1e3b4))
+* **divisions:** sessions, check-in and the event divisions API use the per-session division state ([c53574a](https://github.com/mini-app-polis/api-deejaytools/commit/c53574af87ef5fce92c2230c8f031188a40dd907))
+* **submissions:** replace the caller's own submission in a taken slot in one request ([3fdee42](https://github.com/mini-app-polis/api-deejaytools/commit/3fdee42c3755959b1a762d725faaccc51f927923))
+
 # [1.73.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.72.0...v1.73.0) (2026-12-11)
 
 
