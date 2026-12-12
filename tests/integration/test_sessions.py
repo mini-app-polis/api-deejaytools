@@ -47,7 +47,7 @@ async def _session(
     body = {
         "name": "  Friday  ",
         "divisions": [
-            {"division_name": "Classic", "is_priority": True, "priority_run_limit": 2},
+            {"division_name": "Classic", "state": "priority", "priority_run_limit": 2},
             {"division_name": "Showcase"},
             {"division_name": "Other"},
             {"division_name": "  "},
@@ -73,9 +73,13 @@ async def test_create_returns_session_with_divisions(
     assert (data["active_priority_max"], data["active_non_priority_max"]) == (6, 4)
     assert data["queue_depth"] == {"priority": 0, "non_priority": 0, "active": 0}
     assert [
-        (d["division_name"], d["is_priority"], d["sort_order"], d["priority_run_limit"])
+        (d["division_name"], d["state"], d["sort_order"], d["priority_run_limit"])
         for d in data["divisions"]
-    ] == [("Classic", True, 0, 2), ("Showcase", False, 1, 0), ("Other", False, 2, 0)]
+    ] == [
+        ("Classic", "priority", 0, 2),
+        ("Showcase", "standard", 1, 0),
+        ("Other", "standard", 2, 0),
+    ]
     assert "event_name" not in data and "has_active_checkin" not in data
 
 
@@ -297,8 +301,9 @@ async def test_put_divisions_upserts_by_name(
         f"/v1/sessions/{session['id']}/divisions",
         json={
             "divisions": [
-                {"division_name": "Classic", "is_priority": False, "sort_order": 5},
-                {"division_name": "Masters", "is_priority": True},
+                {"division_name": "Classic", "state": "standard", "sort_order": 5},
+                {"division_name": "Masters", "state": "priority"},
+                {"division_name": "Showcase", "state": "not_eligible"},
             ]
         },
         headers=admin.headers,
@@ -306,7 +311,10 @@ async def test_put_divisions_upserts_by_name(
 
     divisions = {d["division_name"]: d for d in res.json()["data"]["divisions"]}
     assert divisions["Classic"]["id"] == classic_id  # kept its row
-    assert divisions["Classic"]["is_priority"] is False
+    assert divisions["Classic"]["state"] == "standard"
+    assert divisions["Masters"]["state"] == "priority"
+    # Not eligible is a state of a division the session lists, not a removal.
+    assert divisions["Showcase"]["state"] == "not_eligible"
     assert set(divisions) == {"Classic", "Showcase", "Other", "Masters"}
 
 
@@ -330,7 +338,7 @@ async def test_a_failed_divisions_update_hides_the_database_text(
     monkeypatch.setattr(session_routes, "_division_rows", boom)
     res = await client.put(
         f"/v1/sessions/{session['id']}/divisions",
-        json={"divisions": [{"division_name": "Classic", "is_priority": False}]},
+        json={"divisions": [{"division_name": "Classic", "state": "standard"}]},
         headers=admin.headers,
     )
     assert res.status_code == 500

@@ -6,7 +6,8 @@ has an optional caller: a valid, synced caller also gets
 ``has_active_checkin`` on each session, and admins and event staff read it
 fresh; anonymous responses omit that key entirely. Changes are behind
 ``deejaytools.sessions.write`` on the session's event (event-scoped,
-ADR-0012), which the event's manager carries on it and its DJ does not: the
+ADR-0012), which the event's manager carries on it and its DJ and Routines staff
+do not: the
 body's ``event_id`` for a create, the path session's for the rest. A session with no event, or a create without one, needs the scope
 through a role (an admin's).
 
@@ -72,6 +73,7 @@ from ..models import (
     Session,
     SessionDivision,
 )
+from ..queue.admission import DivisionState
 from ..services import change_feed
 from ..validation import (
     JsInt,
@@ -104,8 +106,12 @@ class DivisionItem(ZodModel):
             "included. Blank names are skipped."
         ),
     )
-    is_priority: bool | None = Field(
-        None, description="Priority division; default false."
+    state: DivisionState | None = Field(
+        None,
+        description=(
+            "The division's state in this session: priority, standard or "
+            "not_eligible (its dancers cannot check in); default standard."
+        ),
     )
     sort_order: JsInt | None = Field(
         None, description="Display order; default its index."
@@ -171,7 +177,13 @@ class DivisionData(BaseModel):
 
     id: str = Field(..., description="Division row id.")
     division_name: str = Field(..., description="Division name.")
-    is_priority: bool = Field(..., description="Priority division.")
+    state: DivisionState = Field(
+        ...,
+        description=(
+            "The division's state in this session: priority, standard or "
+            "not_eligible (its dancers cannot check in)."
+        ),
+    )
     sort_order: int = Field(..., description="Display order.")
     priority_run_limit: int = Field(..., description="Priority run limit.")
 
@@ -283,7 +295,7 @@ def map_division(d: SessionDivision) -> dict[str, Any]:
     return {
         "id": d.id,
         "division_name": d.division_name,
-        "is_priority": d.is_priority,
+        "state": d.state,
         "sort_order": d.sort_order,
         "priority_run_limit": d.priority_run_limit,
     }
@@ -436,7 +448,7 @@ def _division_rows(session_id: str, items: list[DivisionItem]) -> list[dict[str,
                 "id": str(uuid.uuid4()),
                 "session_id": session_id,
                 "division_name": name,
-                "is_priority": d.is_priority if d.is_priority is not None else False,
+                "state": d.state if d.state is not None else "standard",
                 "sort_order": d.sort_order if d.sort_order is not None else i,
                 "priority_run_limit": d.priority_run_limit or 0,
             }
@@ -702,7 +714,7 @@ async def put_divisions(
                         SessionDivision.division_name,
                     ],
                     set_={
-                        "is_priority": stmt.excluded.is_priority,
+                        "state": stmt.excluded.state,
                         "priority_run_limit": stmt.excluded.priority_run_limit,
                         "sort_order": stmt.excluded.sort_order,
                     },

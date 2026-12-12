@@ -23,7 +23,14 @@ from api_deejaytools.validation import Email, JsInt, JsNumber, ZodModel
 def test_divisions_flat_order() -> None:
     assert DIVISIONS[:3] == ("Classic", "Showcase", "Rising Star Classic")
     assert DIVISIONS[-1] == "Other"
-    assert len(DIVISIONS) == 17
+    assert len(DIVISIONS) == 16
+
+
+def test_novint_routines_is_nextgen_and_superstar_is_off_the_shared_list() -> None:
+    assert "NextGen" in DIVISIONS
+    assert DIVISIONS.index("NextGen") == DIVISIONS.index("ProAm FollowerAm") + 1
+    assert "NovInt Routines" not in DIVISIONS
+    assert "Superstar" not in DIVISIONS
 
 
 def test_song_entity_key_precedence() -> None:

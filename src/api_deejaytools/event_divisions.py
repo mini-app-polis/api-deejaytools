@@ -11,10 +11,12 @@ matching all read it, never ``DIVISIONS`` directly for an event.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .domain import (
@@ -161,8 +163,9 @@ async def divisions_in_use(
     db: AsyncSession, event_id: str, names: Iterable[str]
 ) -> dict[str, list[str]]:
     """For each of ``names`` the event still uses, what uses it: its song
-    submissions (by the division they count as), its sessions, and their
-    check-ins and runs."""
+    submissions (by the division they count as), and its sessions' check-ins
+    and runs. A session listing the division does not count: the division
+    goes from the event's sessions with it (``sync_session_divisions``)."""
     wanted = {js_trim(n) for n in names}
     if not wanted:
         return {}
@@ -189,14 +192,6 @@ async def divisions_in_use(
     session_ids = select(Session.id).where(Session.event_id == event_id)
     for (name,) in (
         await db.execute(
-            select(SessionDivision.division_name)
-            .where(SessionDivision.session_id.in_(session_ids))
-            .distinct()
-        )
-    ).all():
-        note(name, "sessions")
-    for (name,) in (
-        await db.execute(
             select(Checkin.division_name)
             .where(Checkin.session_id.in_(session_ids))
             .distinct()
@@ -217,3 +212,72 @@ async def divisions_in_use(
     ).all():
         note(name, "runs")
     return {name: uses[name] for name in sorted(uses)}
+
+
+def in_use_message(in_use: dict[str, list[str]]) -> str:
+    """The 409 DIVISION_IN_USE message: each division with what uses it, and
+    what to do about the song submissions and check-ins among them."""
+    detail = "; ".join(f"{name} ({', '.join(what)})" for name, what in in_use.items())
+    used = {what for whats in in_use.values() for what in whats}
+    movable = [
+        noun
+        for kind, noun in (("song submissions", "entries"), ("check-ins", "check-ins"))
+        if kind in used
+    ]
+    advice = (
+        f" Move or withdraw those {' and '.join(movable)} first." if movable else ""
+    )
+    return f"Still in use, so they can't be removed: {detail}.{advice}"
+
+
+async def sync_session_divisions(
+    db: AsyncSession, event_id: str, removed: Iterable[str], added: Iterable[str]
+) -> None:
+    """Keep the event's sessions on the event's divisions after a change: a
+    division taken from the event goes from each of its sessions, and one
+    added comes to each of them as standard, after the divisions it has. A
+    division the event keeps keeps its state and limits in every session.
+    Call it once ``divisions_in_use`` has cleared ``removed``."""
+    session_ids = select(Session.id).where(Session.event_id == event_id)
+    gone = [js_trim(n) for n in removed]
+    if gone:
+        await db.execute(
+            delete(SessionDivision).where(
+                SessionDivision.session_id.in_(session_ids),
+                SessionDivision.division_name.in_(gone),
+            )
+        )
+    new = [js_trim(n) for n in added]
+    if not new:
+        return
+    for session_id, last in (
+        await db.execute(
+            select(Session.id, func.max(SessionDivision.sort_order))
+            .outerjoin(SessionDivision, SessionDivision.session_id == Session.id)
+            .where(Session.event_id == event_id)
+            .group_by(Session.id)
+        )
+    ).all():
+        start = -1 if last is None else last
+        await db.execute(
+            insert(SessionDivision)
+            .values(
+                [
+                    {
+                        "id": str(uuid.uuid4()),
+                        "session_id": session_id,
+                        "division_name": name,
+                        "state": "standard",
+                        "sort_order": start + 1 + i,
+                        "priority_run_limit": 0,
+                    }
+                    for i, name in enumerate(new)
+                ]
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    SessionDivision.session_id,
+                    SessionDivision.division_name,
+                ]
+            )
+        )

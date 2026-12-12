@@ -274,6 +274,59 @@ async def test_post_admission_demotes_after_run_limit(
     assert res.json()["data"]["initialQueue"] == "non_priority"
 
 
+@pytest.mark.parametrize(
+    ("state", "queue"), [("priority", "priority"), ("standard", "non_priority")]
+)
+async def test_post_enters_the_queue_its_divisions_state_gives(
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    db: asyncpg.Connection,
+    state: str,
+    queue: str,
+) -> None:
+    me = await person()
+    d = await dancer_pair(db, user_id=me.id)
+    session_id = await _waiting_session(db, divisions=(("Classic", state, 1),))
+    res = await client.post(
+        "/v1/checkins", json=_body(session_id, d), headers=me.headers
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["initialQueue"] == queue
+
+
+async def test_post_refuses_a_division_not_eligible_for_the_session(
+    client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
+) -> None:
+    me = await person()
+    d = await dancer_pair(db, user_id=me.id)
+    session_id = await _waiting_session(
+        db, divisions=(("Classic", "not_eligible", 0), ("Masters", "standard", 0))
+    )
+    res = await client.post(
+        "/v1/checkins", json=_body(session_id, d), headers=me.headers
+    )
+    # Named: the division and the session ("Floor").
+    assert _error(res) == (
+        400,
+        "BAD_REQUEST",
+        "Classic is not eligible for Floor: its dancers cannot check in to "
+        "this session",
+    )
+    assert await db.fetchval("SELECT count(*) FROM checkins") == 0
+    # The session still lists it, and its other divisions check in.
+    session = (await client.get(f"/v1/sessions/{session_id}")).json()["data"]
+    assert {(x["division_name"], x["state"]) for x in session["divisions"]} == {
+        ("Classic", "not_eligible"),
+        ("Masters", "standard"),
+    }
+    res = await client.post(
+        "/v1/checkins",
+        json=_body(session_id, d, divisionName="Masters"),
+        headers=me.headers,
+    )
+    assert res.status_code == 201, res.text
+
+
 async def test_post_auto_fills_inside_the_trial(
     client: httpx.AsyncClient, person: Callable[..., Any], db: asyncpg.Connection
 ) -> None:

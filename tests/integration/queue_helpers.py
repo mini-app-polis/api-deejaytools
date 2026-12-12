@@ -50,10 +50,11 @@ async def insert_floor_session(
     ends_at: int | None = None,
     priority_max: int = 6,
     non_priority_max: int = 4,
-    divisions: tuple[tuple[str, bool, int], ...] = (("Classic", False, 0),),
+    divisions: tuple[tuple[str, bool | str, int], ...] = (("Classic", False, 0),),
 ) -> str:
     """A session whose floor trial is under way unless told otherwise, with
-    divisions given as (name, is_priority, priority_run_limit)."""
+    divisions given as (name, state, priority_run_limit): state is priority,
+    standard or not_eligible, or a bool for priority or standard."""
     now = now_ms()
     session_id = new_id("ses")
     await db.execute(
@@ -70,15 +71,17 @@ async def insert_floor_session(
         priority_max,
         non_priority_max,
     )
-    for i, (name, is_priority, limit) in enumerate(divisions):
+    for i, (name, state, limit) in enumerate(divisions):
+        if isinstance(state, bool):
+            state = "priority" if state else "standard"
         await db.execute(
             "INSERT INTO session_divisions (id, session_id, division_name,"
-            " is_priority, sort_order, priority_run_limit)"
+            " state, sort_order, priority_run_limit)"
             " VALUES ($1, $2, $3, $4, $5, $6)",
             new_id("sd"),
             session_id,
             name,
-            is_priority,
+            state,
             i,
             limit,
         )

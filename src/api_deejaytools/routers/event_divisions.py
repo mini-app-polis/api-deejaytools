@@ -6,7 +6,9 @@ submission and check-in pickers read them before sign-in. Setting them needs
 
 An event chooses divisions from the shared list and adds its own; Other is
 always offered, last, and is never chosen. A division cannot be taken away
-while the event's song submissions, sessions, check-ins or runs use it.
+while the event's song submissions, check-ins or runs use it. Its sessions
+follow the change: a division taken away goes from each of them, and one
+added comes to each as standard.
 """
 
 from __future__ import annotations
@@ -34,7 +36,9 @@ from ..errors import (
 from ..event_divisions import (
     build_event_divisions,
     divisions_in_use,
+    in_use_message,
     load_event_divisions,
+    sync_session_divisions,
 )
 from ..models import Event, EventDivision
 from ..services import change_feed
@@ -185,9 +189,11 @@ async def get_event_divisions(
     description=(
         "Requires deejaytools.events.write on the event: its event managers, "
         "and admins. Replaces the shared divisions the event runs and its own "
-        "(both empty: the whole shared list). 409 DIVISION_IN_USE when a "
-        "division taken away is still used by the event's song submissions, "
-        "sessions, check-ins or runs; the message says which."
+        "(both empty: the whole shared list). The event's sessions follow: a "
+        "division taken away goes from each of them, and one added comes to "
+        "each as standard; a division kept keeps its state and limits. 409 "
+        "DIVISION_IN_USE when a division taken away is still used by the "
+        "event's song submissions, check-ins or runs; the message says which."
     ),
     responses={
         **ON_EVENT,
@@ -209,17 +215,10 @@ async def put_event_divisions(
     before = await load_event_divisions(db, id)
     after = build_event_divisions(shared, own)
     removed = [d for d in before.divisions if d not in after.divisions]
+    added = [d for d in after.divisions if d not in before.divisions]
     in_use = await divisions_in_use(db, id, removed)
     if in_use:
-        detail = "; ".join(
-            f"{name} ({', '.join(what)})" for name, what in in_use.items()
-        )
-        raise api_error(
-            409,
-            "DIVISION_IN_USE",
-            f"Still in use, so they can't be removed: {detail}. "
-            "Move or withdraw those entries first.",
-        )
+        raise api_error(409, "DIVISION_IN_USE", in_use_message(in_use))
     await db.execute(delete(EventDivision).where(EventDivision.event_id == id))
     stamp = now_ms()
     rows = [
@@ -245,6 +244,7 @@ async def put_event_divisions(
     ]
     if rows:
         await db.execute(insert(EventDivision), rows)
+    await sync_session_divisions(db, id, removed, added)
     change_feed.record(
         db,
         "events",

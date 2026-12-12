@@ -81,3 +81,44 @@ def test_typed_other_division_is_required_for_other_only() -> None:
     for bad in (None, "", "   ", "other", "x" * 101):
         with pytest.raises(ApiError):
             typed_other_division("Other", bad)
+
+
+def test_the_in_use_message_names_only_what_uses_it() -> None:
+    from api_deejaytools.event_divisions import in_use_message
+
+    assert in_use_message({"Masters": ["check-ins"]}) == (
+        "Still in use, so they can't be removed: Masters (check-ins). "
+        "Move or withdraw those check-ins first."
+    )
+    assert in_use_message(
+        {"Classic": ["song submissions"], "Masters": ["check-ins", "runs"]}
+    ) == (
+        "Still in use, so they can't be removed: Classic (song submissions); "
+        "Masters (check-ins, runs). Move or withdraw those entries and "
+        "check-ins first."
+    )
+    # Runs alone: nothing to move or withdraw, and no entries named.
+    message = in_use_message({"Masters": ["runs"]})
+    assert message == "Still in use, so they can't be removed: Masters (runs)."
+    assert "entries" not in message
+
+
+@pytest.mark.parametrize("state", ["priority", "standard", "not_eligible"])
+def test_a_session_division_takes_each_of_three_states(state: str) -> None:
+    from api_deejaytools.routers.sessions import DivisionItem
+
+    item = DivisionItem.model_validate({"division_name": "Classic", "state": state})
+    assert item.state == state
+
+
+def test_a_session_division_refuses_any_other_state_and_ignores_the_old_flag() -> None:
+    from pydantic import ValidationError
+
+    from api_deejaytools.routers.sessions import DivisionItem
+
+    with pytest.raises(ValidationError):
+        DivisionItem.model_validate({"division_name": "Classic", "state": "eligible"})
+    # The old flag is not read: unknown keys are dropped, as zod drops them.
+    old = DivisionItem.model_validate({"division_name": "Classic", "is_priority": True})
+    assert old.state is None
+    assert DivisionItem.model_validate({"division_name": "Classic"}).state is None

@@ -228,8 +228,12 @@ async def test_a_division_in_use_cannot_be_taken_away(
     assert res.status_code == 409, res.text
     error = res.json()["error"]
     assert error["code"] == "DIVISION_IN_USE"
-    assert "Masters (sessions)" in error["message"]
-    assert "Showcase (song submissions)" in error["message"]
+    # A session listing Masters does not hold it: only what is entered does.
+    assert "Masters" not in error["message"]
+    assert error["message"] == (
+        "Still in use, so they can't be removed: Showcase (song submissions). "
+        "Move or withdraw those entries first."
+    )
     assert (await client.get(_url(event_id))).json()["data"]["chosen"] is False
 
     ok = await client.put(
@@ -299,6 +303,12 @@ async def test_migration_033_renames_not_listed_to_other(
     dancer = await person("dancer")
     old = "My Division Is Not Listed"
     song_id = await insert_song(db, dancer.id, division=old)
+    # The session_divisions migration 033 ran over: a priority flag, which
+    # migration 040 turned into a state.
+    await db.execute(
+        "ALTER TABLE session_divisions"
+        " ADD COLUMN is_priority BOOLEAN NOT NULL DEFAULT false"
+    )
     session_id = new_id("ses")
     await db.execute(
         "INSERT INTO sessions (id, name, checkin_opens_at, floor_trial_starts_at,"
@@ -324,10 +334,43 @@ async def test_migration_033_renames_not_listed_to_other(
     )
 
     await db.execute((ROOT / "migrations" / "033_event_divisions.sql").read_text())
+    await db.execute(
+        (ROOT / "migrations" / "040_session_division_states.sql").read_text()
+    )
 
     assert await db.fetchval("SELECT division FROM songs") == "Other"
     assert await db.fetchval("SELECT other_division FROM songs") is None
-    assert await db.fetch(
-        "SELECT division_name, is_priority FROM session_divisions"
-    ) == [("Other", True)]
+    assert await db.fetch("SELECT division_name, state FROM session_divisions") == [
+        ("Other", "priority")
+    ]
     assert await db.fetchval("SELECT division_name FROM checkins") == "Other"
+
+
+async def test_nextgen_is_shared_and_superstar_is_an_events_own(
+    client: httpx.AsyncClient, person: Callable[..., Any]
+) -> None:
+    admin = await person("admin", admin=True)
+    event_id = await _event(client, admin)
+    shared = (await client.get("/v1/divisions")).json()["data"]["divisions"]
+    assert "NextGen" in shared
+    assert "NovInt Routines" not in shared and "Superstar" not in shared
+
+    for body, message in (
+        ({"shared": ["NovInt Routines"], "own": []}, "is not a shared division"),
+        ({"shared": ["Superstar"], "own": []}, "is not a shared division"),
+        ({"shared": [], "own": ["nextgen"]}, "is already a shared division"),
+    ):
+        res = await client.put(_url(event_id), json=body, headers=admin.headers)
+        assert res.status_code == 400, res.text
+        assert message in res.json()["error"]["message"]
+
+    res = await client.put(
+        _url(event_id),
+        json={"shared": ["NextGen"], "own": ["Superstar"]},
+        headers=admin.headers,
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["shared"] == ["NextGen"]
+    assert data["own"] == ["Superstar"]
+    assert data["divisions"] == ["NextGen", "Superstar", "Other"]
