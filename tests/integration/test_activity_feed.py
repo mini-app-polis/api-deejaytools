@@ -168,7 +168,9 @@ async def test_a_withdrawn_submission_and_an_edit(
     assert withdrawn.status_code == 204, withdrawn.text
     assert (await _by_title(discord_posts))["Jane"] == [
         "✏️ edited 'Ballad II' (division, routine name)",
-        "↩️ withdrew 'Ballad II' from Swing Fling (Showcase)",
+        # An entered song is named by its file in the event's folder, as staff
+        # know it: the copy was made, and named, when it was submitted.
+        "↩️ withdrew 'Jane\\_PatPartner\\_Classic\\_2027\\_Ballad\\_v01.mp3' from Swing Fling (Showcase)",
     ]
 
 
@@ -194,8 +196,8 @@ async def test_a_replacement_is_a_withdrawal_and_a_submission(
     )
     assert replaced.status_code == 201, replaced.text
     assert (await _by_title(discord_posts))["Jane"] == [
-        "↩️ withdrew 'Ballad' from Swing Fling (Classic)",
-        "📨 submitted 'Ballad Remix' to Swing Fling (Classic)",
+        "↩️ withdrew 'Jane\\_PatPartner\\_Classic\\_2027\\_Ballad\\_v01.mp3' from Swing Fling (Classic)",
+        "📨 submitted 'Jane\\_PatPartner\\_Classic\\_2027\\_BalladRemix\\_v01.mp3' to Swing Fling (Classic)",
     ]
 
 
@@ -217,7 +219,9 @@ async def test_an_admin_move_names_both_divisions(
     )
     assert moved.status_code == 200, moved.text
     assert (await _by_title(discord_posts))["Admin"][-1] == (
-        "🔀 moved 'Ballad' at Swing Fling from Classic to Showcase"
+        # Named by the copy's file in the division it now has.
+        "🔀 moved 'Jane\\_PatPartner\\_Showcase\\_2027\\_Ballad\\_v01.mp3' at Swing Fling "
+        "from Classic to Showcase"
     )
 
 

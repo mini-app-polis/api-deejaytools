@@ -79,6 +79,7 @@ SNAPSHOT_COLUMNS: Mapping[str, tuple[str, ...]] = {
         "song_id",
         "submitted_by_user_id",
         "division",
+        "other_division",
         "round",
     ),
     "partners": ("id", "first_name", "last_name", "kind"),
