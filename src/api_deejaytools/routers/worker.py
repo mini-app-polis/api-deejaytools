@@ -11,8 +11,8 @@ Gate: the machine's named key (``require_machine_scope``,
 ``deejaytools.worker.run``); anything else is a 401. Then the job type's
 switch: with ``WORKER_DRIVE_JOBS`` or ``WORKER_FOLDER_SWEEP`` off, the
 scheduler runs that type here as before, and its routes answer
-``409 NOT_HANDED_TO_WORKER``. A claim the worker no longer holds (its lease
-ran out and the job or sweep was claimed again) is ``409 LEASE_LOST``.
+``409 NOT_HANDED_TO_WORKER``. A claim whose lease ran out, with the job or
+sweep claimed again since, is ``409 LEASE_LOST``.
 
 Not in the OpenAPI document: no browser calls these, and the worker's side
 of the contract is pinned by tests/fixtures/worker_contract.json.
@@ -46,7 +46,9 @@ WorkerResponse = Envelope[dict[str, Any]]
 class FailBody(BaseModel):
     """What the worker reports when a Drive job failed."""
 
-    error: str = Field(..., min_length=1, max_length=2000)
+    error: str = Field(
+        ..., min_length=1, max_length=2000, description="What went wrong."
+    )
     refused: bool = Field(
         default=False,
         description="True when retrying cannot help: the job fails at once.",
@@ -58,7 +60,9 @@ class CopyResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    file_id: str = Field(..., min_length=1, max_length=200)
+    file_id: str = Field(
+        ..., min_length=1, max_length=200, description="The copy's Drive file id."
+    )
     reused: bool = Field(
         default=False,
         description="True when an earlier copy tagged for the submission was found.",
@@ -70,7 +74,9 @@ class ShareFolderResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    folder_id: str = Field(..., min_length=1, max_length=200)
+    folder_id: str = Field(
+        ..., min_length=1, max_length=200, description="The shared folder's Drive id."
+    )
 
 
 class MovedShare(BaseModel):
@@ -78,8 +84,12 @@ class MovedShare(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["folder", "song_file"]
-    file_id: str = Field(..., min_length=1, max_length=200)
+    kind: Literal["folder", "song_file"] = Field(
+        ..., description="Whether a folder or a song file moved."
+    )
+    file_id: str = Field(
+        ..., min_length=1, max_length=200, description="Its Drive file id."
+    )
     removed: int = Field(
         ..., ge=0, description="Reader permissions of the old address removed."
     )
@@ -94,14 +104,18 @@ class MoveSharesResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    moved: list[MovedShare] = Field(..., max_length=10_000)
+    moved: list[MovedShare] = Field(
+        ..., max_length=10_000, description="Each folder and song file moved."
+    )
 
 
 class CompleteBody(BaseModel):
     """What the worker reports when a Drive job succeeded: the kind's result
     (``RESULTS``); nothing for the other kinds."""
 
-    result: CopyResult | ShareFolderResult | MoveSharesResult | None = None
+    result: CopyResult | ShareFolderResult | MoveSharesResult | None = Field(
+        default=None, description="The kind's result; none for the other kinds."
+    )
 
 
 RESULTS: dict[str, tuple[type[BaseModel], str]] = {
