@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import Caller, require_machine_scope
 from ..config import get_settings
 from ..database import get_db_session
-from ..errors import ApiError, api_error, success
+from ..errors import ApiError, api_error, bad_request, success
 from ..services import scheduler, worker_queue
 from ..services.drive_jobs import processor, sweep
 
@@ -47,6 +47,23 @@ class FailBody(BaseModel):
         default=False,
         description="True when retrying cannot help: the job fails at once.",
     )
+
+
+class CopyResult(BaseModel):
+    """The copy the worker made for a ``copy`` job."""
+
+    file_id: str = Field(..., min_length=1, max_length=200)
+    reused: bool = Field(
+        default=False,
+        description="True when an earlier copy tagged for the submission was found.",
+    )
+
+
+class CompleteBody(BaseModel):
+    """What the worker reports when a Drive job succeeded: a ``copy`` job's
+    copy; nothing for the other kinds."""
+
+    result: CopyResult | None = None
 
 
 class SweepDoneBody(BaseModel):
@@ -84,29 +101,41 @@ async def claim_drive_job(
     claimed = await processor.claim_worker_job(session, _drive_kinds())
     if claimed is None:
         return success({"job": None})
-    job, lease_expires_at = claimed
-    return success(
-        {
-            "job": {
-                "id": job.id,
-                "kind": job.kind,
-                "file_id": job.file_id,
-                "attempts": job.attempts,
-                "lease_expires_at": lease_expires_at,
-            }
-        }
-    )
+    job, lease_expires_at, context = claimed
+    data: dict[str, Any] = {
+        "id": job.id,
+        "kind": job.kind,
+        "file_id": job.file_id,
+        "attempts": job.attempts,
+        "lease_expires_at": lease_expires_at,
+    }
+    if job.kind in processor.CONTEXT_KINDS:
+        data["context"] = context
+    return success({"job": data})
 
 
 @router.post("/drive-jobs/{id}/complete")
 async def complete_drive_job(
     id: Annotated[str, Path(description="Job id.")],
+    body: CompleteBody | None = None,
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
-    """Record that the worker did the job."""
+    """Record that the worker did the job: a ``copy`` job's copy is recorded
+    as the scheduler's run records it."""
     job = await processor.running_worker_job(session, id, _drive_kinds())
-    if job is None or not await processor.complete_worker_job(session, job):
+    if job is None:
+        raise _lease_lost()
+    result = body.result if body else None
+    if job.kind == "copy" and result is None:
+        raise bad_request("A copy job is completed with its copy's file_id")
+    completed = await processor.complete_worker_job(
+        session,
+        job,
+        result.file_id if result else None,
+        reused=result.reused if result else False,
+    )
+    if not completed:
         raise _lease_lost()
     return success({"id": id, "status": "done"})
 

@@ -17,6 +17,7 @@ from api_deejaytools.routers import worker
 from ..worker_contract import CONTRACT, mismatches
 from .conftest import bearer
 from .content_helpers import insert_event
+from .test_drive_jobs_processor import add_job, seed_submission
 
 KEY = "contract-worker-key"
 INTERACTIONS = CONTRACT["interactions"]
@@ -35,6 +36,20 @@ async def _given(
             "VALUES ('job-1', 'trash', 'file-1', $1, 0, $2, $2, $2)",
             "running" if state == "a claimed trash job" else "pending",
             now - 1000,
+        )
+    elif state.startswith(("a due ", "a claimed ")) and state.endswith(" job"):
+        # A copy, rename or move job, for a submission with a source file
+        # and, for a rename or move, a recorded copy.
+        kind = state.split()[2]
+        await seed_submission(
+            db, already_copied=None if kind == "copy" else "copy-file-1"
+        )
+        await add_job(
+            db,
+            job_id="job-1",
+            kind=kind,
+            status="running" if state.startswith("a claimed ") else "pending",
+            next_attempt_at=now - 1000,
         )
     elif state == "an event":
         await insert_event(db)

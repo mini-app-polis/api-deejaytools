@@ -32,6 +32,8 @@ from .copy_jobs import (
     _run_move_job,
     _run_rename_job,
     _run_trash_job,
+    record_worker_copy,
+    worker_context,
 )
 from .enqueue import (
     BUILD_FX_SONG,
@@ -69,6 +71,9 @@ raising this without raising the lease lets live jobs be reclaimed."""
 LEASE_TIMEOUT_MS = 10 * 60_000
 """A job ``running`` longer than this is presumed orphaned (process died
 holding it) and returned to ``pending``."""
+
+CONTEXT_KINDS: frozenset[str] = frozenset({"copy", "rename", MOVE})
+"""The kinds whose worker claim carries a ``context`` (``worker_context``)."""
 
 # Raw SQL on purpose: the claim is one statement that picks a batch with
 # FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
@@ -308,24 +313,39 @@ async def _safe_rollback(db: AsyncSession) -> None:
 
 async def claim_worker_job(
     db: AsyncSession, kinds: frozenset[str]
-) -> tuple[_Job, int] | None:
+) -> tuple[_Job, int, dict[str, str] | None] | None:
     """Claim the oldest due job of one of ``kinds`` for the worker, with the
-    time its lease runs out (epoch ms), or None when none is due.
+    time its lease runs out (epoch ms) and, for ``CONTEXT_KINDS``, what the
+    worker needs to run it; None when none is due.
 
     Expired leases are reclaimed first, as the scheduler's pass does. The
     lease is the scheduler's (``LEASE_TIMEOUT_MS``): a job the worker holds
-    longer goes back to ``pending`` and is claimed again.
+    longer goes back to ``pending`` and is claimed again. A job its runner
+    would do nothing for is done here, and one whose context cannot be read
+    is failed as the runner's would be; the next due job is claimed instead.
     """
-    now = now_ms()
-    await _reclaim_stuck_jobs(db, now)
-    result = await db.execute(
-        _CLAIM_WORKER_SQL, {"now": now, "limit": 1, "kinds": sorted(kinds)}
-    )
-    row = result.mappings().first()
-    await db.commit()
-    if row is None:
-        return None
-    return _job_from_row(row), now + LEASE_TIMEOUT_MS
+    await _reclaim_stuck_jobs(db, now_ms())
+    while True:
+        now = now_ms()
+        result = await db.execute(
+            _CLAIM_WORKER_SQL, {"now": now, "limit": 1, "kinds": sorted(kinds)}
+        )
+        row = result.mappings().first()
+        await db.commit()
+        if row is None:
+            return None
+        job = _job_from_row(row)
+        if job.kind not in CONTEXT_KINDS:
+            return job, now + LEASE_TIMEOUT_MS, None
+        try:
+            context = await worker_context(db, job)
+        except Exception as exc:  # noqa: BLE001 - recorded as the runner's failure
+            await _safe_rollback(db)
+            await _record_failure(db, job, exc)
+            continue
+        if context is not None:
+            return job, now + LEASE_TIMEOUT_MS, context
+        await _mark_done(db, job)
 
 
 async def running_worker_job(
@@ -345,8 +365,20 @@ async def running_worker_job(
     return None if row is None else _job_from_row(row)
 
 
-async def complete_worker_job(db: AsyncSession, job: _Job) -> bool:
-    """Record the worker's success; False when the lease was lost meanwhile."""
+async def complete_worker_job(
+    db: AsyncSession,
+    job: _Job,
+    copy_file_id: str | None = None,
+    *,
+    reused: bool = False,
+) -> bool:
+    """Record the worker's success, as the job's runner records it (a copy:
+    ``record_worker_copy``, given the copy's ``copy_file_id``); False when the
+    lease was lost meanwhile."""
+    if job.kind == "copy":
+        if not job.submission_id or not copy_file_id:
+            raise ValueError(f"copy job {job.id} completed without its copy")
+        await record_worker_copy(db, job.submission_id, copy_file_id, reused=reused)
     return await _mark_done(db, job)
 
 

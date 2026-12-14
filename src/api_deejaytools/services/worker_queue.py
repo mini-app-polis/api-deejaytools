@@ -33,7 +33,7 @@ from ..config import Settings, get_settings
 
 logger = get_logger()
 
-WORKER_KINDS: frozenset[str] = frozenset({"trash"})
+WORKER_KINDS: frozenset[str] = frozenset({"trash", "copy", "rename", "move"})
 """The Drive job kinds ``WORKER_DRIVE_JOBS`` hands to the worker."""
 
 MESSAGE_GROUP = "deejaytools-worker"

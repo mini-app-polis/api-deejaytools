@@ -618,10 +618,30 @@ With `WORKER_DRIVE_JOBS` on, the kinds in `WORKER_KINDS`
 scheduler's claim leaves them out, and the worker claims them through
 [`/v1/worker/drive-jobs`](./API.md#routersworkerpy--v1worker-machine-only)
 with the same claim, lease, backoff and attempt limit, does the Drive call
-itself and reports the outcome. Only kinds whose runner makes no database
-writes around its Drive calls can be handed over as they are; each other kind
-group joins `WORKER_KINDS` once its runner is split into what the worker does
-and what the API records (ADR-0020, "Per kind group").
+itself and reports the outcome. A kind whose runner reads or writes the
+database around its Drive calls joins `WORKER_KINDS` once its runner is split
+into what the worker does and what the API records (ADR-0020, "Per kind
+group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
+(`services/drive_jobs/copy_jobs.py`):
+
+- **The claim** reads the submission as the runner does and hands the worker
+  a `context` with what the runner would pass to Drive: for `copy`, the song's
+  file (`source_file_id`), the submission id to tag the copy with, its
+  `filename` and destination (`season_year`, `event_name`, `division`,
+  `subfolder`, `""` for the division folder itself); for `rename`, the
+  recorded copy (`file_id`) and its `filename`; for `move`, the copy, its
+  `filename` and destination (`worker_context`). A job its runner would do
+  nothing for (submission gone, copy already recorded or not made yet, song
+  without a file) is marked done at the claim, and the next due job is
+  claimed instead; one without its `submission_id` is failed as the runner's
+  would be.
+- **The completion** of a `copy` carries the copy's `file_id` (400 without
+  it) and records it as the runner does, only into a still-empty
+  `drive_copy_file_id`. A copy that lost (the submission is gone or holds
+  another copy) is queued as a `trash` job rather than deleted by the API
+  (`record_worker_copy`); a copy already recorded under the same id is kept.
+  A `rename` or `move` completion records nothing else. A completion whose
+  lease was lost records nothing: the job's next run reuses the tagged copy.
 
 A job of a worker kind added while the switch is on also sends one message to
 the worker's queue once its transaction commits (`add_drive_job`). The message

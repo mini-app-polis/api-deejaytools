@@ -8,8 +8,11 @@ from typing import Any
 
 import pytest
 from mini_app_polis.api.contract.queue import QueueMessage
+from pydantic import ValidationError
 
+from api_deejaytools.routers.worker import CompleteBody
 from api_deejaytools.services import worker_queue
+from api_deejaytools.services.drive_jobs import processor
 
 from ..worker_contract import CONTRACT, mismatches
 
@@ -32,6 +35,13 @@ def test_each_message_is_the_one_the_worker_reads(
     assert envelope.version == QueueMessage.VERSION
 
 
+@pytest.mark.parametrize("kind", sorted(worker_queue.WORKER_KINDS))
+def test_every_kind_handed_over_wakes_the_worker_the_same_way(kind: str) -> None:
+    message = worker_queue.drive_job_message(kind, "job-1")
+    assert mismatches(message, MESSAGES["drive_job"]) == []
+    assert message["payload"]["job_type"] == kind
+
+
 def test_the_queue_is_the_one_the_worker_listens_on() -> None:
     assert CONTRACT["queue"]["message_group"] == worker_queue.MESSAGE_GROUP
 
@@ -40,6 +50,23 @@ def test_only_kinds_the_worker_runs_are_handed_over() -> None:
     # The worker learns a kind (the contract names it) before the API hands
     # it over.
     assert worker_queue.WORKER_KINDS <= set(CONTRACT["queue"]["drive_job_kinds"])
+
+
+def test_every_kind_with_a_claim_context_is_handed_over() -> None:
+    assert processor.CONTEXT_KINDS <= worker_queue.WORKER_KINDS
+
+
+def test_a_completion_carries_a_copy_only_when_given() -> None:
+    assert CompleteBody.model_validate({}).result is None
+    result = CompleteBody.model_validate({"result": {"file_id": "f1"}}).result
+    assert result is not None
+    assert (result.file_id, result.reused) == ("f1", False)
+
+
+@pytest.mark.parametrize("result", [{}, {"file_id": ""}, {"file_id": 1}])
+def test_a_copy_result_needs_its_file_id(result: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        CompleteBody.model_validate({"result": result})
 
 
 @pytest.mark.parametrize(

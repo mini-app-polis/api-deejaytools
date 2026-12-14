@@ -94,10 +94,10 @@ A kind like that cannot be handed to a worker as it is.
 is split into the context the claim hands the worker and the outcome the
 completion records, each in its own change:
 
-1. `copy`, `rename`, `move`: the claim returns the submission's context; the
-   completion records the copy guarded as `_record_copy` does, and a copy
-   that lost is discarded through a `trash` job rather than a second Drive
-   call.
+1. `copy`, `rename`, `move` (done: in `WORKER_KINDS`): the claim returns the
+   submission's context; the completion records the copy guarded as
+   `_record_copy` does, and a copy that lost is discarded through a `trash`
+   job rather than a second Drive call.
 2. `share_event_folder`, `unshare_event_folder`, `share_song`,
    `move_user_shares`: the role and email checks before and after the Drive
    call move into claim and completion.
