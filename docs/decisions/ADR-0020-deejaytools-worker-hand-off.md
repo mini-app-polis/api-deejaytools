@@ -99,8 +99,8 @@ completion records, each in its own change:
    `_record_copy` does, and a copy that lost is discarded through a `trash`
    job rather than a second Drive call.
 2. `share_event_folder`, `unshare_event_folder`, `share_song`,
-   `move_user_shares`: the role and email checks before and after the Drive
-   call move into claim and completion.
+   `move_user_shares` (done: in `WORKER_KINDS`): the role and email checks
+   before and after the Drive call move into claim and completion.
 3. `build_fx_song`, `retag_fx_song`, `place_event_fx`: the staged bytes and
    the tagged file pass through the API, as a song build's will; the
    largest group.

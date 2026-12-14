@@ -56,6 +56,9 @@ from .share_jobs import (
     _run_share_folder_job,
     _run_share_song_job,
     _run_unshare_folder_job,
+    record_worker_folder_share,
+    record_worker_moved_shares,
+    share_worker_context,
 )
 
 logger = get_logger()
@@ -72,8 +75,14 @@ LEASE_TIMEOUT_MS = 10 * 60_000
 """A job ``running`` longer than this is presumed orphaned (process died
 holding it) and returned to ``pending``."""
 
-CONTEXT_KINDS: frozenset[str] = frozenset({"copy", "rename", MOVE})
-"""The kinds whose worker claim carries a ``context`` (``worker_context``)."""
+SHARE_KINDS: frozenset[str] = frozenset(
+    {SHARE_EVENT_FOLDER, UNSHARE_EVENT_FOLDER, SHARE_SONG, MOVE_USER_SHARES}
+)
+"""The share kinds, whose worker claim context is ``share_worker_context``."""
+
+CONTEXT_KINDS: frozenset[str] = frozenset({"copy", "rename", MOVE}) | SHARE_KINDS
+"""The kinds whose worker claim carries a ``context`` (``worker_context``,
+``share_worker_context``)."""
 
 # Raw SQL on purpose: the claim is one statement that picks a batch with
 # FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
@@ -313,7 +322,7 @@ async def _safe_rollback(db: AsyncSession) -> None:
 
 async def claim_worker_job(
     db: AsyncSession, kinds: frozenset[str]
-) -> tuple[_Job, int, dict[str, str] | None] | None:
+) -> tuple[_Job, int, dict[str, Any] | None] | None:
     """Claim the oldest due job of one of ``kinds`` for the worker, with the
     time its lease runs out (epoch ms) and, for ``CONTEXT_KINDS``, what the
     worker needs to run it; None when none is due.
@@ -338,7 +347,10 @@ async def claim_worker_job(
         if job.kind not in CONTEXT_KINDS:
             return job, now + LEASE_TIMEOUT_MS, None
         try:
-            context = await worker_context(db, job)
+            if job.kind in SHARE_KINDS:
+                context = await share_worker_context(db, job)
+            else:
+                context = await worker_context(db, job)
         except Exception as exc:  # noqa: BLE001 - recorded as the runner's failure
             await _safe_rollback(db)
             await _record_failure(db, job, exc)
@@ -366,19 +378,28 @@ async def running_worker_job(
 
 
 async def complete_worker_job(
-    db: AsyncSession,
-    job: _Job,
-    copy_file_id: str | None = None,
-    *,
-    reused: bool = False,
+    db: AsyncSession, job: _Job, result: dict[str, Any] | None = None
 ) -> bool:
-    """Record the worker's success, as the job's runner records it (a copy:
-    ``record_worker_copy``, given the copy's ``copy_file_id``); False when the
-    lease was lost meanwhile."""
-    if job.kind == "copy":
-        if not job.submission_id or not copy_file_id:
+    """Record the worker's success, as the job's runner records it, from the
+    kind's ``result``: a copy's ``file_id`` (``record_worker_copy``), a folder
+    share's ``folder_id`` (``record_worker_folder_share``), the shares a
+    ``move_user_shares`` moved (``record_worker_moved_shares``); False when
+    the lease was lost meanwhile."""
+    if job.kind in ("copy", SHARE_EVENT_FOLDER, MOVE_USER_SHARES) and not result:
+        raise ValueError(f"{job.kind} job {job.id} completed without its result")
+    if job.kind == "copy" and result:
+        if not job.submission_id:
             raise ValueError(f"copy job {job.id} completed without its copy")
-        await record_worker_copy(db, job.submission_id, copy_file_id, reused=reused)
+        await record_worker_copy(
+            db,
+            job.submission_id,
+            result["file_id"],
+            reused=bool(result.get("reused", False)),
+        )
+    elif job.kind == SHARE_EVENT_FOLDER and result:
+        await record_worker_folder_share(db, job, result["folder_id"])
+    elif job.kind == MOVE_USER_SHARES and result:
+        await record_worker_moved_shares(db, job, result["moved"])
     return await _mark_done(db, job)
 
 

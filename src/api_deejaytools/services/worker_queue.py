@@ -33,7 +33,18 @@ from ..config import Settings, get_settings
 
 logger = get_logger()
 
-WORKER_KINDS: frozenset[str] = frozenset({"trash", "copy", "rename", "move"})
+WORKER_KINDS: frozenset[str] = frozenset(
+    {
+        "trash",
+        "copy",
+        "rename",
+        "move",
+        "share_event_folder",
+        "unshare_event_folder",
+        "share_song",
+        "move_user_shares",
+    }
+)
 """The Drive job kinds ``WORKER_DRIVE_JOBS`` hands to the worker."""
 
 MESSAGE_GROUP = "deejaytools-worker"

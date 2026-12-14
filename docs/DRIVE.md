@@ -622,7 +622,7 @@ itself and reports the outcome. A kind whose runner reads or writes the
 database around its Drive calls joins `WORKER_KINDS` once its runner is split
 into what the worker does and what the API records (ADR-0020, "Per kind
 group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
-(`services/drive_jobs/copy_jobs.py`):
+(`services/drive_jobs/copy_jobs.py`), and so are the share kinds (below):
 
 - **The claim** reads the submission as the runner does and hands the worker
   a `context` with what the runner would pass to Drive: for `copy`, the song's
@@ -645,6 +645,40 @@ group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
   none (the file exists in Drive, and discarding it would orphan it); the
   worker is answered `LEASE_LOST`, and the job's next run finds the copy
   recorded and completes without copying again.
+
+`share_event_folder`, `unshare_event_folder`, `share_song` and
+`move_user_shares` are split the same way (`services/drive_jobs/share_jobs.py`):
+the runner's checks before its Drive calls are the claim's, its writes after
+them the completion's, and the Drive calls between are the worker's.
+
+- **The claim** (`share_worker_context`) checks the staff roles, the song's
+  partner and the person's addresses as the runner does, and hands the
+  worker a `context`: for `share_event_folder`, the person's `email` and the
+  folder (`season_year`, `event_name`) to create if missing and share; for
+  `unshare_event_folder`, the `email` and the `folder_ids` to take its
+  access from; for `share_song`, the song's `file_id` and the partner's
+  `email`; for `move_user_shares`, the old address (`previous_email`), the
+  new one (`email`), the `folder_ids` to take the old one from and the
+  `song_file_ids` to share with the new one and take the old one from. A
+  job its runner would do nothing for (no folder role, or one held again for
+  an unshare; no recorded folder; a Clerk test address; no partner email;
+  the address unchanged, whose `previous_email` is cleared) is marked done
+  at the claim; a person without an address is refused there, as by the
+  runner.
+- **The worker** makes the Drive calls and reports Drive's refusals
+  (`invalidSharingRequest`, `appNotAuthorizedToChild`, an address Drive
+  cannot share with) with `refused: true`, which fails the job at once, as
+  the runner's refusal does. A song share Drive refuses is still completed:
+  it is best effort.
+- **The completion** of a `share_event_folder` carries the `folder_id` it
+  shared (400 without it), recorded on the job as the runner does, and
+  queues another unshare when the role was revoked meanwhile
+  (`record_worker_folder_share`). A `move_user_shares` completion carries
+  each share it moved (`moved`, 400 without it); it queues
+  `share_event_folder` for each event the person holds a folder role on now
+  and clears `previous_email` (`record_worker_moved_shares`). An
+  `unshare_event_folder` or `share_song` completion records nothing else.
+  A completion whose lease was lost records nothing: the job runs again.
 
 A job of a worker kind added while the switch is on also sends one message to
 the worker's queue once its transaction commits (`add_drive_job`). The message

@@ -20,10 +20,10 @@ of the contract is pinned by tests/fixtures/worker_contract.json.
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, require_machine_scope
@@ -56,6 +56,8 @@ class FailBody(BaseModel):
 class CopyResult(BaseModel):
     """The copy the worker made for a ``copy`` job."""
 
+    model_config = ConfigDict(extra="forbid")
+
     file_id: str = Field(..., min_length=1, max_length=200)
     reused: bool = Field(
         default=False,
@@ -63,11 +65,58 @@ class CopyResult(BaseModel):
     )
 
 
-class CompleteBody(BaseModel):
-    """What the worker reports when a Drive job succeeded: a ``copy`` job's
-    copy; nothing for the other kinds."""
+class ShareFolderResult(BaseModel):
+    """The folder the worker shared for a ``share_event_folder`` job."""
 
-    result: CopyResult | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    folder_id: str = Field(..., min_length=1, max_length=200)
+
+
+class MovedShare(BaseModel):
+    """One folder or song file a ``move_user_shares`` job moved."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["folder", "song_file"]
+    file_id: str = Field(..., min_length=1, max_length=200)
+    removed: int = Field(
+        ..., ge=0, description="Reader permissions of the old address removed."
+    )
+    shared: bool | None = Field(
+        default=None,
+        description="A song file: whether the new address was shared (best effort).",
+    )
+
+
+class MoveSharesResult(BaseModel):
+    """What the worker moved for a ``move_user_shares`` job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    moved: list[MovedShare] = Field(..., max_length=10_000)
+
+
+class CompleteBody(BaseModel):
+    """What the worker reports when a Drive job succeeded: the kind's result
+    (``RESULTS``); nothing for the other kinds."""
+
+    result: CopyResult | ShareFolderResult | MoveSharesResult | None = None
+
+
+RESULTS: dict[str, tuple[type[BaseModel], str]] = {
+    "copy": (CopyResult, "A copy job is completed with its copy's file_id"),
+    "share_event_folder": (
+        ShareFolderResult,
+        "A share_event_folder job is completed with the folder_id it shared",
+    ),
+    "move_user_shares": (
+        MoveSharesResult,
+        "A move_user_shares job is completed with the shares it moved",
+    ),
+}
+"""The kinds completed with a result: its model, and the 400's message
+without it."""
 
 
 class SweepDoneBody(BaseModel):
@@ -101,7 +150,7 @@ def _sweep_handed() -> None:
     response_model=WorkerResponse,
     summary="Claim the next Drive job handed to the worker",
     description=(
-        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A copy, rename or move job carries the context its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
+        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A job of a kind with a claim context (copy, rename, move and the share kinds) carries what its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
     ),
 )
 async def claim_drive_job(
@@ -130,7 +179,7 @@ async def claim_drive_job(
     response_model=WorkerResponse,
     summary="Record that the worker did a Drive job",
     description=(
-        "Marks the job done; a copy job's completion carries the copy's file_id (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
+        "Marks the job done; a copy, share_event_folder or move_user_shares completion carries its result (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
     ),
 )
 async def complete_drive_job(
@@ -139,19 +188,17 @@ async def complete_drive_job(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
-    """Record that the worker did the job: a ``copy`` job's copy is recorded
-    as the scheduler's run records it."""
+    """Record that the worker did the job: the kind's result (``RESULTS``)
+    is recorded as the scheduler's run records it."""
     job = await processor.running_worker_job(session, id, _drive_kinds())
     if job is None:
         raise _lease_lost()
     result = body.result if body else None
-    if job.kind == "copy" and result is None:
-        raise bad_request("A copy job is completed with its copy's file_id")
+    expected = RESULTS.get(job.kind)
+    if expected is not None and not isinstance(result, expected[0]):
+        raise bad_request(expected[1])
     completed = await processor.complete_worker_job(
-        session,
-        job,
-        result.file_id if result else None,
-        reused=result.reused if result else False,
+        session, job, result.model_dump() if expected and result else None
     )
     if not completed:
         raise _lease_lost()

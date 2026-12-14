@@ -18,6 +18,7 @@ from ..worker_contract import CONTRACT, mismatches
 from .conftest import bearer
 from .content_helpers import insert_event
 from .test_drive_jobs_processor import add_job, seed_submission
+from .test_worker_share_jobs import seed_share_job
 
 KEY = "contract-worker-key"
 INTERACTIONS = CONTRACT["interactions"]
@@ -37,6 +38,19 @@ async def _given(
             "running" if state == "a claimed trash job" else "pending",
             now - 1000,
         )
+    elif state.startswith(("a due ", "a claimed ")) and state.split()[2] in (
+        "share_event_folder",
+        "unshare_event_folder",
+        "share_song",
+        "move_user_shares",
+    ):
+        # A share job with something to do (seed_share_job).
+        await seed_share_job(
+            db,
+            state.split()[2],
+            status="running" if state.startswith("a claimed ") else "pending",
+        )
+        values["job_id"] = "job_1"
     elif state.startswith(("a due ", "a claimed ")) and state.endswith(" job"):
         # A copy, rename or move job, for a submission with a source file
         # and, for a rename or move, a recorded copy.
