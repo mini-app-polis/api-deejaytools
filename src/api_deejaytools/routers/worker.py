@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import Caller, require_machine_scope
 from ..config import get_settings
 from ..database import get_db_session
-from ..errors import ApiError, api_error, bad_request, success
+from ..errors import ApiError, Envelope, api_error, bad_request, success
 from ..services import scheduler, worker_queue
 from ..services.drive_jobs import processor, sweep
 
@@ -37,6 +37,10 @@ router = APIRouter(prefix="/v1/worker", tags=["worker"], include_in_schema=False
 
 NOT_HANDED = "NOT_HANDED_TO_WORKER"
 LEASE_LOST = "LEASE_LOST"
+
+#: Every worker route answers the standard envelope. Its ``data`` is pinned by
+#: the worker contract fixture, not by a model here, so it passes unfiltered.
+WorkerResponse = Envelope[dict[str, Any]]
 
 
 class FailBody(BaseModel):
@@ -92,7 +96,14 @@ def _sweep_handed() -> None:
         raise _not_handed("Folder sweeps")
 
 
-@router.post("/drive-jobs/claim")
+@router.post(
+    "/drive-jobs/claim",
+    response_model=WorkerResponse,
+    summary="Claim the next Drive job handed to the worker",
+    description=(
+        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A copy, rename or move job carries the context its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
+    ),
+)
 async def claim_drive_job(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
     session: AsyncSession = Depends(get_db_session),
@@ -114,7 +125,14 @@ async def claim_drive_job(
     return success({"job": data})
 
 
-@router.post("/drive-jobs/{id}/complete")
+@router.post(
+    "/drive-jobs/{id}/complete",
+    response_model=WorkerResponse,
+    summary="Record that the worker did a Drive job",
+    description=(
+        "Marks the job done; a copy job's completion carries the copy's file_id (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
+    ),
+)
 async def complete_drive_job(
     id: Annotated[str, Path(description="Job id.")],
     body: CompleteBody | None = None,
@@ -140,7 +158,14 @@ async def complete_drive_job(
     return success({"id": id, "status": "done"})
 
 
-@router.post("/drive-jobs/{id}/fail")
+@router.post(
+    "/drive-jobs/{id}/fail",
+    response_model=WorkerResponse,
+    summary="Record that a Drive job failed",
+    description=(
+        "Retried with the scheduler's backoff up to its attempt limit, or failed at once when refused. 409 LEASE_LOST when the worker no longer holds the job."
+    ),
+)
 async def fail_drive_job(
     body: FailBody,
     id: Annotated[str, Path(description="Job id.")],
@@ -155,7 +180,14 @@ async def fail_drive_job(
     return success({"id": id})
 
 
-@router.post("/folder-sweep/claim")
+@router.post(
+    "/folder-sweep/claim",
+    response_model=WorkerResponse,
+    summary="Claim the deleted-event folder sweep",
+    description=(
+        "The sweep's lease, its limit, and the event folders it must keep; null when another claim holds it. 409 NOT_HANDED_TO_WORKER while the folder sweep switch is off."
+    ),
+)
 async def claim_folder_sweep(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
     session: AsyncSession = Depends(get_db_session),
@@ -181,7 +213,14 @@ async def claim_folder_sweep(
     )
 
 
-@router.post("/folder-sweep/{claim_id}/complete")
+@router.post(
+    "/folder-sweep/{claim_id}/complete",
+    response_model=WorkerResponse,
+    summary="Release the folder sweep",
+    description=(
+        "Releases the sweep's lease; a sweep that stopped at its limit is due again soon. 409 LEASE_LOST when the claim no longer holds the lease."
+    ),
+)
 async def complete_folder_sweep(
     body: SweepDoneBody,
     claim_id: Annotated[str, Path(description="The sweep's claim id.")],
