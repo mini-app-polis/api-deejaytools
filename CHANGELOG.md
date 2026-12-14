@@ -1,3 +1,21 @@
+# [1.78.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.77.1...v1.78.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.18.1 ([503e5d0](https://github.com/mini-app-polis/api-deejaytools/commit/503e5d09994aad622d26b88a58a5e7d85c920848))
+* **deps:** bump miniapppolis-common-utils to 9.18.2 ([8a683fb](https://github.com/mini-app-polis/api-deejaytools/commit/8a683fba892980aa2cdf5a625497867c91330867))
+* **deps:** bump miniapppolis-common-utils to 9.19.0 ([02b6cc4](https://github.com/mini-app-polis/api-deejaytools/commit/02b6cc422bd71efa8e9dee4fc91fb36b7720572e))
+* **deps:** bump the minor-and-patch group with 3 updates ([2de7409](https://github.com/mini-app-polis/api-deejaytools/commit/2de7409b3ea08b84faefe6eff303723e81a2c7e7))
+* **worker:** document the worker routes' summary, description and response model ([cb46aae](https://github.com/mini-app-polis/api-deejaytools/commit/cb46aae1bdd406e5572f03215edb3dc997ab081e))
+
+
+### Features
+
+* **railway:** declare deejaytools-worker-cog's key ([d7eecc9](https://github.com/mini-app-polis/api-deejaytools/commit/d7eecc960d8e354aeb4890044ca172ef231fc210))
+* **worker:** hand copy, rename and move Drive jobs to the worker ([ccd99d2](https://github.com/mini-app-polis/api-deejaytools/commit/ccd99d204d92e1daf1b572b10be507cf5cc06321))
+* **worker:** machine key and worker routes for trash jobs and the folder sweep, behind switches ([691b6fe](https://github.com/mini-app-polis/api-deejaytools/commit/691b6fe2146f8f12f1b74aed49fc4f5b4fe796fd))
+
 ## [1.77.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.77.0...v1.77.1) (2026-12-12)
 
 
