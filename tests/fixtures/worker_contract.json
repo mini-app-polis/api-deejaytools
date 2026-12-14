@@ -1,5 +1,5 @@
 {
-  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
+  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. A build_fx_song job's claim names the FX song (fx_song_id) and the filename and mime_type to store it under, in FX/_originals, tagged with fx_song_id; the worker fetches the bytes staged for it from GET /v1/worker/drive-jobs/{job_id}/staged (application/octet-stream; 404 when nothing is staged any more: fail the job) and completes with the original_file_id it stored. A retag_fx_song job's claim names the original to tag (source_file_id), the tags to write (title, artist, genre; the tags the original carries go in the comment), its mime_type, and the tagged file's filename and tag, in FX (FX/_event_only when event_only); it completes with the tagged file's file_id and the claim's tagged_with and replaces (\"\" for none). A place_event_fx job's claim names the tagged file to copy (source_file_id), tagged with tag and named filename, in <season_year>/Events/<event_name>/FX/<category>[/<subcategory>] (subcategory \"\" is the category folder itself); it completes with the copy's file_id, its folder_id and the claim's source_file_id. A file the API cannot record is queued for trashing. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
   "consumer": "deejaytools-worker-cog",
   "provider": "api-deejaytools",
   "auth": {
@@ -18,7 +18,10 @@
       "share_event_folder",
       "unshare_event_folder",
       "share_song",
-      "move_user_shares"
+      "move_user_shares",
+      "build_fx_song",
+      "retag_fx_song",
+      "place_event_fx"
     ],
     "messages": {
       "drive_job": {
@@ -211,6 +214,96 @@
       }
     },
     {
+      "name": "claim a build_fx_song job",
+      "given": "a due build_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "build_fx_song",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "fx_song_id": "string",
+            "filename": "string",
+            "mime_type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a retag_fx_song job",
+      "given": "a due retag_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "retag_fx_song",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "fx_song_id": "string",
+            "source_file_id": "string",
+            "tags": {"title": "string", "artist": "string", "genre": "string"},
+            "mime_type": "string",
+            "filename": "string",
+            "tag": "string",
+            "event_only": "boolean",
+            "tagged_with": "string",
+            "replaces": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a place_event_fx job",
+      "given": "a due place_event_fx job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "place_event_fx",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "event_fx_id": "string",
+            "source_file_id": "string",
+            "tag": "string",
+            "filename": "string",
+            "season_year": "string",
+            "event_name": "string",
+            "category": "string",
+            "subcategory": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "fetch a build_fx_song job's staged bytes",
+      "given": "a claimed build_fx_song job",
+      "method": "GET",
+      "path": "/v1/worker/drive-jobs/{job_id}/staged",
+      "status": 200,
+      "content_type": "application/octet-stream"
+    },
+    {
+      "name": "staged bytes of a job whose lease was lost",
+      "given": "a due build_fx_song job",
+      "method": "GET",
+      "path": "/v1/worker/drive-jobs/{job_id}/staged",
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
       "name": "no Drive job is due",
       "given": "nothing due",
       "method": "POST",
@@ -311,6 +404,61 @@
     {
       "name": "complete a move_user_shares job without the shares it moved",
       "given": "a claimed move_user_shares job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "complete a build_fx_song job with its original",
+      "given": "a claimed build_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {"result": {"original_file_id": "original-file-1"}},
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a build_fx_song job without its original",
+      "given": "a claimed build_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "complete a retag_fx_song job with its tagged file",
+      "given": "a claimed retag_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {
+        "result": {"file_id": "tagged-file-1", "tagged_with": "Air Horn\u001fStingers", "replaces": ""}
+      },
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a retag_fx_song job without its tagged file",
+      "given": "a claimed retag_fx_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "complete a place_event_fx job with its copy",
+      "given": "a claimed place_event_fx job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {
+        "result": {"file_id": "copy-file-1", "folder_id": "folder-1", "source_file_id": "tagged-file-1"}
+      },
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a place_event_fx job without its copy",
+      "given": "a claimed place_event_fx job",
       "method": "POST",
       "path": "/v1/worker/drive-jobs/{job_id}/complete",
       "status": 400,

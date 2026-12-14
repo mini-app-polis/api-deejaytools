@@ -49,6 +49,10 @@ from .fx_jobs import (
     _run_build_fx_song_job,
     _run_place_event_fx_job,
     _run_retag_fx_song_job,
+    fx_worker_context,
+    record_worker_event_fx,
+    record_worker_fx_original,
+    record_worker_fx_tagged,
 )
 from .job import DriveJobRefused, _Job
 from .share_jobs import (
@@ -80,9 +84,19 @@ SHARE_KINDS: frozenset[str] = frozenset(
 )
 """The share kinds, whose worker claim context is ``share_worker_context``."""
 
-CONTEXT_KINDS: frozenset[str] = frozenset({"copy", "rename", MOVE}) | SHARE_KINDS
+FX_KINDS: frozenset[str] = frozenset({BUILD_FX_SONG, RETAG_FX_SONG, PLACE_EVENT_FX})
+"""The FX kinds, whose worker claim context is ``fx_worker_context``."""
+
+CONTEXT_KINDS: frozenset[str] = (
+    frozenset({"copy", "rename", MOVE}) | SHARE_KINDS | FX_KINDS
+)
 """The kinds whose worker claim carries a ``context`` (``worker_context``,
-``share_worker_context``)."""
+``share_worker_context``, ``fx_worker_context``)."""
+
+RESULT_KINDS: frozenset[str] = frozenset(
+    {"copy", SHARE_EVENT_FOLDER, MOVE_USER_SHARES} | FX_KINDS
+)
+"""The kinds whose worker completion carries a ``result``."""
 
 # Raw SQL on purpose: the claim is one statement that picks a batch with
 # FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
@@ -349,6 +363,8 @@ async def claim_worker_job(
         try:
             if job.kind in SHARE_KINDS:
                 context = await share_worker_context(db, job)
+            elif job.kind in FX_KINDS:
+                context = await fx_worker_context(db, job)
             else:
                 context = await worker_context(db, job)
         except Exception as exc:  # noqa: BLE001 - recorded as the runner's failure
@@ -383,9 +399,11 @@ async def complete_worker_job(
     """Record the worker's success, as the job's runner records it, from the
     kind's ``result``: a copy's ``file_id`` (``record_worker_copy``), a folder
     share's ``folder_id`` (``record_worker_folder_share``), the shares a
-    ``move_user_shares`` moved (``record_worker_moved_shares``); False when
-    the lease was lost meanwhile."""
-    if job.kind in ("copy", SHARE_EVENT_FOLDER, MOVE_USER_SHARES) and not result:
+    ``move_user_shares`` moved (``record_worker_moved_shares``), an FX
+    song's stored original, tagged file or event copy
+    (``record_worker_fx_original``, ``record_worker_fx_tagged``,
+    ``record_worker_event_fx``); False when the lease was lost meanwhile."""
+    if job.kind in RESULT_KINDS and not result:
         raise ValueError(f"{job.kind} job {job.id} completed without its result")
     if job.kind == "copy" and result:
         if not job.submission_id:
@@ -400,6 +418,12 @@ async def complete_worker_job(
         await record_worker_folder_share(db, job, result["folder_id"])
     elif job.kind == MOVE_USER_SHARES and result:
         await record_worker_moved_shares(db, job, result["moved"])
+    elif job.kind == BUILD_FX_SONG and result:
+        await record_worker_fx_original(db, job, result["original_file_id"])
+    elif job.kind == RETAG_FX_SONG and result:
+        await record_worker_fx_tagged(db, job, result)
+    elif job.kind == PLACE_EVENT_FX and result:
+        await record_worker_event_fx(db, job, result)
     return await _mark_done(db, job)
 
 

@@ -101,9 +101,13 @@ completion records, each in its own change:
 2. `share_event_folder`, `unshare_event_folder`, `share_song`,
    `move_user_shares` (done: in `WORKER_KINDS`): the role and email checks
    before and after the Drive call move into claim and completion.
-3. `build_fx_song`, `retag_fx_song`, `place_event_fx`: the staged bytes and
-   the tagged file pass through the API, as a song build's will; the
-   largest group.
+3. `build_fx_song`, `retag_fx_song`, `place_event_fx` (done: in
+   `WORKER_KINDS`): a build's staged bytes pass through the API
+   (`GET /v1/worker/drive-jobs/{id}/staged`, for the job the worker holds),
+   as a song build's will; the claim carries the tag values the runner
+   computes, the worker tags with common-python-utils, and the completion
+   records the stored, tagged or copied file as the runner does, a file that
+   lost being queued for trashing.
 
 Song builds, song lengths, audio checks and the waveform backfill follow
 under ecosystem-standards ADR-0020, each with its own switch.

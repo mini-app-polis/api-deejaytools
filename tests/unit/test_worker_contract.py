@@ -14,6 +14,9 @@ from api_deejaytools.routers.worker import (
     RESULTS,
     CompleteBody,
     CopyResult,
+    EventFxResult,
+    FxOriginalResult,
+    FxTaggedResult,
     MoveSharesResult,
     ShareFolderResult,
 )
@@ -126,6 +129,59 @@ def test_a_move_completion_carries_each_moved_share() -> None:
 def test_a_share_result_is_exactly_one_kinds(result: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         CompleteBody.model_validate({"result": result})
+
+
+def test_every_fx_kind_is_handed_over_with_a_claim_context_and_a_result() -> None:
+    assert processor.FX_KINDS <= processor.CONTEXT_KINDS
+    assert processor.FX_KINDS <= worker_queue.WORKER_KINDS
+    assert processor.FX_KINDS <= set(RESULTS)
+
+
+def test_the_kinds_completed_with_a_result_are_the_ones_the_route_requires() -> None:
+    assert set(RESULTS) == processor.RESULT_KINDS
+
+
+@pytest.mark.parametrize(
+    ("result", "model"),
+    [
+        ({"original_file_id": "f1"}, FxOriginalResult),
+        ({"file_id": "f1", "tagged_with": "k", "replaces": ""}, FxTaggedResult),
+        ({"file_id": "f1", "tagged_with": "k", "replaces": "f0"}, FxTaggedResult),
+        (
+            {"file_id": "f1", "folder_id": "d1", "source_file_id": "t1"},
+            EventFxResult,
+        ),
+        ({"file_id": "f1"}, CopyResult),
+        ({"folder_id": "d1"}, ShareFolderResult),
+    ],
+)
+def test_each_result_reads_as_its_own_kinds(
+    result: dict[str, Any], model: type
+) -> None:
+    # Each result has its own keys, so a body is never read as another
+    # kind's: the route's 400 depends on it.
+    assert type(CompleteBody.model_validate({"result": result}).result) is model
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"original_file_id": ""},
+        {"original_file_id": "f1", "file_id": "f2"},
+        {"file_id": "f1", "tagged_with": ""},
+        {"file_id": "f1", "tagged_with": "", "replaces": ""},
+        {"file_id": "f1", "folder_id": "d1"},
+        {"file_id": "f1", "folder_id": "", "source_file_id": "t1"},
+    ],
+)
+def test_an_fx_result_is_exactly_one_kinds(result: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        CompleteBody.model_validate({"result": result})
+
+
+def test_the_staged_bytes_route_is_pinned() -> None:
+    staged = [i for i in CONTRACT["interactions"] if i["path"].endswith("/staged")]
+    assert {(i["method"], i["status"]) for i in staged} == {("GET", 200), ("GET", 409)}
 
 
 @pytest.mark.parametrize(

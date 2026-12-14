@@ -5,7 +5,9 @@ Drive work itself, and reports the outcome. Claims, leases and retries stay
 in the API, next to the rows: a Drive job is claimed with the scheduler's
 own claim (``FOR UPDATE SKIP LOCKED``, the same lease, the same backoff and
 attempt limit), and the deleted-event folder sweep, which has no row, with
-a lease in ``worker_leases``.
+a lease in ``worker_leases``. The bytes an FX upload staged in the database
+reach the worker for the ``build_fx_song`` job it holds, and only then
+(``/drive-jobs/{id}/staged``).
 
 Gate: the machine's named key (``require_machine_scope``,
 ``deejaytools.worker.run``); anything else is a 401. Then the job type's
@@ -22,16 +24,17 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, require_machine_scope
 from ..config import get_settings
 from ..database import get_db_session
-from ..errors import ApiError, Envelope, api_error, bad_request, success
+from ..errors import ApiError, Envelope, api_error, bad_request, not_found, success
 from ..services import scheduler, worker_queue
-from ..services.drive_jobs import processor, sweep
+from ..services.drive_jobs import BUILD_FX_SONG, processor, sweep
+from ..services.drive_jobs.fx_jobs import staged_fx_bytes
 
 router = APIRouter(prefix="/v1/worker", tags=["worker"], include_in_schema=False)
 
@@ -109,13 +112,71 @@ class MoveSharesResult(BaseModel):
     )
 
 
+class FxOriginalResult(BaseModel):
+    """The original the worker stored for a ``build_fx_song`` job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original_file_id: str = Field(
+        ..., min_length=1, max_length=200, description="The original's Drive file id."
+    )
+
+
+class FxTaggedResult(BaseModel):
+    """The tagged file the worker wrote for a ``retag_fx_song`` job, with the
+    claim's ``tagged_with`` and ``replaces``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(
+        ..., min_length=1, max_length=200, description="The tagged file's Drive id."
+    )
+    tagged_with: str = Field(
+        ...,
+        min_length=1,
+        max_length=1000,
+        description="The claim's tagged_with: what the file was written from.",
+    )
+    replaces: str = Field(
+        ...,
+        max_length=200,
+        description="The claim's replaces: the tagged file it replaces, or empty.",
+    )
+
+
+class EventFxResult(BaseModel):
+    """The event copy the worker made for a ``place_event_fx`` job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(
+        ..., min_length=1, max_length=200, description="The copy's Drive file id."
+    )
+    folder_id: str = Field(
+        ..., min_length=1, max_length=200, description="The folder it is in."
+    )
+    source_file_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="The claim's source_file_id: the tagged file copied.",
+    )
+
+
 class CompleteBody(BaseModel):
     """What the worker reports when a Drive job succeeded: the kind's result
-    (``RESULTS``); nothing for the other kinds."""
+    (``RESULTS``); nothing for the other kinds. Each result has its own keys,
+    so a body reads as one kind's at most."""
 
-    result: CopyResult | ShareFolderResult | MoveSharesResult | None = Field(
-        default=None, description="The kind's result; none for the other kinds."
-    )
+    result: (
+        CopyResult
+        | ShareFolderResult
+        | MoveSharesResult
+        | FxOriginalResult
+        | FxTaggedResult
+        | EventFxResult
+        | None
+    ) = Field(default=None, description="The kind's result; none for the other kinds.")
 
 
 RESULTS: dict[str, tuple[type[BaseModel], str]] = {
@@ -127,6 +188,19 @@ RESULTS: dict[str, tuple[type[BaseModel], str]] = {
     "move_user_shares": (
         MoveSharesResult,
         "A move_user_shares job is completed with the shares it moved",
+    ),
+    "build_fx_song": (
+        FxOriginalResult,
+        "A build_fx_song job is completed with the original_file_id it stored",
+    ),
+    "retag_fx_song": (
+        FxTaggedResult,
+        "A retag_fx_song job is completed with its tagged file, tagged_with and "
+        "replaces",
+    ),
+    "place_event_fx": (
+        EventFxResult,
+        "A place_event_fx job is completed with its copy, folder_id and source_file_id",
     ),
 }
 """The kinds completed with a result: its model, and the 400's message
@@ -164,7 +238,7 @@ def _sweep_handed() -> None:
     response_model=WorkerResponse,
     summary="Claim the next Drive job handed to the worker",
     description=(
-        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A job of a kind with a claim context (copy, rename, move and the share kinds) carries what its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
+        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A job of a kind with a claim context (copy, rename, move, the share kinds and the FX kinds) carries what its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
     ),
 )
 async def claim_drive_job(
@@ -193,7 +267,7 @@ async def claim_drive_job(
     response_model=WorkerResponse,
     summary="Record that the worker did a Drive job",
     description=(
-        "Marks the job done; a copy, share_event_folder or move_user_shares completion carries its result (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
+        "Marks the job done; a copy, share_event_folder, move_user_shares or FX completion carries its result (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
     ),
 )
 async def complete_drive_job(
@@ -217,6 +291,36 @@ async def complete_drive_job(
     if not completed:
         raise _lease_lost()
     return success({"id": id, "status": "done"})
+
+
+@router.get(
+    "/drive-jobs/{id}/staged",
+    response_class=Response,
+    response_model=None,
+    summary="Fetch the staged bytes of a build_fx_song job the worker holds",
+    description=(
+        "The FX upload's bytes, as staged, for the build_fx_song job the worker holds, as application/octet-stream. 404 when the job is of another kind or nothing is staged (the song was removed meanwhile: the worker fails the job, and its next claim finds nothing to do). 409 LEASE_LOST when the worker no longer holds the job."
+    ),
+)
+async def get_staged_bytes(
+    id: Annotated[str, Path(description="Job id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    """Serve the staged bytes of the build the worker holds."""
+    job = await processor.running_worker_job(session, id, _drive_kinds())
+    if job is None:
+        raise _lease_lost()
+    if job.kind != BUILD_FX_SONG or not job.fx_song_id:
+        raise not_found("Staged bytes")
+    data = await staged_fx_bytes(session, job.fx_song_id)
+    if data is None:
+        raise not_found("Staged bytes")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post(

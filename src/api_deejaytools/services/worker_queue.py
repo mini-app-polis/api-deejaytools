@@ -43,6 +43,9 @@ WORKER_KINDS: frozenset[str] = frozenset(
         "unshare_event_folder",
         "share_song",
         "move_user_shares",
+        "build_fx_song",
+        "retag_fx_song",
+        "place_event_fx",
     }
 )
 """The Drive job kinds ``WORKER_DRIVE_JOBS`` hands to the worker."""

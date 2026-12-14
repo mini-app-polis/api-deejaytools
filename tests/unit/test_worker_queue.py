@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
 from api_deejaytools.config import Settings, get_settings
 from api_deejaytools.services import worker_queue
+from api_deejaytools.services.drive_jobs import DriveJobKind
 
 QUEUE_URL = (
     "https://sqs.us-east-1.amazonaws.com/123456789012/deejaytools-worker-jobs.fifo"
@@ -79,8 +80,15 @@ def test_the_switch_hands_over_the_worker_kinds() -> None:
             "unshare_event_folder",
             "share_song",
             "move_user_shares",
+            "build_fx_song",
+            "retag_fx_song",
+            "place_event_fx",
         }
     )
+
+
+def test_every_drive_job_kind_is_handed_over() -> None:
+    assert worker_queue.WORKER_KINDS == frozenset(get_args(DriveJobKind))
 
 
 def test_the_switches_are_off_by_default() -> None:
