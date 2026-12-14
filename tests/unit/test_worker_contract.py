@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from api_deejaytools.routers.worker import (
     RESULTS,
+    AudioCheckResult,
     CompleteBody,
     CopyResult,
     EventFxResult,
@@ -19,6 +20,8 @@ from api_deejaytools.routers.worker import (
     FxTaggedResult,
     MoveSharesResult,
     ShareFolderResult,
+    SongLengthResult,
+    WaveformResult,
 )
 from api_deejaytools.services import worker_queue
 from api_deejaytools.services.drive_jobs import processor
@@ -33,6 +36,15 @@ MESSAGES = CONTRACT["queue"]["messages"]
     [
         ("drive_job", worker_queue.drive_job_message("trash", "job-1")),
         ("folder_sweep", worker_queue.folder_sweep_message()),
+        (
+            "song_length",
+            worker_queue.song_message(worker_queue.SONG_LENGTH, "song-1"),
+        ),
+        (
+            "audio_check",
+            worker_queue.song_message(worker_queue.AUDIO_CHECK, "song-1"),
+        ),
+        ("waveform", worker_queue.song_message(worker_queue.WAVEFORM, "song-1")),
     ],
 )
 def test_each_message_is_the_one_the_worker_reads(
@@ -200,3 +212,65 @@ def test_the_staged_bytes_route_is_pinned() -> None:
 )
 def test_the_shape_check(value: Any, shape: Any, ok: bool) -> None:
     assert (mismatches(value, shape) == []) is ok
+
+
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [
+        (SongLengthResult, "complete a song length"),
+        (AudioCheckResult, "complete an audio check"),
+        (WaveformResult, "complete a waveform"),
+    ],
+)
+def test_each_song_steps_completion_reads_the_contracts_body(
+    model: type[Any], name: str
+) -> None:
+    (interaction,) = (i for i in CONTRACT["interactions"] if i["name"] == name)
+    assert (
+        model.model_validate(interaction["body"]).model_dump() == (interaction["body"])
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "body"),
+    [
+        (SongLengthResult, {}),
+        (SongLengthResult, {"duration_ms": 0}),
+        (SongLengthResult, {"duration_ms": 1000, "unread": True}),
+        (WaveformResult, {"waveform_peaks": [0.5], "waveform_rms": [0.1, 0.2]}),
+        (WaveformResult, {"waveform_peaks": [], "waveform_rms": []}),
+        (WaveformResult, {"waveform_peaks": [1.5], "waveform_rms": [0.1]}),
+        (AudioCheckResult, {"ai_status": "checked"}),
+        (AudioCheckResult, {"sample_rate_hz": 0}),
+        (AudioCheckResult, {"waveform_peaks": [-0.1]}),
+    ],
+)
+def test_a_song_steps_result_is_exactly_its_shape(
+    model: type[Any], body: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(body)
+
+
+def test_an_audio_check_result_is_the_checks_measurement() -> None:
+    result = AudioCheckResult.model_validate(
+        {
+            "extension": "mp3",
+            "codec": "mp3",
+            "integrated_lufs": -9.5,
+            "waveform_peaks": [0.5, 0.25],
+            "waveform_rms": [0.3, 0.1],
+        }
+    )
+    measured = result.measurement()
+    assert measured.codec == "mp3"
+    assert measured.integrated_lufs == -9.5
+    assert measured.waveform_peaks == (0.5, 0.25)
+    assert measured.waveform_rms == (0.3, 0.1)
+    assert measured.error is None and measured.sample_rate_hz is None
+
+
+def test_an_audio_check_result_may_carry_only_its_error() -> None:
+    measured = AudioCheckResult.model_validate({"error": "ffmpeg timed out"})
+    assert measured.measurement().error == "ffmpeg timed out"
+    assert measured.extension is None

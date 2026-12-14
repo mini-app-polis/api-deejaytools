@@ -296,6 +296,18 @@ class Settings(BaseSettings):
         default=False,
         description="Hand the deleted-event folder sweep to deejaytools-worker-cog.",
     )
+    WORKER_SONG_LENGTHS: bool = Field(
+        default=False,
+        description="Hand the song length step to deejaytools-worker-cog.",
+    )
+    WORKER_AUDIO_CHECKS: bool = Field(
+        default=False,
+        description="Hand the scheduler's audio checks to deejaytools-worker-cog.",
+    )
+    WORKER_WAVEFORMS: bool = Field(
+        default=False,
+        description="Hand the waveform backfill to deejaytools-worker-cog.",
+    )
     # The worker's SQS FIFO queue. A message only wakes the worker: the row
     # is the job. Unset, nothing is sent (logged once) and the worker finds
     # its work on its own next claim.

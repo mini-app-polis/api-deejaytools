@@ -37,6 +37,9 @@ as before.
 |---------|----------|
 | `WORKER_DRIVE_JOBS` | The Drive job kinds in `WORKER_KINDS` (`services/worker_queue.py`) are the worker's: the tick's batch skips them and the worker claims them ([DRIVE.md](DRIVE.md#handed-to-deejaytools-worker-cog)) |
 | `WORKER_FOLDER_SWEEP` | A due folder sweep wakes the worker instead of running in the tick ([DRIVE.md](DRIVE.md#event-folder-sweep)) |
+| `WORKER_SONG_LENGTHS` | The tick measures no song lengths; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
+| `WORKER_AUDIO_CHECKS` | The tick checks no songs; when a song is due it wakes the worker, which claims and measures it, and the API stores the check with its AI result. A song's build still checks it right after recording it, and a recheck still runs here ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
+| `WORKER_WAVEFORMS` | The tick runs no waveform backfill; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
 
 Also read: `DEEJAYTOOLS_WORKER_COG_API_KEY` (and `_PREVIOUS` during a rotation),
 the worker's named key, without which `/v1/worker/...` refuses every call;
@@ -54,7 +57,8 @@ service's Doppler config (the sync redeploys). Watch the first jobs reach
 
 **Rolling back.** Unset the switch. The next tick runs the type here again;
 a job the worker held is reclaimed when its lease (`LEASE_TIMEOUT_MS`) runs out, and
-a held sweep lease simply expires.
+a held sweep or song lease simply expires (the tick does not look at song
+leases, so a held song is measured here again at once).
 
 ## Allowed origins
 

@@ -460,6 +460,68 @@ async def test_a_sweep_handed_to_the_worker_wakes_it_instead(
     assert dedup_id.startswith("folder-sweep-")
 
 
+SONG_STEPS = [
+    ("WORKER_SONG_LENGTHS", song_lengths, "lengths", worker_queue.SONG_LENGTH),
+    ("WORKER_AUDIO_CHECKS", audio_checks, "audio", worker_queue.AUDIO_CHECK),
+    ("WORKER_WAVEFORMS", song_waveforms, "waveforms", worker_queue.WAVEFORM),
+]
+
+
+@pytest.mark.parametrize(
+    ("switch", "module", "step", "message_type"),
+    SONG_STEPS,
+    ids=[s[2] for s in SONG_STEPS],
+)
+@pytest.mark.parametrize("due", ["song-1", None])
+async def test_a_song_step_handed_to_the_worker_wakes_it_when_a_song_is_due(
+    steps: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    module: Any,
+    step: str,
+    message_type: str,
+    due: str | None,
+) -> None:
+    sent: list[tuple[dict[str, Any], str]] = []
+
+    async def fake_send(message: dict[str, Any], dedup_id: str) -> bool:
+        sent.append((message, dedup_id))
+        return True
+
+    async def next_due(db: Any) -> str | None:
+        steps["calls"].append((f"{step}-due", db.n))
+        return due
+
+    monkeypatch.setattr(worker_queue, "send_async", fake_send)
+    monkeypatch.setattr(module, "next_due_song", next_due)
+    monkeypatch.setattr(get_settings(), switch, True)
+    await scheduler.run_tick()
+    names = [c[0] for c in steps["calls"]]
+    # The step does not run here; the other song steps still do.
+    assert step not in names and f"{step}-due" in names
+    assert {"lengths", "audio", "waveforms"} - {step} <= set(names)
+    if due is None:
+        assert sent == []
+    else:
+        ((message, dedup_id),) = sent
+        assert message == worker_queue.song_message(message_type, "song-1")
+        assert dedup_id == f"{message_type.removeprefix('deejaytools.')}-song-1"
+
+
+async def test_a_failed_wake_up_is_reported_as_the_steps_failure(
+    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def next_due(db: Any) -> str | None:
+        raise RuntimeError("lengths broke")
+
+    monkeypatch.setattr(song_lengths, "next_due_song", next_due)
+    monkeypatch.setattr(get_settings(), "WORKER_SONG_LENGTHS", True)
+    await scheduler.run_tick()
+    ((exc, tags),) = steps["sentry"].captured
+    assert str(exc) == "lengths broke"
+    assert tags["subsystem"] == "song_lengths"
+
+
 def test_the_worker_backlog_brings_the_next_sweep_forward(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -95,6 +95,9 @@ def test_the_switches_are_off_by_default() -> None:
     fields = Settings.model_fields
     assert fields["WORKER_DRIVE_JOBS"].default is False
     assert fields["WORKER_FOLDER_SWEEP"].default is False
+    assert fields["WORKER_SONG_LENGTHS"].default is False
+    assert fields["WORKER_AUDIO_CHECKS"].default is False
+    assert fields["WORKER_WAVEFORMS"].default is False
     assert fields["DEEJAYTOOLS_WORKER_QUEUE_URL"].default is None
 
 
@@ -195,3 +198,21 @@ def test_without_a_key_the_default_chain_applies(
     )
     worker_queue.client_factory(settings)
     assert made == [("sqs", {"region_name": "us-east-1"})]
+
+
+@pytest.mark.parametrize(
+    ("message_type", "job_type"),
+    [
+        (worker_queue.SONG_LENGTH, "song_length"),
+        (worker_queue.AUDIO_CHECK, "audio_check"),
+        (worker_queue.WAVEFORM, "waveform"),
+    ],
+)
+def test_a_song_step_message_names_its_step_and_song(
+    message_type: str, job_type: str
+) -> None:
+    assert worker_queue.song_message(message_type, "song-1") == {
+        "type": message_type,
+        "version": worker_queue.MESSAGE_VERSION,
+        "payload": {"job_type": job_type, "song_id": "song-1"},
+    }

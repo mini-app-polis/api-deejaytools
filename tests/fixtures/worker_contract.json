@@ -1,5 +1,5 @@
 {
-  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. A build_fx_song job's claim names the FX song (fx_song_id) and the filename and mime_type to store it under, in FX/_originals, tagged with fx_song_id; the worker fetches the bytes staged for it from GET /v1/worker/drive-jobs/{job_id}/staged (application/octet-stream; 404 when nothing is staged any more: fail the job) and completes with the original_file_id it stored. A retag_fx_song job's claim names the original to tag (source_file_id), the tags to write (title, artist, genre; the tags the original carries go in the comment), its mime_type, and the tagged file's filename and tag, in FX (FX/_event_only when event_only); it completes with the tagged file's file_id and the claim's tagged_with and replaces (\"\" for none). A place_event_fx job's claim names the tagged file to copy (source_file_id), tagged with tag and named filename, in <season_year>/Events/<event_name>/FX/<category>[/<subcategory>] (subcategory \"\" is the category folder itself); it completes with the copy's file_id, its folder_id and the claim's source_file_id. A file the API cannot record is queued for trashing. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
+  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. A build_fx_song job's claim names the FX song (fx_song_id) and the filename and mime_type to store it under, in FX/_originals, tagged with fx_song_id; the worker fetches the bytes staged for it from GET /v1/worker/drive-jobs/{job_id}/staged (application/octet-stream; 404 when nothing is staged any more: fail the job) and completes with the original_file_id it stored. A retag_fx_song job's claim names the original to tag (source_file_id), the tags to write (title, artist, genre; the tags the original carries go in the comment), its mime_type, and the tagged file's filename and tag, in FX (FX/_event_only when event_only); it completes with the tagged file's file_id and the claim's tagged_with and replaces (\"\" for none). A place_event_fx job's claim names the tagged file to copy (source_file_id), tagged with tag and named filename, in <season_year>/Events/<event_name>/FX/<category>[/<subcategory>] (subcategory \"\" is the category folder itself); it completes with the copy's file_id, its folder_id and the claim's source_file_id. A file the API cannot record is queued for trashing. Song lengths, audio checks and waveforms are claimed one song at a time, each song leased to the claim: the claim names the song_id and the drive_file_id to download; an audio check's claim adds the extension the song's names give (null: read it from the bytes, as the upload does) and peaks, the waveform's number of points; a waveform's adds the suffix to decode the file under and peaks. A song length is completed with duration_ms, read from the file's headers (mutagen); an audio check with what ffprobe and the ebur128 pass measured, each value null when not measured and error set when the file could not be measured (the API adds SH Labs' AI detection; recorded false when the song's build or a recheck checked it meanwhile); a waveform with waveform_peaks and waveform_rms, as many of each, from 0 to 1 (recorded false when a check wrote its own meanwhile). A song step that failed is tried again a day later, as the scheduler tries again a file it cannot read. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
   "consumer": "deejaytools-worker-cog",
   "provider": "api-deejaytools",
   "auth": {
@@ -33,6 +33,21 @@
         "type": "deejaytools.folder-sweep",
         "version": 1,
         "payload": {"job_type": "string"}
+      },
+      "song_length": {
+        "type": "deejaytools.song-length",
+        "version": 1,
+        "payload": {"job_type": "string", "song_id": "string"}
+      },
+      "audio_check": {
+        "type": "deejaytools.audio-check",
+        "version": 1,
+        "payload": {"job_type": "string", "song_id": "string"}
+      },
+      "waveform": {
+        "type": "deejaytools.waveform",
+        "version": 1,
+        "payload": {"job_type": "string", "song_id": "string"}
       }
     }
   },
@@ -518,6 +533,216 @@
       "given": "switches off",
       "method": "POST",
       "path": "/v1/worker/folder-sweep/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "claim a song length",
+      "given": "a song to measure",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+          "claim_id": "string",
+          "lease_expires_at": "integer",
+          "song_id": "string",
+          "drive_file_id": "string"
+        }
+      }
+    },
+    {
+      "name": "no song length is due",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/claim",
+      "status": 200,
+      "data": {"claim": null}
+    },
+    {
+      "name": "complete a song length",
+      "given": "a claimed song length",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/{claim_id}/complete",
+      "body": {"duration_ms": 180000},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string", "recorded": "boolean"}
+    },
+    {
+      "name": "fail a song length",
+      "given": "a claimed song length",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/{claim_id}/fail",
+      "body": {"error": "drive answered 503"},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string"}
+    },
+    {
+      "name": "a song length whose lease was lost",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/{claim_id}/complete",
+      "body": {"duration_ms": 180000},
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "song lengths not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/song-lengths/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "claim an audio check",
+      "given": "a song to check",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+          "claim_id": "string",
+          "lease_expires_at": "integer",
+          "song_id": "string",
+          "drive_file_id": "string",
+          "extension": "string",
+          "peaks": "integer"
+        }
+      }
+    },
+    {
+      "name": "no audio check is due",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/claim",
+      "status": 200,
+      "data": {"claim": null}
+    },
+    {
+      "name": "complete an audio check",
+      "given": "a claimed audio check",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/{claim_id}/complete",
+      "body": {
+        "extension": "wav",
+        "codec": "pcm_s24le",
+        "container": "wav",
+        "sample_rate_hz": 48000,
+        "bit_depth": 24,
+        "bitrate_bps": 2304000,
+        "channels": 2,
+        "duration_s": 12.0,
+        "integrated_lufs": -16.0,
+        "true_peak_dbtp": -12.5,
+        "max_short_term_lufs": -15.8,
+        "loudness_range_lu": 0.1,
+        "waveform_peaks": [0.158, 0.158],
+        "waveform_rms": [0.112, 0.112],
+        "error": null
+      },
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string", "recorded": "boolean"}
+    },
+    {
+      "name": "fail an audio check",
+      "given": "a claimed audio check",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/{claim_id}/fail",
+      "body": {"error": "drive answered 503"},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string", "recorded": "boolean"}
+    },
+    {
+      "name": "an audio check whose lease was lost",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/{claim_id}/complete",
+      "body": {
+        "extension": "wav",
+        "codec": "pcm_s24le",
+        "container": "wav",
+        "sample_rate_hz": 48000,
+        "bit_depth": 24,
+        "bitrate_bps": 2304000,
+        "channels": 2,
+        "duration_s": 12.0,
+        "integrated_lufs": -16.0,
+        "true_peak_dbtp": -12.5,
+        "max_short_term_lufs": -15.8,
+        "loudness_range_lu": 0.1,
+        "waveform_peaks": [0.158, 0.158],
+        "waveform_rms": [0.112, 0.112],
+        "error": null
+      },
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "audio checks not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/audio-checks/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "claim a waveform",
+      "given": "a song to draw",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+          "claim_id": "string",
+          "lease_expires_at": "integer",
+          "song_id": "string",
+          "drive_file_id": "string",
+          "suffix": "string",
+          "peaks": "integer"
+        }
+      }
+    },
+    {
+      "name": "no waveform is due",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/claim",
+      "status": 200,
+      "data": {"claim": null}
+    },
+    {
+      "name": "complete a waveform",
+      "given": "a claimed waveform",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/{claim_id}/complete",
+      "body": {"waveform_peaks": [0.5, 0.25], "waveform_rms": [0.35, 0.18]},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string", "recorded": "boolean"}
+    },
+    {
+      "name": "fail a waveform",
+      "given": "a claimed waveform",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/{claim_id}/fail",
+      "body": {"error": "drive answered 503"},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string"}
+    },
+    {
+      "name": "a waveform whose lease was lost",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/{claim_id}/complete",
+      "body": {"waveform_peaks": [0.5, 0.25], "waveform_rms": [0.35, 0.18]},
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "waveforms not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/waveforms/claim",
       "status": 409,
       "error": "NOT_HANDED_TO_WORKER"
     },

@@ -217,9 +217,9 @@ The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-d
 
 **Auth (every route):** `Authorization: Bearer <named key>`, matching `DEEJAYTOOLS_WORKER_COG_API_KEY` (or `DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS` while a rotation overlaps), compared through `identity.apikey` (`require_machine_scope("deejaytools.worker.run")` in `auth.py`). The key names the machine; its principal (issuer `apikey`, role `deejaytools-worker`) is provisioned on first use, and every decision is audited. A Clerk session, a wrong key, or any key while `DEEJAYTOOLS_WORKER_COG_API_KEY` is unset is **401** `UNAUTHORIZED`.
 
-**Switches:** each job type is the worker's only while its switch is on (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`; both off by default). Off, its routes answer **409** `NOT_HANDED_TO_WORKER` and the scheduler runs that type as before.
+**Switches:** each job type is the worker's only while its switch is on (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`; all off by default). Off, its routes answer **409** `NOT_HANDED_TO_WORKER` and the scheduler runs that type as before.
 
-**Lost lease:** a claim the worker no longer holds (its lease ran out and the job or sweep was claimed again, or the job is not running) is **409** `LEASE_LOST`. The worker drops its result.
+**Lost lease:** a claim the worker no longer holds (its lease ran out and the job, sweep or song was claimed again, the job is not running, or the song's claim was completed or failed already) is **409** `LEASE_LOST`. The worker drops its result.
 
 | Route | Body | `data` |
 |-------|------|--------|
@@ -229,6 +229,15 @@ The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-d
 | `POST /v1/worker/drive-jobs/:id/fail` | `{ error: string (1–2000), refused?: boolean }` | `{ id }`. Recorded under the scheduler's rules: backoff and `MAX_ATTEMPTS` (`services/drive_jobs/processor.py`); `refused: true` fails the job at once |
 | `POST /v1/worker/folder-sweep/claim` | none | `{ claim: { claim_id, lease_expires_at, limit, keep: [{ season, name }] } }`, or `{ claim: null }` while another claim holds the lease. `keep` is every event's folder; `limit` the most folders one sweep trashes |
 | `POST /v1/worker/folder-sweep/:claim_id/complete` | `{ trashed: integer ≥ 0 }` | `{ claim_id, trashed }`. Releases the lease; a sweep that reached its limit brings the next one forward |
+| `POST /v1/worker/song-lengths/claim` | none | `{ claim: { claim_id, lease_expires_at, song_id, drive_file_id } }`, or `{ claim: null }` when no song is due and free. The next song without a length, in the scheduler's order (`services/song_lengths.py`), leased to the claim (`song_leases.LEASE_MS`) |
+| `POST /v1/worker/song-lengths/:claim_id/complete` | `{ duration_ms: integer > 0 }`, read from the file's headers (mutagen) | `{ claim_id, song_id, recorded: true }`. Stored as the tick stores it; the lease is released |
+| `POST /v1/worker/song-lengths/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id }`. The song is stamped as tried and waits a day, as a file the tick cannot read does |
+| `POST /v1/worker/audio-checks/claim` | none | `{ claim: { claim_id, lease_expires_at, song_id, drive_file_id, extension, peaks } }`, or `{ claim: null }`. The next song due for its audio check, in the scheduler's order (`services/audio_checks.py`). `extension` is what the song's names give, null when they give none (read it from the bytes); `peaks` is `DEEJAYTOOLS_WAVEFORM_PEAKS` |
+| `POST /v1/worker/audio-checks/:claim_id/complete` | What ffprobe and the ebur128 pass measured: `{ extension, codec, container, sample_rate_hz, bit_depth, bitrate_bps, channels, duration_s, integrated_lufs, true_peak_dbtp, max_short_term_lufs, loudness_range_lu, waveform_peaks, waveform_rms, error }`, each optional and null when not measured; `error` (≤ 500) when the file could not be measured; no other key | `{ claim_id, song_id, recorded }`. Under the song's check lock and only while it is still due, the API adds SH Labs' AI detection and stores the check as the scheduler's does; `recorded: false` when its build or a recheck checked it meanwhile. The lease is released |
+| `POST /v1/worker/audio-checks/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id, recorded }`. The check is stored with the worker's error, as a download that fails in the tick is, and tried again a day later |
+| `POST /v1/worker/waveforms/claim` | none | `{ claim: { claim_id, lease_expires_at, song_id, drive_file_id, suffix, peaks } }`, or `{ claim: null }`. The next measured song without its waveform, in the backfill's order (`services/song_waveforms.py`); `suffix` is the one to decode the file under |
+| `POST /v1/worker/waveforms/:claim_id/complete` | `{ waveform_peaks: number[], waveform_rms: number[] }`, as many of each (1–2000), each from 0 to 1 | `{ claim_id, song_id, recorded }`. Stored as the backfill stores it; `recorded: false` when a check wrote its own waveform meanwhile, which is kept |
+| `POST /v1/worker/waveforms/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id }`. Only the try is stamped (any peaks stay); tried again a day later |
 
 A body that fails validation is **400** `VALIDATION_ERROR`.
 

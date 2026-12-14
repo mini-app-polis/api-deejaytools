@@ -16,13 +16,28 @@ from api_deejaytools.routers import worker
 
 from ..worker_contract import CONTRACT, mismatches
 from .conftest import bearer
-from .content_helpers import insert_event
+from .content_helpers import insert_event, insert_song
 from .test_drive_jobs_processor import add_job, seed_submission
 from .test_worker_fx_jobs import seed_fx_job
 from .test_worker_share_jobs import seed_share_job
 
 KEY = "contract-worker-key"
 INTERACTIONS = CONTRACT["interactions"]
+SWITCHES = (
+    "WORKER_DRIVE_JOBS",
+    "WORKER_FOLDER_SWEEP",
+    "WORKER_SONG_LENGTHS",
+    "WORKER_AUDIO_CHECKS",
+    "WORKER_WAVEFORMS",
+)
+SONG_STEPS = {
+    "a song to measure": (False, "song-lengths"),
+    "a claimed song length": (True, "song-lengths"),
+    "a song to check": (False, "audio-checks"),
+    "a claimed audio check": (True, "audio-checks"),
+    "a song to draw": (False, "waveforms"),
+    "a claimed waveform": (True, "waveforms"),
+}
 
 
 async def _given(
@@ -83,10 +98,33 @@ async def _given(
     elif state == "a claimed sweep":
         res = await client.post("/v1/worker/folder-sweep/claim", headers=bearer(KEY))
         values["claim_id"] = res.json()["data"]["claim"]["claim_id"]
+    elif state in SONG_STEPS:
+        # A song due for the step; claimed through its route when asked.
+        claimed, path = SONG_STEPS[state]
+        await db.execute(
+            "INSERT INTO users (id, email, created_at, updated_at)"
+            " VALUES ('user-1', 'user-1@example.test', 1, 1)"
+        )
+        await insert_song(
+            db,
+            "user-1",
+            song_id="song-1",
+            drive_file_id="file-1",
+            processed_filename="Routine.wav",
+        )
+        if path == "waveforms":
+            # Measured before waveforms were kept.
+            await db.execute(
+                "INSERT INTO song_audio_checks (song_id, codec, ai_status, checked_at)"
+                " VALUES ('song-1', 'pcm_s24le', 'not_asked', 1)"
+            )
+        if claimed:
+            res = await client.post(f"/v1/worker/{path}/claim", headers=bearer(KEY))
+            values["claim_id"] = res.json()["data"]["claim"]["claim_id"]
     elif state == "switches off":
         settings = get_settings()
-        settings.WORKER_DRIVE_JOBS = False
-        settings.WORKER_FOLDER_SWEEP = False
+        for switch in SWITCHES:
+            setattr(settings, switch, False)
     else:
         assert state in ("nothing due", "a wrong key"), state
     return values
@@ -113,8 +151,8 @@ async def test_the_api_answers_the_interaction(
 ) -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    monkeypatch.setattr(settings, "WORKER_DRIVE_JOBS", True)
-    monkeypatch.setattr(settings, "WORKER_FOLDER_SWEEP", True)
+    for switch in SWITCHES:
+        monkeypatch.setattr(settings, switch, True)
     values = await _given(interaction["given"], db, client)
     key = "not-the-key" if interaction["given"] == "a wrong key" else KEY
     res = await client.request(

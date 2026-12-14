@@ -144,6 +144,9 @@ export default defineRailway((ctx) => {
       // (docs/OPERATIONS.md, "deejaytools-worker-cog").
       WORKER_DRIVE_JOBS: preserve(),
       WORKER_FOLDER_SWEEP: preserve(),
+      WORKER_SONG_LENGTHS: preserve(),
+      WORKER_AUDIO_CHECKS: preserve(),
+      WORKER_WAVEFORMS: preserve(),
       // Unset in production, where the service never sleeps (idle.py).
       SLEEP_WHEN_IDLE: preserve(),
     },

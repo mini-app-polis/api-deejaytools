@@ -11,7 +11,10 @@ waveforms were kept (``song_waveforms``), and at most once per ``EVENT_FOLDER_SW
 emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
 Work handed to deejaytools-worker-cog by its switch (ADR-0020) is left to
 it: the Drive job batch skips the worker's kinds, and a due sweep sends the
-worker a message instead of running here.
+worker a message instead of running here. So do the song lengths, audio
+checks and waveform backfill, each on its own switch: the step does not run
+here, and when a song is due for it the worker is sent a message
+(``_wake_worker``).
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
 the service may sleep and nobody is using it, the loop skips its passes
@@ -122,6 +125,22 @@ def note_event_folder_sweep_backlog() -> None:
 def _session_factory() -> async_sessionmaker[AsyncSession]:
     """The app's sessionmaker, the one request handlers use."""
     return get_sessionmaker()
+
+
+async def _wake_worker(
+    db: AsyncSession,
+    next_due: Callable[[AsyncSession], Awaitable[str | None]],
+    message_type: str,
+) -> None:
+    """A song step handed to deejaytools-worker-cog (ADR-0020): send it one
+    message when a song is due, deduplicated on the step and song, so a song
+    still due next tick does not wake it twice within the queue's window."""
+    song_id = await next_due(db)
+    if song_id is not None:
+        await worker_queue.send_async(
+            worker_queue.song_message(message_type, song_id),
+            f"{message_type.removeprefix('deejaytools.')}-{song_id}",
+        )
 
 
 async def run_tick() -> None:
@@ -284,7 +303,12 @@ async def run_tick() -> None:
     try:
         # After the builds: a song built this tick is measured now.
         async with maker() as db:
-            await song_lengths.measure_song_lengths(db)
+            if get_settings().WORKER_SONG_LENGTHS:
+                await _wake_worker(
+                    db, song_lengths.next_due_song, worker_queue.SONG_LENGTH
+                )
+            else:
+                await song_lengths.measure_song_lengths(db)
     except Exception as exc:  # noqa: BLE001 - logged and reported
         logger.error(with_log_prefix(LOG_FAILURE, f"song_lengths_tick_failed: {exc!r}"))
         with sentry_sdk.new_scope() as scope:
@@ -300,7 +324,12 @@ async def run_tick() -> None:
     try:
         # After the lengths: one song's audio check (ADR-0019).
         async with maker() as db:
-            await audio_checks.check_songs(db)
+            if get_settings().WORKER_AUDIO_CHECKS:
+                await _wake_worker(
+                    db, audio_checks.next_due_song, worker_queue.AUDIO_CHECK
+                )
+            else:
+                await audio_checks.check_songs(db)
     except Exception as exc:  # noqa: BLE001 - logged and reported
         logger.error(with_log_prefix(LOG_FAILURE, f"audio_checks_tick_failed: {exc!r}"))
         with sentry_sdk.new_scope() as scope:
@@ -316,7 +345,12 @@ async def run_tick() -> None:
     try:
         # After the checks: a song checked this tick has its waveform already.
         async with maker() as db:
-            await song_waveforms.backfill_waveforms(db)
+            if get_settings().WORKER_WAVEFORMS:
+                await _wake_worker(
+                    db, song_waveforms.next_due_song, worker_queue.WAVEFORM
+                )
+            else:
+                await song_waveforms.backfill_waveforms(db)
     except Exception as exc:  # noqa: BLE001 - logged and reported
         logger.error(
             with_log_prefix(LOG_FAILURE, f"song_waveforms_tick_failed: {exc!r}")
