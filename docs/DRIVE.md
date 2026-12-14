@@ -610,6 +610,26 @@ Drive errors propagate, so the job retries; every step is safe to repeat.
   `attempts = 0`, due now. It is the only way out of `failed` short of SQL.
 - `POST /v1/admin/drive-jobs/backfill-renames` after any naming-rule change.
 
+### Handed to deejaytools-worker-cog
+
+With `WORKER_DRIVE_JOBS` on, the kinds in `WORKER_KINDS`
+(`services/worker_queue.py`) are the worker's
+([ADR-0020](./decisions/ADR-0020-deejaytools-worker-hand-off.md)): the
+scheduler's claim leaves them out, and the worker claims them through
+[`/v1/worker/drive-jobs`](./API.md#routersworkerpy--v1worker-machine-only)
+with the same claim, lease, backoff and attempt limit, does the Drive call
+itself and reports the outcome. Only kinds whose runner makes no database
+writes around its Drive calls can be handed over as they are; each other kind
+group joins `WORKER_KINDS` once its runner is split into what the worker does
+and what the API records (ADR-0020, "Per kind group").
+
+A job of a worker kind added while the switch is on also sends one message to
+the worker's queue once its transaction commits (`add_drive_job`). The message
+only wakes the worker; the row is the job, so a send that fails, or no
+`DEEJAYTOOLS_WORKER_QUEUE_URL`, leaves it for the worker's next claim.
+Switching off hands the kinds back: the next tick's claim takes them again,
+and a job the worker held goes back to `pending` when its lease runs out.
+
 ---
 
 ## FX music
@@ -772,3 +792,13 @@ trashed. A Drive error ends the sweep, logs `event_folder_sweep_failed`, goes to
 Sentry (tag `subsystem=drive_folders`) and is posted to Discord once per run of
 failures; the next sweep starts over. Several replicas sweeping at once is
 harmless: trashing a folder twice changes nothing.
+
+**Handed to the worker.** With `WORKER_FOLDER_SWEEP` on, a due sweep sends the
+worker a message instead of running in the tick. The worker claims the sweep
+([`/v1/worker/folder-sweep/claim`](./API.md#routersworkerpy--v1worker-machine-only)),
+with a lease kept in `worker_leases` so only one sweep runs at a time, and is
+given the folders to keep (every event's) and the limit. It lists Drive, trashes
+under the same rule and reports how many it trashed; a sweep at its limit brings
+the next one forward, as here. The events are read before Drive is listed, the
+other way round from the tick's sweep, so the empty folder of an event created
+during a sweep may be trashed; the event's next copy or share makes it again.

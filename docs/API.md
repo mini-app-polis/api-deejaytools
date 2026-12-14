@@ -2,7 +2,7 @@
 
 Mounting and global middleware: [`src/api_deejaytools/main.py`](../src/api_deejaytools/main.py) and [`middleware.py`](../src/api_deejaytools/middleware.py). Route handlers: [`src/api_deejaytools/routers/`](../src/api_deejaytools/routers/). The live OpenAPI schema is served at `/openapi.json` (Swagger UI at `/docs`).
 
-The same document is committed as [`openapi.json`](openapi.json), the contract snapshot. deejaytools.com keeps a copy and checks its endpoint catalog against it, and this repository's CI runs that check against a change's document before it merges. A change to any route or response model changes the snapshot: regenerate it with `uv run python scripts/export_openapi.py` (no database needed) and commit it with the change; the unit tests fail while it is stale.
+The same document is committed as [`openapi.json`](openapi.json), the contract snapshot. deejaytools.com keeps a copy and checks its endpoint catalog against it, and this repository's CI runs that check against a change's document before it merges. A change to any route or response model changes the snapshot (the machine-only `/v1/worker` routes are left out of it): regenerate it with `uv run python scripts/export_openapi.py` (no database needed) and commit it with the change; the unit tests fail while it is stale.
 
 Request bodies below are written as Zod schemas: that notation is the validation contract, and `src/api_deejaytools/validation.py`, `zod_types.py` and `zod_coerce.py` implement its semantics (trimming, coercion, messages).
 
@@ -64,6 +64,8 @@ Every protected route requires one permission scope (`require_scope(...)` in [`s
 For a caller who holds a scope only through a per-event staff role, a request that names an event through a session or queue entry the API cannot find answers **403** "Admin access required", not 404: with no event to decide on, the decision falls to roles. An admin gets the 404. This is deliberate: staff cannot use the answer to learn which ids exist.
 
 `POST /v1/auth/sync` and `GET /v1/auth/me` are authenticated-only: a valid JWT, no scope. Sync is where the `users` row and the principal are created.
+
+The `/v1/worker/...` routes are the exception: they take deejaytools-worker-cog's named key, never a Clerk session ([Worker routes](#routersworkerpy--v1worker-machine-only)).
 
 ### Optional-user pattern
 
@@ -206,6 +208,28 @@ Always **200**; there are no error responses.
 | 403 | `FORBIDDEN` | Admin access required | `x-tick-secret` missing or matching neither secret, or `TICK_SECRET` unset |
 
 When `TICK_SECRET` is **unset** (an empty value counts as unset), the route refuses every call; `TICK_SECRET_PREVIOUS` alone never opens it.
+
+---
+
+## `routers/worker.py` — `/v1/worker` (machine only)
+
+The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)): it claims a job, does the Drive work itself, and reports the outcome. Claims, leases and retries stay here. Not in the OpenAPI document (no browser calls them); the worker's side is pinned by [`tests/fixtures/worker_contract.json`](../tests/fixtures/worker_contract.json), which the tests hold this API to.
+
+**Auth (every route):** `Authorization: Bearer <named key>`, matching `DEEJAYTOOLS_WORKER_COG_API_KEY` (or `DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS` while a rotation overlaps), compared through `identity.apikey` (`require_machine_scope("deejaytools.worker.run")` in `auth.py`). The key names the machine; its principal (issuer `apikey`, role `deejaytools-worker`) is provisioned on first use, and every decision is audited. A Clerk session, a wrong key, or any key while `DEEJAYTOOLS_WORKER_COG_API_KEY` is unset is **401** `UNAUTHORIZED`.
+
+**Switches:** each job type is the worker's only while its switch is on (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`; both off by default). Off, its routes answer **409** `NOT_HANDED_TO_WORKER` and the scheduler runs that type as before.
+
+**Lost lease:** a claim the worker no longer holds (its lease ran out and the job or sweep was claimed again, or the job is not running) is **409** `LEASE_LOST`. The worker drops its result.
+
+| Route | Body | `data` |
+|-------|------|--------|
+| `POST /v1/worker/drive-jobs/claim` | none | `{ job: { id, kind, file_id, attempts, lease_expires_at } }`, or `{ job: null }` when none is due. Takes the oldest due job of a kind handed to the worker (`WORKER_KINDS` in `services/worker_queue.py`), with the scheduler's claim and lease (`LEASE_TIMEOUT_MS`; `lease_expires_at` is epoch ms) |
+| `POST /v1/worker/drive-jobs/:id/complete` | none | `{ id, status: "done" }` |
+| `POST /v1/worker/drive-jobs/:id/fail` | `{ error: string (1–2000), refused?: boolean }` | `{ id }`. Recorded under the scheduler's rules: backoff and `MAX_ATTEMPTS` (`services/drive_jobs/processor.py`); `refused: true` fails the job at once |
+| `POST /v1/worker/folder-sweep/claim` | none | `{ claim: { claim_id, lease_expires_at, limit, keep: [{ season, name }] } }`, or `{ claim: null }` while another claim holds the lease. `keep` is every event's folder; `limit` the most folders one sweep trashes |
+| `POST /v1/worker/folder-sweep/:claim_id/complete` | `{ trashed: integer ≥ 0 }` | `{ claim_id, trashed }`. Releases the lease; a sweep that reached its limit brings the next one forward |
+
+A body that fails validation is **400** `VALIDATION_ERROR`.
 
 ---
 

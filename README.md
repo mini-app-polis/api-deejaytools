@@ -36,6 +36,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /health` | public — always `200 {"status":"ok"}`, liveness only |
 | `GET /version` | public — package version and the commit the image was built from, for the pipeline's verify stage, deejaytools.com's live contract suite and the web app's `useApiVersion` hook |
 | `GET /internal/tick` | `x-tick-secret` header matching `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps); `403` when `TICK_SECRET` is unset |
+| `POST /v1/worker/...` | `deejaytools.worker.run`, held only by the machine `deejaytools-worker-cog`, proven by its named key (`DEEJAYTOOLS_WORKER_COG_API_KEY`); `401` when the key is unset. See [docs/API.md](docs/API.md), "Worker routes" |
 | `POST /v1/auth/sync` | authenticated-only — upserts the `users` row and provisions the principal |
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
 | `PATCH /v1/auth/me` | `deejaytools.profile.write` |

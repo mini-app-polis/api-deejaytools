@@ -26,6 +26,36 @@ WHERE status = 'failed';
 A retried build reuses a file it already uploaded (it finds it by its
 `deejaytools_song_id` appProperty), so a retry never uploads twice.
 
+## deejaytools-worker-cog
+
+The heavy jobs move to deejaytools-worker-cog one job type at a time
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)). Each type
+has a switch, off unless set; off, the scheduler runs that type here exactly
+as before.
+
+| Setting | On means |
+|---------|----------|
+| `WORKER_DRIVE_JOBS` | The Drive job kinds in `WORKER_KINDS` (`services/worker_queue.py`) are the worker's: the tick's batch skips them and the worker claims them ([DRIVE.md](DRIVE.md#handed-to-deejaytools-worker-cog)) |
+| `WORKER_FOLDER_SWEEP` | A due folder sweep wakes the worker instead of running in the tick ([DRIVE.md](DRIVE.md#event-folder-sweep)) |
+
+Also read: `DEEJAYTOOLS_WORKER_COG_API_KEY` (and `_PREVIOUS` during a rotation),
+the worker's named key, without which `/v1/worker/...` refuses every call;
+and `DEEJAYTOOLS_WORKER_QUEUE_URL`, the worker's FIFO queue
+(`deejaytools-worker-jobs.fifo`), sent to with the fleet's API identity
+(`EVALUATION_QUEUE_PRODUCER_*`). Unset, production sends to that queue by
+its known URL (`worker_queue.queue_url`), as api-kaianolevine-com does for its
+cogs; anywhere else nothing is sent (`worker_queue_unset`, logged once) and the
+worker finds its work only when it claims on its own.
+
+**Turning a type on.** Only when no event is running. Set the worker's key
+first, deploy the worker, then set the switch in the
+service's Doppler config (the sync redeploys). Watch the first jobs reach
+`done` (`GET /v1/admin/drive-jobs`).
+
+**Rolling back.** Unset the switch. The next tick runs the type here again;
+a job the worker held is reclaimed when its lease (`LEASE_TIMEOUT_MS`) runs out, and
+a held sweep lease simply expires.
+
 ## Allowed origins
 
 Allowed origins come from `DEEJAYTOOLS_CORS_ORIGINS` (comma-separated) only;

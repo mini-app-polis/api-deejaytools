@@ -46,6 +46,13 @@ the same shape, sharing the schema and never the rows.
   (`x-tick-secret`), which forces one scheduler pass and gives no data
   access, so no named machine key is needed (CD-030 stays exempt, as in
   ADR-0004). Every other route is Clerk-only.
+  *Amended 2026-12-14 (ADR-0020):* the service now has one machine caller,
+  deejaytools-worker-cog, on the `/v1/worker/...` routes only. It is
+  verified by its named key through `identity.apikey`
+  (`DEEJAYTOOLS_WORKER_COG_API_KEY`, `_PREVIOUS` during a rotation), its
+  principal is under the `apikey` issuer with the `deejaytools-worker` role
+  (scope `deejaytools.worker.run`), and CD-030 is no longer exempt. Every
+  other route is still Clerk-only.
 - The enforcement point name is the repository name.
 
 ### Roles

@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 ROUTERS = Path(__file__).resolve().parents[2] / "src" / "api_deejaytools" / "routers"
-GUARDS = frozenset({"require_scope", "require_event_scope"})
+GUARDS = frozenset({"require_scope", "require_event_scope", "require_machine_scope"})
 
 
 def _callee_name(func: ast.expr) -> str | None:

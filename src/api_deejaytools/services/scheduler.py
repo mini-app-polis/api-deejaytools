@@ -9,6 +9,9 @@ measures a few songs' lengths (``song_lengths``), checks one song's audio
 (``audio_checks``), fills in the waveform of one song measured before
 waveforms were kept (``song_waveforms``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
 emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
+Work handed to deejaytools-worker-cog by its switch (ADR-0020) is left to
+it: the Drive job batch skips the worker's kinds, and a due sweep sends the
+worker a message instead of running here.
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
 the service may sleep and nobody is using it, the loop skips its passes
@@ -57,6 +60,7 @@ from . import (
     song_builds,
     song_lengths,
     song_waveforms,
+    worker_queue,
 )
 
 logger = get_logger()
@@ -107,6 +111,12 @@ def _event_folder_sweep_backlog() -> None:
         _event_folder_sweep_at -= (
             EVENT_FOLDER_SWEEP_INTERVAL_SECONDS - EVENT_FOLDER_SWEEP_BACKLOG_SECONDS
         )
+
+
+def note_event_folder_sweep_backlog() -> None:
+    """The worker's sweep stopped at its limit (routers/worker.py): the next
+    one is due soon, as after a sweep run here."""
+    _event_folder_sweep_backlog()
 
 
 def _session_factory() -> async_sessionmaker[AsyncSession]:
@@ -325,6 +335,13 @@ async def run_tick() -> None:
         notifications.clear_fault("scheduler.song_waveforms")
 
     if not _event_folder_sweep_due():
+        return
+    if get_settings().WORKER_FOLDER_SWEEP:
+        # Handed to deejaytools-worker-cog (ADR-0020): wake it instead. It
+        # claims the sweep through /v1/worker/folder-sweep/claim.
+        await worker_queue.send_async(
+            worker_queue.folder_sweep_message(), f"folder-sweep-{int(time.time())}"
+        )
         return
     try:
         # After the jobs: trash jobs for a deleted event's copies empty its
