@@ -640,8 +640,11 @@ group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
   `drive_copy_file_id`. A copy that lost (the submission is gone or holds
   another copy) is queued as a `trash` job rather than deleted by the API
   (`record_worker_copy`); a copy already recorded under the same id is kept.
-  A `rename` or `move` completion records nothing else. A completion whose
-  lease was lost records nothing: the job's next run reuses the tagged copy.
+  A `rename` or `move` completion records nothing else. A `copy` completion
+  whose lease was lost meanwhile still stores the copy if the submission has
+  none (the file exists in Drive, and discarding it would orphan it); the
+  worker is answered `LEASE_LOST`, and the job's next run finds the copy
+  recorded and completes without copying again.
 
 A job of a worker kind added while the switch is on also sends one message to
 the worker's queue once its transaction commits (`add_drive_job`). The message
