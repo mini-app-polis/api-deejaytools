@@ -1,3 +1,10 @@
+# [1.81.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.80.0...v1.81.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** hand song lengths, audio checks and the waveform backfill to the worker, behind switches ([ace877f](https://github.com/mini-app-polis/api-deejaytools/commit/ace877f79741024a1a94344a46ad835501f6ad14))
+
 # [1.80.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.79.0...v1.80.0) (2026-12-14)
 
 
