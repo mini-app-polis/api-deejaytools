@@ -581,7 +581,13 @@ async def test_every_route_a_dancer_lacks_the_scope_for_is_403(
         if route.path.startswith("/v1/admin") and scope in granted
     ]
     assert reachable_admin == []
-    routes = [(route, scope) for route, scope in scoped_routes if scope not in granted]
+    # The worker's routes take its named key, never a session: a 401 there
+    # (test_worker_routes.py).
+    routes = [
+        (route, scope)
+        for route, scope in scoped_routes
+        if scope not in granted and not route.path.startswith("/v1/worker/")
+    ]
     assert len(routes) > 10  # not vacuous: the admin and manager routes
 
     headers = {**JSON, **bearer(clerk.token(uid))}

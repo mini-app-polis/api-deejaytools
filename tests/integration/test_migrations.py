@@ -159,7 +159,10 @@ async def test_identity_store_seed_matches_adr_007(database: str) -> None:
         "deejaytools-event-dj",
         "deejaytools-event-routines",
         "deejaytools-event-manager",
+        "deejaytools-worker",
     }
+    # Migration 045: the worker machine's one scope, held by no person's role.
+    assert by_role["deejaytools-worker"] == {"deejaytools.worker.run"}
     assert len(by_role["deejaytools-dancer"]) == 16
     assert len(by_role["deejaytools-admin"]) == 26
     assert not by_role["deejaytools-dancer"] & by_role["deejaytools-admin"]

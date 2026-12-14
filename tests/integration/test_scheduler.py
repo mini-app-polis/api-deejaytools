@@ -22,6 +22,7 @@ from api_deejaytools.services import (
     song_builds,
     song_lengths,
     song_waveforms,
+    worker_queue,
 )
 
 # --- fakes ----------------------------------------------------------------------
@@ -439,6 +440,35 @@ async def test_event_folder_sweep_failure_is_logged_and_reported(
     ((exc, tags),) = steps["sentry"].captured
     assert str(exc) == "sweep broke"
     assert tags == {"level": "error", "subsystem": "drive_folders"}
+
+
+async def test_a_sweep_handed_to_the_worker_wakes_it_instead(
+    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[dict[str, Any], str]] = []
+
+    async def fake_send(message: dict[str, Any], dedup_id: str) -> bool:
+        sent.append((message, dedup_id))
+        return True
+
+    monkeypatch.setattr(worker_queue, "send_async", fake_send)
+    monkeypatch.setattr(get_settings(), "WORKER_FOLDER_SWEEP", True)
+    await scheduler.run_tick()
+    assert "sweep" not in [c[0] for c in steps["calls"]]
+    ((message, dedup_id),) = sent
+    assert message == worker_queue.folder_sweep_message()
+    assert dedup_id.startswith("folder-sweep-")
+
+
+def test_the_worker_backlog_brings_the_next_sweep_forward(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler, "_event_folder_sweep_at", 5000.0)
+    scheduler.note_event_folder_sweep_backlog()
+    assert scheduler._event_folder_sweep_at == 5000.0 - (
+        scheduler.EVENT_FOLDER_SWEEP_INTERVAL_SECONDS
+        - scheduler.EVENT_FOLDER_SWEEP_BACKLOG_SECONDS
+    )
 
 
 # --- the loop -------------------------------------------------------------------

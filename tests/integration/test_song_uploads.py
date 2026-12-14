@@ -1052,8 +1052,13 @@ async def test_running_build_renews_its_lease(
     await _upload(client, alice)
     await asyncio.sleep(0.05)
     first = await db.fetchval("SELECT updated_at FROM song_uploads")
-    await asyncio.sleep(0.1)
-    later = await db.fetchval("SELECT updated_at FROM song_uploads")
+    # Wait for a renewal rather than a fixed time: on a loaded runner a fixed
+    # wait can end before the next heartbeat lands.
+    later = first
+    deadline = time.monotonic() + 2.0
+    while later == first and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+        later = await db.fetchval("SELECT updated_at FROM song_uploads")
     fake_drive.gate.set()
     await song_builds.wait_for_builds()
     assert later > first

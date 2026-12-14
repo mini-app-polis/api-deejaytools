@@ -19,7 +19,7 @@ from ...clock import now_ms
 from ...domain import season_year_from_date_string
 from ...models import DriveJob
 from ...zod_coerce import js_trim
-from .. import drive
+from .. import drive, worker_queue
 
 logger = get_logger()
 
@@ -62,11 +62,20 @@ def add_drive_job(
     previous_email: str | None = None,
 ) -> None:
     """Add one pending job, due now, to the session's transaction. Does not
-    commit: the caller's commit makes it durable with the change it is for."""
+    commit: the caller's commit makes it durable with the change it is for.
+
+    A job of a kind the worker runs (``worker_queue.worker_kinds``: none
+    while ``WORKER_DRIVE_JOBS`` is off) also wakes the worker once that
+    commit lands."""
     now = now_ms()
+    job_id = str(uuid.uuid4())
+    if kind in worker_queue.worker_kinds():
+        worker_queue.send_after_commit(
+            session, worker_queue.drive_job_message(kind, job_id), job_id
+        )
     session.add(
         DriveJob(
-            id=str(uuid.uuid4()),
+            id=job_id,
             kind=kind,
             submission_id=submission_id,
             file_id=file_id,

@@ -272,6 +272,36 @@ class Settings(BaseSettings):
         default=None,
         description="Previous tick secret, accepted during a rotation overlap.",
     )
+    # deejaytools-worker-cog (docs/decisions/ADR-0020): the one machine
+    # caller, by its named key (CD-030), compared through identity.apikey.
+    # Unset or empty, the worker routes refuse every call. _PREVIOUS is the
+    # key being rotated out, accepted alongside it until it is retired.
+    DEEJAYTOOLS_WORKER_COG_API_KEY: str | None = Field(
+        default=None, description="Named API key of deejaytools-worker-cog."
+    )
+    DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS: str | None = Field(
+        default=None,
+        description="Previous worker key, accepted during a rotation overlap.",
+    )
+    # Per job type: on, the worker runs it (the scheduler leaves it alone and
+    # the /v1/worker routes serve it); off, the scheduler runs it as before
+    # and the routes answer 409 NOT_HANDED_TO_WORKER. Off unless set; a
+    # switch is flipped only when no event is running, and flipping it back
+    # is the rollback.
+    WORKER_DRIVE_JOBS: bool = Field(
+        default=False,
+        description="Hand the worker's Drive job kinds to deejaytools-worker-cog.",
+    )
+    WORKER_FOLDER_SWEEP: bool = Field(
+        default=False,
+        description="Hand the deleted-event folder sweep to deejaytools-worker-cog.",
+    )
+    # The worker's SQS FIFO queue. A message only wakes the worker: the row
+    # is the job. Unset, nothing is sent (logged once) and the worker finds
+    # its work on its own next claim.
+    DEEJAYTOOLS_WORKER_QUEUE_URL: str | None = Field(
+        default=None, description="URL of the deejaytools-worker-jobs.fifo queue."
+    )
     TICK_INTERVAL_MS: int = Field(
         default=30000, description="Milliseconds between scheduler passes."
     )

@@ -70,6 +70,9 @@ const SHARED = [
   "DEEJAYTOOLS_STRIPE_SECRET_KEY",
   "DEEJAYTOOLS_STRIPE_WEBHOOK_SECRET",
   "DEEJAYTOOLS_WAVEFORM_PEAKS",
+  "DEEJAYTOOLS_WORKER_COG_API_KEY",
+  "DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS",
+  "DEEJAYTOOLS_WORKER_QUEUE_URL",
   "DISCORD_WEBHOOK_URL_ACTIVITY",
   "DISCORD_WEBHOOK_URL_ERRORS",
   "ENVIRONMENT",
@@ -137,6 +140,10 @@ export default defineRailway((ctx) => {
       // The scheduler's pace, and its off switch.
       TICK_INTERVAL_MS: preserve(),
       DISABLE_SCHEDULER: preserve(),
+      // Which job types deejaytools-worker-cog runs; off unless set
+      // (docs/OPERATIONS.md, "deejaytools-worker-cog").
+      WORKER_DRIVE_JOBS: preserve(),
+      WORKER_FOLDER_SWEEP: preserve(),
       // Unset in production, where the service never sleeps (idle.py).
       SLEEP_WHEN_IDLE: preserve(),
     },

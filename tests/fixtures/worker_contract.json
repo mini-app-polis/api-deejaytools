@@ -1,0 +1,230 @@
+{
+  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
+  "consumer": "deejaytools-worker-cog",
+  "provider": "api-deejaytools",
+  "auth": {
+    "header": "Authorization",
+    "scheme": "Bearer",
+    "key": "DEEJAYTOOLS_WORKER_COG_API_KEY"
+  },
+  "queue": {
+    "name": "deejaytools-worker-jobs.fifo",
+    "message_group": "deejaytools-worker",
+    "drive_job_kinds": ["trash", "copy", "rename", "move"],
+    "messages": {
+      "drive_job": {
+        "type": "deejaytools.drive-job",
+        "version": 1,
+        "payload": {"job_type": "string", "job_id": "string"}
+      },
+      "folder_sweep": {
+        "type": "deejaytools.folder-sweep",
+        "version": 1,
+        "payload": {"job_type": "string"}
+      }
+    }
+  },
+  "interactions": [
+    {
+      "name": "claim a Drive job",
+      "given": "a due trash job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "string",
+          "file_id": "string",
+          "attempts": "integer",
+          "lease_expires_at": "integer"
+        }
+      }
+    },
+    {
+      "name": "claim a copy job",
+      "given": "a due copy job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "copy",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "submission_id": "string",
+            "source_file_id": "string",
+            "filename": "string",
+            "season_year": "string",
+            "event_name": "string",
+            "division": "string",
+            "subfolder": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a rename job",
+      "given": "a due rename job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "rename",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "submission_id": "string",
+            "file_id": "string",
+            "filename": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a move job",
+      "given": "a due move job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "move",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "submission_id": "string",
+            "file_id": "string",
+            "filename": "string",
+            "season_year": "string",
+            "event_name": "string",
+            "division": "string",
+            "subfolder": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "no Drive job is due",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {"job": null}
+    },
+    {
+      "name": "complete a Drive job",
+      "given": "a claimed trash job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a copy job with its copy",
+      "given": "a claimed copy job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {"result": {"file_id": "copy-file-1", "reused": false}},
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a copy job without its copy",
+      "given": "a claimed copy job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "complete a rename job",
+      "given": "a claimed rename job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a move job",
+      "given": "a claimed move job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "fail a Drive job",
+      "given": "a claimed trash job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/fail",
+      "body": {"error": "drive answered 503", "refused": false},
+      "status": 200,
+      "data": {"id": "string"}
+    },
+    {
+      "name": "a Drive job whose lease was lost",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "Drive jobs not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "claim the folder sweep",
+      "given": "an event",
+      "method": "POST",
+      "path": "/v1/worker/folder-sweep/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+          "claim_id": "string",
+          "lease_expires_at": "integer",
+          "limit": "integer",
+          "keep": [{"season": "string", "name": "string"}]
+        }
+      }
+    },
+    {
+      "name": "complete the folder sweep",
+      "given": "a claimed sweep",
+      "method": "POST",
+      "path": "/v1/worker/folder-sweep/{claim_id}/complete",
+      "body": {"trashed": 0},
+      "status": 200,
+      "data": {"claim_id": "string", "trashed": "integer"}
+    },
+    {
+      "name": "the folder sweep not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/folder-sweep/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "a key the API does not hold",
+      "given": "a wrong key",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 401,
+      "error": "UNAUTHORIZED"
+    }
+  ]
+}

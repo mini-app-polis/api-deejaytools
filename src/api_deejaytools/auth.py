@@ -60,12 +60,19 @@ whole list; a route added to it needs a reason of the same shape:
     GET  /v1/auth/me     reads only the caller's own record, including
                          whether they have a principal yet.
 
-There are no machine callers (CD-030 is exempt), so the only verifier is
-Clerk's, for the one issuer in settings.
+Machine: ``POST /v1/worker/...`` (routers/worker.py, ADR-0020), called by
+deejaytools-worker-cog alone. ``require_machine_scope(scope)`` verifies its
+named key through ``identity.apikey`` against
+DEEJAYTOOLS_WORKER_COG_API_KEY (or its _PREVIOUS during a rotation), then
+resolves, authorizes and audits as ``require_scope`` does (CD-030). The
+matched key names the machine; nothing in the request does. With the key
+unset every call is a 401. A Clerk session is never accepted there, and the
+machine's key is never accepted anywhere else: every other route verifies
+Clerk's sessions only, for the one issuer in settings.
 
 Header parity (AUTH-002): callers send ``Authorization: Bearer <token>``, the
-header common-python-utils' ``KaianoApiClient`` sends. Today the only
-caller is the web app; a cog calling this API would use that client.
+header common-python-utils' ``KaianoApiClient`` sends: the web app with a
+Clerk session JWT, the worker with its named key.
 """
 
 from __future__ import annotations
@@ -80,6 +87,7 @@ from functools import lru_cache
 from typing import Any, Literal
 
 from fastapi import Depends, Header, Request
+from identity.apikey import API_KEY_ISSUER, ApiKeyVerifier, MachineKey
 from identity.clerk import ClerkIssuer, ClerkVerifier
 from identity.errors import IssuerUnavailable
 from identity.policy import authorize as decide
@@ -123,6 +131,10 @@ STAFF_ROLES: dict[str, str] = {
 }
 EVENT_MANAGER = "event-manager"
 STAFF_WRITE_SCOPE = "deejaytools.staff.write"
+
+# The one machine caller (ADR-0020) and the role its principal holds.
+WORKER_MACHINE = "deejaytools-worker-cog"
+ROLE_WORKER = "deejaytools-worker"
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +241,97 @@ async def verify_bearer(authorization: str | None) -> VerifiedSubject:
     except Exception as exc:  # noqa: BLE001 - every judged failure is a 401
         logger.warning(with_log_prefix(LOG_WARNING, f"auth_failed: {exc!r}"))
         raise unauthorized() from exc
+
+
+def get_machine_verifier() -> ApiKeyVerifier:
+    """The named-key verifier for the machines this API trusts: the worker.
+
+    Built per call from settings, so a rotation needs only a restart. A
+    machine with no key configured is dropped by ``ApiKeyVerifier``, so an
+    unset key refuses every credential rather than matching an empty one.
+    """
+    settings = get_settings()
+    return ApiKeyVerifier(
+        [
+            MachineKey(
+                WORKER_MACHINE,
+                settings.DEEJAYTOOLS_WORKER_COG_API_KEY or "",
+                previous=settings.DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS,
+            )
+        ]
+    )
+
+
+async def verify_machine(authorization: str | None) -> VerifiedSubject:
+    """Verify ``Authorization: Bearer <named key>``; any failure is a 401.
+
+    The reason is logged, never the key. A rotation's old key is logged
+    when it matches, so it is retired once nothing presents it.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        logger.warning(
+            with_log_prefix(LOG_WARNING, "machine_auth_failed: missing_token")
+        )
+        raise unauthorized()
+    try:
+        subject = await get_machine_verifier().verify(authorization[len("Bearer ") :])
+    except Exception as exc:  # noqa: BLE001 - every failure is a 401
+        logger.warning(with_log_prefix(LOG_WARNING, f"machine_auth_failed: {exc!r}"))
+        raise unauthorized() from exc
+    if subject.key_slot == "previous":
+        logger.warning(
+            with_log_prefix(
+                LOG_WARNING,
+                f"machine_auth_previous_key machine={subject.subject}",
+            )
+        )
+    return subject
+
+
+async def ensure_machine_principal(session: AsyncSession, name: str) -> None:
+    """Provision a verified machine's principal with ``deejaytools-worker``.
+
+    As ``ensure_principal`` does for a person at sync: the named-key issuer
+    row, the machine principal and its role, each written if missing. Only
+    a machine whose key verified reaches here, and the worker is the only
+    machine configured. Commits.
+    """
+    await session.execute(
+        insert(Issuer)
+        .values(issuer=API_KEY_ISSUER, display_name="Named API keys", jwks_url=None)
+        .on_conflict_do_nothing(index_elements=[Issuer.issuer])
+    )
+    await session.execute(
+        insert(PrincipalRow)
+        .values(
+            kind="machine",
+            issuer=API_KEY_ISSUER,
+            subject=name,
+            display_name=name,
+            email=None,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[PrincipalRow.issuer, PrincipalRow.subject]
+        )
+    )
+    principal_id = (
+        await session.execute(
+            select(PrincipalRow.id).where(
+                PrincipalRow.issuer == API_KEY_ISSUER, PrincipalRow.subject == name
+            )
+        )
+    ).scalar_one()
+    await session.execute(
+        insert(PrincipalRole)
+        .values(principal_id=principal_id, role_name=ROLE_WORKER, granted_by="apikey")
+        .on_conflict_do_nothing(
+            index_elements=[PrincipalRole.principal_id, PrincipalRole.role_name]
+        )
+    )
+    await session.commit()
+    logger.info(
+        with_log_prefix(LOG_START, f"provisioned machine {name} roles={[ROLE_WORKER]}")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +631,42 @@ def require_event_scope(scope: str, event: EventRef, *fallbacks: EventRef):
         session: AsyncSession = Depends(get_db_session),
     ) -> Caller:
         return await _authorize_request(request, authorization, session, scope, refs)
+
+    return _dependency
+
+
+def require_machine_scope(scope: str):
+    """Build a FastAPI dependency enforcing one scope for a machine caller.
+
+    ``require_scope``'s contract for the worker routes: verify the named key
+    (``verify_machine``), resolve the machine's principal (provisioned on
+    first sight), authorize and emit audit, allow and deny alike. A Clerk
+    session is not a named key, so it is a 401 here.
+    """
+
+    async def _dependency(
+        request: Request,
+        authorization: str | None = Header(default=None, alias="Authorization"),
+        session: AsyncSession = Depends(get_db_session),
+    ) -> Caller:
+        subject = await verify_machine(authorization)
+        principal = await _store(session).resolve(subject)
+        if principal is None:
+            await ensure_machine_principal(session, subject.subject)
+            principal = await _store(session).resolve(subject)
+        allowed = await _decide_and_audit(
+            session,
+            request,
+            principal=principal,
+            subject=subject,
+            scope=scope,
+            event_id=None,
+            audit_resource=None,
+        )
+        request.state.caller = subject.subject
+        if principal is None or not allowed:
+            raise forbidden()
+        return Caller(principal=principal, subject=subject)
 
     return _dependency
 

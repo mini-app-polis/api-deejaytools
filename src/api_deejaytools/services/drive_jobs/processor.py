@@ -11,6 +11,7 @@ update is guarded on its own.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import sentry_sdk
 from mini_app_polis.logger import (
@@ -20,17 +21,19 @@ from mini_app_polis.logger import (
     get_logger,
     with_log_prefix,
 )
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...clock import now_ms
 from ...models import DriveJob
-from .. import notifications
+from .. import notifications, worker_queue
 from .copy_jobs import (
     _run_copy_job,
     _run_move_job,
     _run_rename_job,
     _run_trash_job,
+    record_worker_copy,
+    worker_context,
 )
 from .enqueue import (
     BUILD_FX_SONG,
@@ -69,21 +72,32 @@ LEASE_TIMEOUT_MS = 10 * 60_000
 """A job ``running`` longer than this is presumed orphaned (process died
 holding it) and returned to ``pending``."""
 
+CONTEXT_KINDS: frozenset[str] = frozenset({"copy", "rename", MOVE})
+"""The kinds whose worker claim carries a ``context`` (``worker_context``)."""
+
 # Raw SQL on purpose: the claim is one statement that picks a batch with
 # FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
 # disjoint batches. The ORM can spell the parts, but not more plainly than this.
-_CLAIM_SQL = text(
-    """
+# The scheduler's claim leaves out the kinds handed to the worker
+# (``:excluded``, empty while WORKER_DRIVE_JOBS is off); the worker's claim
+# takes only those kinds (``:kinds``).
+_CLAIM_TEMPLATE = """
     UPDATE drive_jobs SET status = 'running', updated_at = :now
     WHERE id IN (
       SELECT id FROM drive_jobs
       WHERE status = 'pending' AND next_attempt_at <= :now
+        AND {kind_filter}
       ORDER BY next_attempt_at
       LIMIT :limit
       FOR UPDATE SKIP LOCKED
     )
     RETURNING *
     """
+_CLAIM_SQL = text(
+    _CLAIM_TEMPLATE.format(kind_filter="kind <> ALL(CAST(:excluded AS text[]))")
+)
+_CLAIM_WORKER_SQL = text(
+    _CLAIM_TEMPLATE.format(kind_filter="kind = ANY(CAST(:kinds AS text[]))")
 )
 
 
@@ -116,27 +130,32 @@ async def _reclaim_stuck_jobs(db: AsyncSession, now: int) -> int:
     return len(ids)
 
 
-async def _claim_jobs(db: AsyncSession, limit: int, now: int) -> list[_Job]:
-    """Atomically claim up to ``limit`` due jobs; SKIP LOCKED gives concurrent
-    replicas disjoint batches."""
-    result = await db.execute(_CLAIM_SQL, {"now": now, "limit": limit})
-    jobs = [
-        _Job(
-            id=m["id"],
-            kind=m["kind"],
-            submission_id=m["submission_id"],
-            file_id=m["file_id"],
-            attempts=int(m["attempts"]),
-            row_keys=tuple(m.keys()),
-            next_attempt_at=int(m["next_attempt_at"]),
-            event_id=m.get("event_id"),
-            user_id=m.get("user_id"),
-            event_fx_id=m.get("event_fx_id"),
-            fx_song_id=m.get("fx_song_id"),
-            previous_email=m.get("previous_email"),
-        )
-        for m in result.mappings()
-    ]
+def _job_from_row(m: Any) -> _Job:
+    return _Job(
+        id=m["id"],
+        kind=m["kind"],
+        submission_id=m["submission_id"],
+        file_id=m["file_id"],
+        attempts=int(m["attempts"]),
+        row_keys=tuple(m.keys()),
+        next_attempt_at=int(m["next_attempt_at"]),
+        event_id=m.get("event_id"),
+        user_id=m.get("user_id"),
+        event_fx_id=m.get("event_fx_id"),
+        fx_song_id=m.get("fx_song_id"),
+        previous_email=m.get("previous_email"),
+    )
+
+
+async def _claim_jobs(
+    db: AsyncSession, limit: int, now: int, excluded: frozenset[str] = frozenset()
+) -> list[_Job]:
+    """Atomically claim up to ``limit`` due jobs, of any kind but ``excluded``;
+    SKIP LOCKED gives concurrent replicas disjoint batches."""
+    result = await db.execute(
+        _CLAIM_SQL, {"now": now, "limit": limit, "excluded": sorted(excluded)}
+    )
+    jobs = [_job_from_row(m) for m in result.mappings()]
     await db.commit()
     # UPDATE ... RETURNING does not keep the subquery's order; run oldest first.
     jobs.sort(key=lambda j: j.next_attempt_at)
@@ -292,6 +311,86 @@ async def _safe_rollback(db: AsyncSession) -> None:
         pass
 
 
+async def claim_worker_job(
+    db: AsyncSession, kinds: frozenset[str]
+) -> tuple[_Job, int, dict[str, str] | None] | None:
+    """Claim the oldest due job of one of ``kinds`` for the worker, with the
+    time its lease runs out (epoch ms) and, for ``CONTEXT_KINDS``, what the
+    worker needs to run it; None when none is due.
+
+    Expired leases are reclaimed first, as the scheduler's pass does. The
+    lease is the scheduler's (``LEASE_TIMEOUT_MS``): a job the worker holds
+    longer goes back to ``pending`` and is claimed again. A job its runner
+    would do nothing for is done here, and one whose context cannot be read
+    is failed as the runner's would be; the next due job is claimed instead.
+    """
+    await _reclaim_stuck_jobs(db, now_ms())
+    while True:
+        now = now_ms()
+        result = await db.execute(
+            _CLAIM_WORKER_SQL, {"now": now, "limit": 1, "kinds": sorted(kinds)}
+        )
+        row = result.mappings().first()
+        await db.commit()
+        if row is None:
+            return None
+        job = _job_from_row(row)
+        if job.kind not in CONTEXT_KINDS:
+            return job, now + LEASE_TIMEOUT_MS, None
+        try:
+            context = await worker_context(db, job)
+        except Exception as exc:  # noqa: BLE001 - recorded as the runner's failure
+            await _safe_rollback(db)
+            await _record_failure(db, job, exc)
+            continue
+        if context is not None:
+            return job, now + LEASE_TIMEOUT_MS, context
+        await _mark_done(db, job)
+
+
+async def running_worker_job(
+    db: AsyncSession, job_id: str, kinds: frozenset[str]
+) -> _Job | None:
+    """The job ``job_id`` if it is running and of one of ``kinds``, else None:
+    the worker's claim on it has been lost or never was."""
+    result = await db.execute(
+        select(DriveJob.__table__).where(
+            DriveJob.id == job_id,
+            DriveJob.status == "running",
+            DriveJob.kind.in_(sorted(kinds)),
+        )
+    )
+    row = result.mappings().first()
+    await db.commit()
+    return None if row is None else _job_from_row(row)
+
+
+async def complete_worker_job(
+    db: AsyncSession,
+    job: _Job,
+    copy_file_id: str | None = None,
+    *,
+    reused: bool = False,
+) -> bool:
+    """Record the worker's success, as the job's runner records it (a copy:
+    ``record_worker_copy``, given the copy's ``copy_file_id``); False when the
+    lease was lost meanwhile."""
+    if job.kind == "copy":
+        if not job.submission_id or not copy_file_id:
+            raise ValueError(f"copy job {job.id} completed without its copy")
+        await record_worker_copy(db, job.submission_id, copy_file_id, reused=reused)
+    return await _mark_done(db, job)
+
+
+async def fail_worker_job(
+    db: AsyncSession, job: _Job, error: str, *, refused: bool
+) -> None:
+    """Record the worker's failure under the scheduler's rules: backoff, up to
+    ``MAX_ATTEMPTS``, and a refused job failed at once (``DriveJobRefused``)."""
+    exc: Exception = DriveJobRefused(error) if refused else RuntimeError(error)
+    await _record_failure(db, job, exc)
+
+
 async def process_drive_jobs(
     db: AsyncSession, limit: int = DEFAULT_BATCH_SIZE
 ) -> dict[str, int]:
@@ -317,7 +416,8 @@ async def process_drive_jobs(
         )
 
     try:
-        jobs = await _claim_jobs(db, limit, now)
+        # The kinds handed to the worker are its own to claim.
+        jobs = await _claim_jobs(db, limit, now, worker_queue.worker_kinds())
     except Exception as exc:  # noqa: BLE001 - the queue is not draining: report
         await _safe_rollback(db)
         logger.error(with_log_prefix(LOG_FAILURE, f"drive_jobs_claim_failed: {exc!r}"))
