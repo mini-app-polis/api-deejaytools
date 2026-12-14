@@ -1,3 +1,10 @@
+# [1.80.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.79.0...v1.80.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** hand the FX Drive jobs to the worker ([f85115a](https://github.com/mini-app-polis/api-deejaytools/commit/f85115a6f69f98be6af45b9459759951a355d80d))
+
 # [1.79.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.78.0...v1.79.0) (2026-12-14)
 
 
