@@ -70,7 +70,16 @@ def test_no_kind_is_the_workers_while_the_switch_is_off() -> None:
 def test_the_switch_hands_over_the_worker_kinds() -> None:
     settings = Settings.model_construct(WORKER_DRIVE_JOBS=True)
     assert worker_queue.worker_kinds(settings) == frozenset(
-        {"trash", "copy", "rename", "move"}
+        {
+            "trash",
+            "copy",
+            "rename",
+            "move",
+            "share_event_folder",
+            "unshare_event_folder",
+            "share_song",
+            "move_user_shares",
+        }
     )
 
 

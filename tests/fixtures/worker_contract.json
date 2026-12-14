@@ -1,5 +1,5 @@
 {
-  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
+  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
   "consumer": "deejaytools-worker-cog",
   "provider": "api-deejaytools",
   "auth": {
@@ -10,7 +10,16 @@
   "queue": {
     "name": "deejaytools-worker-jobs.fifo",
     "message_group": "deejaytools-worker",
-    "drive_job_kinds": ["trash", "copy", "rename", "move"],
+    "drive_job_kinds": [
+      "trash",
+      "copy",
+      "rename",
+      "move",
+      "share_event_folder",
+      "unshare_event_folder",
+      "share_song",
+      "move_user_shares"
+    ],
     "messages": {
       "drive_job": {
         "type": "deejaytools.drive-job",
@@ -113,6 +122,95 @@
       }
     },
     {
+      "name": "claim a share_event_folder job",
+      "given": "a due share_event_folder job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "share_event_folder",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "event_id": "string",
+            "user_id": "string",
+            "email": "string",
+            "season_year": "string",
+            "event_name": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim an unshare_event_folder job",
+      "given": "a due unshare_event_folder job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "unshare_event_folder",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "event_id": "string",
+            "user_id": "string",
+            "email": "string",
+            "folder_ids": ["string"]
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a share_song job",
+      "given": "a due share_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "share_song",
+          "file_id": "string",
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "song_id": "string",
+            "file_id": "string",
+            "email": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "claim a move_user_shares job",
+      "given": "a due move_user_shares job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/claim",
+      "status": 200,
+      "data": {
+        "job": {
+          "id": "string",
+          "kind": "move_user_shares",
+          "file_id": null,
+          "attempts": "integer",
+          "lease_expires_at": "integer",
+          "context": {
+            "user_id": "string",
+            "previous_email": "string",
+            "email": "string",
+            "folder_ids": ["string"],
+            "song_file_ids": ["string"]
+          }
+        }
+      }
+    },
+    {
       "name": "no Drive job is due",
       "given": "nothing due",
       "method": "POST",
@@ -160,6 +258,63 @@
       "path": "/v1/worker/drive-jobs/{job_id}/complete",
       "status": 200,
       "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a share_event_folder job with its folder",
+      "given": "a claimed share_event_folder job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {"result": {"folder_id": "folder-1"}},
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a share_event_folder job without its folder",
+      "given": "a claimed share_event_folder job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "complete an unshare_event_folder job",
+      "given": "a claimed unshare_event_folder job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a share_song job",
+      "given": "a claimed share_song job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a move_user_shares job with the shares it moved",
+      "given": "a claimed move_user_shares job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "body": {
+        "result": {
+          "moved": [
+            {"kind": "folder", "file_id": "folder-1", "removed": 1},
+            {"kind": "song_file", "file_id": "song-file-1", "removed": 1, "shared": true}
+          ]
+        }
+      },
+      "status": 200,
+      "data": {"id": "string", "status": "string"}
+    },
+    {
+      "name": "complete a move_user_shares job without the shares it moved",
+      "given": "a claimed move_user_shares job",
+      "method": "POST",
+      "path": "/v1/worker/drive-jobs/{job_id}/complete",
+      "status": 400,
+      "error": "BAD_REQUEST"
     },
     {
       "name": "fail a Drive job",

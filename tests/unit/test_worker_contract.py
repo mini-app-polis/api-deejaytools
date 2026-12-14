@@ -10,7 +10,13 @@ import pytest
 from mini_app_polis.api.contract.queue import QueueMessage
 from pydantic import ValidationError
 
-from api_deejaytools.routers.worker import CompleteBody
+from api_deejaytools.routers.worker import (
+    RESULTS,
+    CompleteBody,
+    CopyResult,
+    MoveSharesResult,
+    ShareFolderResult,
+)
 from api_deejaytools.services import worker_queue
 from api_deejaytools.services.drive_jobs import processor
 
@@ -59,12 +65,65 @@ def test_every_kind_with_a_claim_context_is_handed_over() -> None:
 def test_a_completion_carries_a_copy_only_when_given() -> None:
     assert CompleteBody.model_validate({}).result is None
     result = CompleteBody.model_validate({"result": {"file_id": "f1"}}).result
-    assert result is not None
+    assert isinstance(result, CopyResult)
     assert (result.file_id, result.reused) == ("f1", False)
 
 
 @pytest.mark.parametrize("result", [{}, {"file_id": ""}, {"file_id": 1}])
 def test_a_copy_result_needs_its_file_id(result: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        CompleteBody.model_validate({"result": result})
+
+
+def test_every_share_kind_is_handed_over_with_a_claim_context() -> None:
+    assert processor.SHARE_KINDS <= processor.CONTEXT_KINDS
+    assert processor.SHARE_KINDS <= worker_queue.WORKER_KINDS
+
+
+def test_every_kind_completed_with_a_result_is_handed_over() -> None:
+    assert set(RESULTS) <= worker_queue.WORKER_KINDS
+
+
+def test_a_folder_share_completion_carries_its_folder() -> None:
+    result = CompleteBody.model_validate({"result": {"folder_id": "folder_1"}}).result
+    assert isinstance(result, ShareFolderResult)
+    assert result.folder_id == "folder_1"
+
+
+def test_a_move_completion_carries_each_moved_share() -> None:
+    result = CompleteBody.model_validate(
+        {
+            "result": {
+                "moved": [
+                    {"kind": "folder", "file_id": "folder_1", "removed": 1},
+                    {
+                        "kind": "song_file",
+                        "file_id": "song_1",
+                        "removed": 0,
+                        "shared": True,
+                    },
+                ]
+            }
+        }
+    ).result
+    assert isinstance(result, MoveSharesResult)
+    assert [(m.kind, m.removed, m.shared) for m in result.moved] == [
+        ("folder", 1, None),
+        ("song_file", 0, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"folder_id": ""},
+        {"folder_id": "f", "file_id": "g"},
+        {"moved": [{"kind": "file", "file_id": "f", "removed": 1}]},
+        {"moved": [{"kind": "folder", "file_id": "f", "removed": -1}]},
+        {"moved": [{"kind": "folder", "file_id": "", "removed": 1}]},
+    ],
+)
+def test_a_share_result_is_exactly_one_kinds(result: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         CompleteBody.model_validate({"result": result})
 
