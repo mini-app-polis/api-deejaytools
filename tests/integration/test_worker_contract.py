@@ -18,6 +18,7 @@ from ..worker_contract import CONTRACT, mismatches
 from .conftest import bearer
 from .content_helpers import insert_event
 from .test_drive_jobs_processor import add_job, seed_submission
+from .test_worker_fx_jobs import seed_fx_job
 from .test_worker_share_jobs import seed_share_job
 
 KEY = "contract-worker-key"
@@ -46,6 +47,18 @@ async def _given(
     ):
         # A share job with something to do (seed_share_job).
         await seed_share_job(
+            db,
+            state.split()[2],
+            status="running" if state.startswith("a claimed ") else "pending",
+        )
+        values["job_id"] = "job_1"
+    elif state.startswith(("a due ", "a claimed ")) and state.split()[2] in (
+        "build_fx_song",
+        "retag_fx_song",
+        "place_event_fx",
+    ):
+        # An FX job with something to do (seed_fx_job).
+        await seed_fx_job(
             db,
             state.split()[2],
             status="running" if state.startswith("a claimed ") else "pending",
@@ -113,5 +126,9 @@ async def test_the_api_answers_the_interaction(
     assert res.status_code == interaction["status"], res.text
     if "error" in interaction:
         assert res.json()["error"]["code"] == interaction["error"]
+    elif "content_type" in interaction:
+        # The body is the bytes themselves, not the envelope.
+        assert res.headers["content-type"] == interaction["content_type"]
+        assert res.content
     else:
         assert mismatches(res.json()["data"], interaction["data"]) == []

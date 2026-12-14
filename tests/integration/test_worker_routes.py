@@ -24,6 +24,9 @@ from .content_helpers import insert_event
 KEY = "worker-key-current"
 OLD_KEY = "worker-key-previous"
 UNAUTHORIZED = {"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}}
+NOT_HANDED = "not_handed"
+"""A kind the worker is not handed: every Drive job kind is handed over now,
+so a row of a kind outside ``WORKER_KINDS`` stands for one."""
 
 
 def now_ms() -> int:
@@ -202,7 +205,7 @@ async def test_a_type_switched_off_is_not_handed_to_the_worker(
 async def test_claim_takes_the_oldest_due_worker_job_with_a_lease(
     client: httpx.AsyncClient, db: asyncpg.Connection, worker_key: dict[str, str]
 ) -> None:
-    await insert_job(db, "fx-1", "build_fx_song")
+    await insert_job(db, "other-1", NOT_HANDED)
     await insert_job(db, "trash-1")
     before = now_ms()
     res = await client.post("/v1/worker/drive-jobs/claim", headers=worker_key)
@@ -217,7 +220,7 @@ async def test_claim_takes_the_oldest_due_worker_job_with_a_lease(
     assert job["lease_expires_at"] >= before + processor.LEASE_TIMEOUT_MS
     assert (await job_row(db, "trash-1"))["status"] == "running"
     # Not the worker's kind: left for the scheduler.
-    assert (await job_row(db, "fx-1"))["status"] == "pending"
+    assert (await job_row(db, "other-1"))["status"] == "pending"
 
     res = await client.post("/v1/worker/drive-jobs/claim", headers=worker_key)
     assert res.json()["data"] == {"job": None}
@@ -245,7 +248,7 @@ async def test_complete_marks_the_job_done(
 
 @pytest.mark.parametrize(
     ("status", "kind"),
-    [("pending", "trash"), ("done", "trash"), ("running", "build_fx_song")],
+    [("pending", "trash"), ("done", "trash"), ("running", NOT_HANDED)],
 )
 async def test_a_job_the_worker_does_not_hold_is_lease_lost(
     client: httpx.AsyncClient,
@@ -336,18 +339,18 @@ async def test_the_scheduler_leaves_the_workers_kinds_alone(
         ran.append(job.kind)
 
     monkeypatch.setattr(processor, "_run_job", fake_run)
-    await insert_job(db, "fx-1", "build_fx_song")
+    await insert_job(db, "other-1", NOT_HANDED)
     for kind in sorted(worker_queue.WORKER_KINDS):
         await insert_job(db, f"{kind}-1", kind)
     result = await processor.process_drive_jobs(session)
-    assert ran == ["build_fx_song"] and result["claimed"] == 1
+    assert ran == [NOT_HANDED] and result["claimed"] == 1
     for kind in worker_queue.WORKER_KINDS:
         assert (await job_row(db, f"{kind}-1"))["status"] == "pending"
 
     # Switched off, the scheduler runs every kind, as before.
     monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", False)
-    await processor.process_drive_jobs(session)
-    assert sorted(ran) == sorted({"build_fx_song", *worker_queue.WORKER_KINDS})
+    await processor.process_drive_jobs(session, limit=len(worker_queue.WORKER_KINDS))
+    assert sorted(ran) == sorted({NOT_HANDED, *worker_queue.WORKER_KINDS})
 
 
 # --- enqueueing -----------------------------------------------------------------
@@ -360,7 +363,6 @@ async def test_a_trash_job_wakes_the_worker_once_committed(
     sent: list[tuple[dict[str, Any], str]],
 ) -> None:
     add_drive_job(session, "trash", file_id="f1")
-    add_drive_job(session, "build_fx_song", fx_song_id="fx1")
     assert sent == []
     await session.commit()
     await worker_queue.wait_for_sends()

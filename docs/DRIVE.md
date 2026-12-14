@@ -622,7 +622,8 @@ itself and reports the outcome. A kind whose runner reads or writes the
 database around its Drive calls joins `WORKER_KINDS` once its runner is split
 into what the worker does and what the API records (ADR-0020, "Per kind
 group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
-(`services/drive_jobs/copy_jobs.py`), and so are the share kinds (below):
+(`services/drive_jobs/copy_jobs.py`), and so are the share kinds and the FX
+kinds (below):
 
 - **The claim** reads the submission as the runner does and hands the worker
   a `context` with what the runner would pass to Drive: for `copy`, the song's
@@ -679,6 +680,48 @@ them the completion's, and the Drive calls between are the worker's.
   and clears `previous_email` (`record_worker_moved_shares`). An
   `unshare_event_folder` or `share_song` completion records nothing else.
   A completion whose lease was lost records nothing: the job runs again.
+
+`build_fx_song`, `retag_fx_song` and `place_event_fx` are split the same way
+(`services/drive_jobs/fx_jobs.py`; [FX music](#fx-music)): each runner's reads
+before its Drive calls are the claim's (`fx_worker_context`), its writes
+after them the completion's, and the Drive calls and the tagging between are
+the worker's.
+
+- **The claim** hands the worker a `context`: for `build_fx_song`, the song
+  (`fx_song_id`) and the `filename` and `mime_type` to store its original
+  under; for `retag_fx_song`, the original to tag (`source_file_id`), the
+  `tags` the runner writes (`title`, `artist`, the category label, and
+  `genre` `_FX_`), its `mime_type`, the tagged file's `filename`, Drive `tag`
+  and folder (`event_only`), and the `tagged_with` and `replaces` (`""` for
+  none) the completion records it with; for `place_event_fx`, the tagged
+  file (`source_file_id`), the copy's `tag` and `filename`, and the event's
+  folder (`season_year`, `event_name`, `category`, `subcategory`, `""` for
+  the category folder itself). The values are computed here, by the code the
+  runners use (`_retag_target`, `_place_target`), so the worker derives
+  nothing. A job its runner would do nothing for (the song gone, stored
+  already or removed from the pool, whose staged bytes are cleared; a song
+  not stored yet or already tagged with these tags; an event row gone, a
+  song not tagged yet, a copy already made) is marked done at the claim; a
+  build with nothing staged is failed there, as by the runner.
+- **The worker** fetches a build's staged bytes through
+  `GET /v1/worker/drive-jobs/:id/staged`, only while it holds the job; they
+  stay staged until the completion, so a retry fetches them again. If the
+  song was removed meanwhile, nothing is staged (404): the worker fails the
+  job and its next claim finds nothing to do. It tags with
+  common-python-utils, writing the claim's tags and keeping the tags the
+  original arrived with in the comment (docs/AUDIO-TAGGING.md, "FX"). Every
+  file it makes is found by its Drive tag before it is made, so a retry
+  after a lost lease reuses the file rather than making a second.
+- **The completion** carries the kind's result (400 without it) and records
+  it as the runner does: a build's `original_file_id`, only over none, with
+  the staged bytes dropped and the retag queued, or a `trash` job when the
+  song was removed meanwhile (`record_worker_fx_original`); a retag's
+  `file_id` over the file the claim said it `replaces`, with its
+  `tagged_with`, the replaced file queued for trashing and the song's
+  events without a copy queued (`record_worker_fx_tagged`); a place's
+  `file_id` and `folder_id`, only into a still-empty `drive_copy_file_id`,
+  with the claim's `source_file_id` (`record_worker_event_fx`). A file that
+  lost is queued as a `trash` job rather than deleted by the API.
 
 A job of a worker kind added while the switch is on also sends one message to
 the worker's queue once its transaction commits (`add_drive_job`). The message

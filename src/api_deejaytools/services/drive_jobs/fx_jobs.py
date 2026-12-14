@@ -25,6 +25,14 @@ is left as it is: a later re-tag changes the pool's file, not the events'.
 Each new file is recorded only over the one its run started from (compare
 and swap); a file that lost (its row removed or moved on meanwhile) is
 soft-deleted, as a submission's copy is.
+
+When the worker runs them (ADR-0020), each runner's reads before its Drive
+calls are the claim's ``context`` (``fx_worker_context``: for a build, the
+staged bytes are fetched through the API; for a retag, the tag values the
+runner computes) and its writes after them the completion's
+(``record_worker_fx_original``, ``record_worker_fx_tagged``,
+``record_worker_event_fx``); a file that lost is queued as a ``trash`` job
+rather than soft-deleted by the API.
 """
 
 from __future__ import annotations
@@ -50,7 +58,13 @@ from ...zod_coerce import js_trim
 from .. import drive
 from ..audio_format import extension_for
 from ..tagging import FX_GENRE, tag_song_bytes
-from .enqueue import PLACE_EVENT_FX, RETAG_FX_SONG, add_drive_job, enqueue_trash_jobs
+from .enqueue import (
+    BUILD_FX_SONG,
+    PLACE_EVENT_FX,
+    RETAG_FX_SONG,
+    add_drive_job,
+    enqueue_trash_jobs,
+)
 from .job import _Job, _missing_field
 
 logger = get_logger()
@@ -114,6 +128,17 @@ def category_names() -> tuple[Any, Any, Any]:
         )
 
     return category_name, subcategory_name, joins
+
+
+async def _discard_later(
+    db: AsyncSession, file_id: str, *, event: str, context: dict[str, str]
+) -> None:
+    """Queue a file the worker made but lost the race to record for
+    trashing: the worker's ``_discard``, with no Drive call here."""
+    logger.warning(
+        with_log_prefix(LOG_WARNING, f"{event} drive_file_id={file_id} {context}")
+    )
+    await enqueue_trash_jobs(db, [file_id], source=event, context=context)
 
 
 async def _discard(
@@ -186,6 +211,13 @@ async def _run_build_fx_song_job(db: AsyncSession, job: _Job) -> None:
     file_id = await drive.upload_fx_original(
         data, filename=filename, mime_type=mime_type, fx_song_id=song_id
     )
+    await _store_fx_original(db, song_id, file_id)
+
+
+async def _store_fx_original(db: AsyncSession, song_id: str, file_id: str) -> None:
+    """Record the stored original on its song, only over none, and drop the
+    staged bytes; queue its tagging, or its trashing when the song was
+    removed from the pool while it was being stored."""
     recorded = (
         await db.execute(
             update(FxSong)
@@ -214,12 +246,54 @@ async def _run_build_fx_song_job(db: AsyncSession, job: _Job) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
-    """Write the song's tagged pool file from its original, if its title or
-    category changed since the last one; then queue its events."""
+async def _build_worker_context(db: AsyncSession, job: _Job) -> dict[str, str] | None:
+    """What the worker needs to store an FX song's original, as the build
+    reads it before its upload: the song, and the name and type to store its
+    staged bytes under (the bytes themselves are fetched through the API,
+    ``staged_fx_bytes``). None when the build would do nothing (the song is
+    gone, stored already or removed from the pool: the staging is cleared,
+    as the build clears it); raised, as the build's, when nothing is staged."""
     if not job.fx_song_id:
         raise _missing_field(job, "fx_song_id")
     song_id = job.fx_song_id
+    song = await db.get(FxSong, song_id)
+    staged = (
+        await db.execute(
+            select(FxUpload.fx_song_id).where(FxUpload.fx_song_id == song_id)
+        )
+    ).first()
+    if song is None:
+        await db.commit()
+        return None
+    if song.drive_file_id or song.deleted_at is not None:
+        await db.execute(delete(FxUpload).where(FxUpload.fx_song_id == song_id))
+        await db.commit()
+        return None
+    filename, mime_type = song.original_filename, song.mime_type
+    await db.commit()
+    if staged is None:
+        raise RuntimeError(f"build_fx_song {job.id}: no staged bytes for {song_id}")
+    return {"fx_song_id": song_id, "filename": filename, "mime_type": mime_type}
+
+
+async def staged_fx_bytes(db: AsyncSession, song_id: str) -> bytes | None:
+    """The bytes staged for an FX song's build, or None when none are."""
+    data = (
+        await db.execute(select(FxUpload.data).where(FxUpload.fx_song_id == song_id))
+    ).scalar_one_or_none()
+    await db.commit()
+    return data
+
+
+async def record_worker_fx_original(db: AsyncSession, job: _Job, file_id: str) -> None:
+    """Record the original the worker stored, as the build records it."""
+    if not job.fx_song_id:
+        raise _missing_field(job, "fx_song_id")
+    await _store_fx_original(db, job.fx_song_id, file_id)
+
+
+async def _fetch_retag(db: AsyncSession, song_id: str) -> Any:
+    """The song's fields a retag reads, or None."""
     category_name, subcategory_name, joins = category_names()
     row = (
         await db.execute(
@@ -239,33 +313,84 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
         )
     ).first()
     await db.commit()
+    return row
+
+
+def _retag_target(song_id: str, row: Any) -> dict[str, Any] | None:
+    """What a retag writes, from its song's fields: the tag values, the file's
+    name, folder and Drive tag, and the file it replaces. None when there is
+    nothing to write (the song is gone or not stored yet, or its tagged file
+    carries these tags already)."""
     if row is None or row.deleted_at is not None:
-        return
+        return None
     if not row.drive_file_id:
-        return  # not stored yet: the build queues this once it is
+        return None  # not stored yet: the build queues this once it is
     category = category_label(row.category_name, row.subcategory_name)
     key = tags_key(row.title, category)
     if row.tagged_file_id and row.tagged_with == key:
-        return
+        return None
+    return {
+        "fx_song_id": song_id,
+        "source_file_id": row.drive_file_id,
+        "tags": {"title": row.title, "artist": category, "genre": FX_GENRE},
+        "mime_type": row.mime_type,
+        "filename": fx_copy_filename(row.title, row.mime_type),
+        "tag": f"{song_id}:{_digest(key)}",
+        "event_only": row.event_id is not None,
+        "tagged_with": key,
+        "replaces": row.tagged_file_id or "",
+    }
 
-    original = await drive.download_file(row.drive_file_id)
+
+async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
+    """Write the song's tagged pool file from its original, if its title or
+    category changed since the last one; then queue its events."""
+    if not job.fx_song_id:
+        raise _missing_field(job, "fx_song_id")
+    song_id = job.fx_song_id
+    target = _retag_target(song_id, await _fetch_retag(db, song_id))
+    if target is None:
+        return
+    tags = target["tags"]
+
+    original = await drive.download_file(target["source_file_id"])
     tagged = await asyncio.to_thread(
         tag_song_bytes,
         original,
-        title=row.title,
-        artist=category,
-        mime_type=row.mime_type,
-        genre=FX_GENRE,
+        title=tags["title"],
+        artist=tags["artist"],
+        mime_type=target["mime_type"],
+        genre=tags["genre"],
     )
     file_id = await drive.upload_fx_tagged(
         tagged,
-        tag=f"{song_id}:{_digest(key)}",
-        filename=fx_copy_filename(row.title, row.mime_type),
-        mime_type=row.mime_type,
-        event_only=row.event_id is not None,
+        tag=target["tag"],
+        filename=target["filename"],
+        mime_type=target["mime_type"],
+        event_only=target["event_only"],
     )
+    if not await _store_fx_tagged(
+        db,
+        song_id,
+        file_id,
+        key=target["tagged_with"],
+        previous=target["replaces"] or None,
+    ):
+        await _discard(
+            db,
+            file_id,
+            event="drive_fx_tagged_discarded",
+            context={"fx_song_id": song_id},
+        )
 
-    previous = row.tagged_file_id
+
+async def _store_fx_tagged(
+    db: AsyncSession, song_id: str, file_id: str, *, key: str, previous: str | None
+) -> bool:
+    """Record a tagged file over the one its run started from (``previous``):
+    the one it replaces is queued for trashing and the song's events without
+    a copy are queued. False when it lost (the song was removed, or another
+    run recorded another file) and is to be discarded."""
     still = (
         FxSong.tagged_file_id.is_(None)
         if previous is None
@@ -292,14 +417,34 @@ async def _run_retag_fx_song_job(db: AsyncSession, job: _Job) -> None:
                 f"replaced={previous}",
             )
         )
-        return
+        return True
     current = await db.get(FxSong, song_id)
     await db.commit()
-    if current is not None and current.tagged_file_id == file_id:
-        return
-    await _discard(
-        db, file_id, event="drive_fx_tagged_discarded", context={"fx_song_id": song_id}
-    )
+    return current is not None and current.tagged_file_id == file_id
+
+
+async def record_worker_fx_tagged(
+    db: AsyncSession, job: _Job, result: dict[str, Any]
+) -> None:
+    """Record the tagged file the worker wrote, as the retag records it, over
+    the file the claim said it replaces and with the tags it was written
+    from; one that lost is queued for trashing."""
+    if not job.fx_song_id:
+        raise _missing_field(job, "fx_song_id")
+    song_id, file_id = job.fx_song_id, result["file_id"]
+    if not await _store_fx_tagged(
+        db,
+        song_id,
+        file_id,
+        key=result["tagged_with"],
+        previous=result["replaces"] or None,
+    ):
+        await _discard_later(
+            db,
+            file_id,
+            event="drive_fx_tagged_discarded",
+            context={"fx_song_id": song_id},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -335,15 +480,14 @@ async def _fetch_context(db: AsyncSession, event_fx_id: str) -> Any:
     return row
 
 
-async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
-    """Copy the song's tagged file into the event's folder, unless the event
-    already holds a copy."""
-    if not job.event_fx_id:
-        raise _missing_field(job, "event_fx_id")
-    event_fx_id = job.event_fx_id
-    row = await _fetch_context(db, event_fx_id)
+def _place_target(event_fx_id: str, row: Any) -> dict[str, str] | None:
+    """Where a place job copies the song's tagged file, from its row: the
+    file, the copy's Drive tag and name, and the event's folder for its
+    category (``subcategory`` ``""`` for the category folder itself). None
+    when there is nothing to copy (the row is gone, the song not tagged yet,
+    or the event holds a copy)."""
     if row is None:
-        return  # removed from the event since: its copy, if any, is trashed
+        return None  # removed from the event since: its copy, if any, is trashed
     if not row.tagged_file_id:
         # Not tagged yet: the song's retag queues this again once it is.
         logger.warning(
@@ -351,23 +495,68 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
                 LOG_WARNING, f"drive_event_fx_skipped_no_source event_fx={event_fx_id}"
             )
         )
-        return
+        return None
     if row.drive_copy_file_id:
-        return  # copied already: a later re-tag leaves events' copies alone
-
+        return None  # copied already: a later re-tag leaves events' copies alone
     season = js_trim(row.event_season_year or "") or season_year_from_date_string(
         row.event_start_date
     )
-    copy = await drive.copy_fx_to_event_folder(
-        row.tagged_file_id,
-        tag=f"{event_fx_id}:{row.tagged_file_id}",
-        filename=fx_copy_filename(row.title, row.mime_type),
-        season_year=season,
-        event_name=row.event_name,
-        category=_category_of(row.category_name),
-        subcategory=js_trim(row.subcategory_name or "") or None,
-    )
+    return {
+        "event_fx_id": event_fx_id,
+        "source_file_id": row.tagged_file_id,
+        "tag": f"{event_fx_id}:{row.tagged_file_id}",
+        "filename": fx_copy_filename(row.title, row.mime_type),
+        "season_year": season,
+        "event_name": row.event_name,
+        "category": _category_of(row.category_name),
+        "subcategory": js_trim(row.subcategory_name or ""),
+    }
 
+
+async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
+    """Copy the song's tagged file into the event's folder, unless the event
+    already holds a copy."""
+    if not job.event_fx_id:
+        raise _missing_field(job, "event_fx_id")
+    event_fx_id = job.event_fx_id
+    target = _place_target(event_fx_id, await _fetch_context(db, event_fx_id))
+    if target is None:
+        return
+    copy = await drive.copy_fx_to_event_folder(
+        target["source_file_id"],
+        tag=target["tag"],
+        filename=target["filename"],
+        season_year=target["season_year"],
+        event_name=target["event_name"],
+        category=target["category"],
+        subcategory=target["subcategory"] or None,
+    )
+    if not await _store_event_fx(
+        db,
+        event_fx_id,
+        copy.file_id,
+        folder_id=copy.folder_id,
+        source_file_id=target["source_file_id"],
+    ):
+        await _discard(
+            db,
+            copy.file_id,
+            event="drive_event_fx_discarded",
+            context={"event_fx_id": event_fx_id},
+        )
+
+
+async def _store_event_fx(
+    db: AsyncSession,
+    event_fx_id: str,
+    file_id: str,
+    *,
+    folder_id: str,
+    source_file_id: str,
+) -> bool:
+    """Record an event's copy, only into a still-empty ``drive_copy_file_id``.
+    False when it lost (the row is gone or holds another copy) and is to be
+    discarded."""
     updated = (
         await db.execute(
             update(EventFxSong)
@@ -376,9 +565,9 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
                 EventFxSong.drive_copy_file_id.is_(None),
             )
             .values(
-                drive_copy_file_id=copy.file_id,
-                drive_folder_id=copy.folder_id,
-                drive_copy_source_id=row.tagged_file_id,
+                drive_copy_file_id=file_id,
+                drive_folder_id=folder_id,
+                drive_copy_source_id=source_file_id,
             )
             .returning(EventFxSong.id)
         )
@@ -388,22 +577,73 @@ async def _run_place_event_fx_job(db: AsyncSession, job: _Job) -> None:
         logger.info(
             with_log_prefix(
                 LOG_SUCCESS,
-                f"drive_event_fx_copied event_fx={event_fx_id} "
-                f"drive_file_id={copy.file_id}",
+                f"drive_event_fx_copied event_fx={event_fx_id} drive_file_id={file_id}",
             )
         )
-        return
+        return True
     current = (
         await db.execute(
             select(EventFxSong.drive_copy_file_id).where(EventFxSong.id == event_fx_id)
         )
     ).first()
     await db.commit()
-    if current is not None and current.drive_copy_file_id == copy.file_id:
-        return
-    await _discard(
+    return current is not None and current.drive_copy_file_id == file_id
+
+
+async def record_worker_event_fx(
+    db: AsyncSession, job: _Job, result: dict[str, Any]
+) -> None:
+    """Record the event copy the worker made, as the place job records it,
+    with the tagged file the claim named as its source; one that lost is
+    queued for trashing."""
+    if not job.event_fx_id:
+        raise _missing_field(job, "event_fx_id")
+    event_fx_id, file_id = job.event_fx_id, result["file_id"]
+    if not await _store_event_fx(
         db,
-        copy.file_id,
-        event="drive_event_fx_discarded",
-        context={"event_fx_id": event_fx_id},
-    )
+        event_fx_id,
+        file_id,
+        folder_id=result["folder_id"],
+        source_file_id=result["source_file_id"],
+    ):
+        await _discard_later(
+            db,
+            file_id,
+            event="drive_event_fx_discarded",
+            context={"event_fx_id": event_fx_id},
+        )
+
+
+# ---------------------------------------------------------------------------
+# the worker's claim
+# ---------------------------------------------------------------------------
+
+
+async def fx_worker_context(db: AsyncSession, job: _Job) -> dict[str, Any] | None:
+    """What the worker needs to run an FX job: what its runner reads before
+    its Drive calls, resolved as the runner resolves it. None when the runner
+    would do nothing.
+
+    - ``build_fx_song``: ``fx_song_id``, and the ``filename`` and
+      ``mime_type`` to store its staged bytes under, in ``FX/_originals``
+      (``_build_worker_context``);
+    - ``retag_fx_song``: the original to tag (``source_file_id``), the
+      ``tags`` to write (``title``, ``artist``, ``genre``), its ``mime_type``,
+      the tagged file's ``filename``, Drive ``tag`` and folder
+      (``event_only``), and what the completion records it with
+      (``tagged_with``, and ``replaces``, ``""`` for none);
+    - ``place_event_fx``: the tagged file to copy (``source_file_id``), the
+      copy's ``tag`` and ``filename``, and the event's folder
+      (``season_year``, ``event_name``, ``category``, ``subcategory``).
+    """
+    if job.kind == BUILD_FX_SONG:
+        return await _build_worker_context(db, job)
+    if job.kind == RETAG_FX_SONG:
+        if not job.fx_song_id:
+            raise _missing_field(job, "fx_song_id")
+        return _retag_target(job.fx_song_id, await _fetch_retag(db, job.fx_song_id))
+    if job.kind == PLACE_EVENT_FX:
+        if not job.event_fx_id:
+            raise _missing_field(job, "event_fx_id")
+        return _place_target(job.event_fx_id, await _fetch_context(db, job.event_fx_id))
+    raise RuntimeError(f"no FX context for drive job kind: {job.kind}")
