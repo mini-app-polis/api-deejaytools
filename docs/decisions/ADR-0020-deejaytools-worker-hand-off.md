@@ -68,7 +68,8 @@ A kind like that cannot be handed to a worker as it is.
 ### Switches
 
 - One setting per job type, off by default: `WORKER_DRIVE_JOBS`,
-  `WORKER_FOLDER_SWEEP`. Off, the scheduler runs the type exactly as before
+  `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`,
+  `WORKER_WAVEFORMS`. Off, the scheduler runs the type exactly as before
   and nothing is sent. On, the scheduler leaves it to the worker. Flipping a
   switch back is the rollback: held jobs are reclaimed when their lease runs
   out.
@@ -109,8 +110,23 @@ completion records, each in its own change:
    records the stored, tagged or copied file as the runner does, a file that
    lost being queued for trashing.
 
-Song builds, song lengths, audio checks and the waveform backfill follow
-under ecosystem-standards ADR-0020, each with its own switch.
+4. Song lengths, audio checks and the waveform backfill (done: each on its
+   own switch, `WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`,
+   `WORKER_WAVEFORMS`): each step is split into what the worker computes
+   (download, mutagen or the FFmpeg passes) and what the API records, the
+   tick's own code recording both the tick's results and the worker's. They
+   have no job rows, so a claimed song is leased in `worker_leases`, one row
+   per step and song (`<step>:<song id>`), deleted on completion or failure;
+   a failure is retried a day later, as the tick retries. With a switch on,
+   the tick skips the step and, when a song is due, sends
+   `{type: "deejaytools.song-length" | "deejaytools.audio-check" |
+   "deejaytools.waveform", version: 1, payload: {job_type, song_id}}`,
+   deduplicated on the step and song. An audio check's completion is stored
+   under the song's check lock and only while the song is still due, with SH
+   Labs' AI detection added here; the build's check and a recheck stay in
+   the API.
+
+Song builds follow under ecosystem-standards ADR-0020, with their own switch.
 
 ## Consequences
 
@@ -121,6 +137,14 @@ under ecosystem-standards ADR-0020, each with its own switch.
   `.railway/railway.ts`;
   the queue URL needs a value in the service's Doppler config (infra), and
   the producer identity needs `sqs:SendMessage` on the worker's queue.
+- Three more for the song steps, `WORKER_SONG_LENGTHS`,
+  `WORKER_AUDIO_CHECKS` and `WORKER_WAVEFORMS`, declared there too. Rolling
+  one back leaves the worker's held songs leased, but the tick does not read
+  song leases, so it runs the step at once; a late completion of a song the
+  tick recorded meanwhile stores the same file's length again, and leaves a
+  waveform or an audio check the tick stored as it is.
+- An audio check completed by the worker makes its SH Labs call inside the
+  completion request, as the tick makes it inside its pass.
 - The worker's sweep reads the events before listing Drive, the other way
   round from the tick's sweep, so an event created mid-sweep may lose its
   empty folder; its next copy or share makes it again.

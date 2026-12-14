@@ -838,6 +838,11 @@ tried (`duration_checked_at`). It is tried again a day later
 rest. Its length stays `null`, and staff see none. A failure of the step
 itself is `scheduler · song lengths` in the errors channel.
 
+**Handed to the worker.** With `WORKER_SONG_LENGTHS` on, the tick measures
+none: when a song is due it wakes deejaytools-worker-cog, which claims the
+song, reads its length and reports it, and the API stores it as the tick
+does (docs/AUDIO-CHECKS.md "Handed to deejaytools-worker-cog").
+
 ---
 
 ## Event folder sweep

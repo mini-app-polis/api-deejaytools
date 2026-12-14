@@ -30,6 +30,14 @@ A song is checked by the scheduler (:func:`check_songs`) and, right after
 its build records it, by the build (:func:`check_song_if_due`). Both take
 the song's check lock and look again whether it is due, so a song is
 checked once even when both reach it at the same moment.
+
+With ``WORKER_AUDIO_CHECKS`` on, deejaytools-worker-cog checks the songs
+the scheduler would (ADR-0020): it claims a due song
+(:func:`claim_audio_check`, leased in ``song_leases``), downloads and
+measures it with the same FFmpeg passes, and the API records what it
+measured with :func:`record_worker_check`: under the check lock, only if the
+song is still due, and with SH Labs' AI detection and the write of
+:func:`record_check`, as the tick does.
 """
 
 from __future__ import annotations
@@ -56,7 +64,7 @@ from ..clock import now_ms
 from ..config import get_settings
 from ..database import get_engine
 from ..models import Song, SongAudioCheck
-from . import drive, shlabs
+from . import drive, shlabs, song_leases
 from .audio_format import detect_audio_format, extension_for
 from .audio_links import create_link
 from .music_links import MusicLink
@@ -604,6 +612,26 @@ async def check_song_if_due(
     return True
 
 
+async def measure_song(
+    song: Song, *, data: bytes | None = None
+) -> tuple[str | None, AudioMeasurement]:
+    """The stored file's extension and measurements: downloaded unless
+    ``data`` holds its bytes already, never changed. Never raises for the
+    file: one that cannot be downloaded or measured gives its error."""
+    try:
+        if data is None:
+            data = await drive.download_file(str(song.drive_file_id))
+    except Exception as exc:  # noqa: BLE001 - one file never stops the batch
+        return None, AudioMeasurement(error=_error("download failed", repr(exc)))
+    extension = _extension(song, data)
+    with tempfile.TemporaryDirectory(prefix="audio-check-") as directory:
+        path = Path(directory) / f"song.{extension or 'bin'}"
+        await asyncio.to_thread(path.write_bytes, data)
+        del data
+        measured = await measure(path, peaks=get_settings().DEEJAYTOOLS_WAVEFORM_PEAKS)
+    return extension, measured
+
+
 async def check_song(
     db: AsyncSession, song: Song, *, data: bytes | None = None
 ) -> None:
@@ -611,22 +639,15 @@ async def check_song(
     stored file is downloaded, unless ``data`` holds its bytes already, and
     never changed. Never raises for the file: one that cannot be downloaded
     or measured is stored with its error."""
-    extension: str | None = None
-    try:
-        if data is None:
-            data = await drive.download_file(str(song.drive_file_id))
-    except Exception as exc:  # noqa: BLE001 - one file never stops the batch
-        measured = AudioMeasurement(error=_error("download failed", repr(exc)))
-    else:
-        extension = _extension(song, data)
-        with tempfile.TemporaryDirectory(prefix="audio-check-") as directory:
-            path = Path(directory) / f"song.{extension or 'bin'}"
-            await asyncio.to_thread(path.write_bytes, data)
-            del data
-            measured = await measure(
-                path, peaks=get_settings().DEEJAYTOOLS_WAVEFORM_PEAKS
-            )
+    extension, measured = await measure_song(song, data=data)
+    await record_check(db, song, extension, measured)
 
+
+async def record_check(
+    db: AsyncSession, song: Song, extension: str | None, measured: AudioMeasurement
+) -> None:
+    """Store ``song``'s check from what was measured of its file, with SH
+    Labs' AI detection, replacing its check. Commits."""
     if song.ai_detection_opt_out is None:
         ai = shlabs.AiDetection(status="not_asked")
     else:
@@ -684,3 +705,101 @@ async def check_song(
                 LOG_SUCCESS, f"audio_check_done song={song.id} ai={ai.status}"
             )
         )
+
+
+async def _due_songs(db: AsyncSession, limit: int) -> list[Song]:
+    """Up to ``limit`` songs the worker may check, in :func:`check_songs`'s
+    order, leaving out those it holds a lease on."""
+    now = now_ms()
+    return list(
+        (
+            await db.execute(
+                select(Song)
+                .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
+                .where(
+                    _due(now - RETRY_AFTER_MS),
+                    song_leases.unleased(song_leases.AUDIO_CHECK, now),
+                )
+                .order_by(
+                    SongAudioCheck.song_id.is_not(None),
+                    SongAudioCheck.checked_at.asc().nulls_first(),
+                    Song.created_at.desc(),
+                )
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def stored_extension(song: Song) -> str | None:
+    """The stored file's extension from its names, as :func:`_extension`
+    reads it, or None when they give none: the worker then reads it from
+    the bytes, as :func:`_extension` does."""
+    for name in (song.processed_filename, song.original_filename):
+        if name and "." in name:
+            return name.rsplit(".", 1)[1].lower() or None
+    return None
+
+
+async def next_due_song(db: AsyncSession) -> str | None:
+    """The song the worker would claim next, if any (the scheduler wakes it)."""
+    songs = await _due_songs(db, 1)
+    await db.commit()
+    return songs[0].id if songs else None
+
+
+async def claim_audio_check(db: AsyncSession) -> dict[str, object] | None:
+    """Lease the next due song to the worker: what it needs to measure it,
+    or None when none is due and free."""
+    songs = {song.id: song for song in await _due_songs(db, song_leases.CANDIDATES)}
+    claimed = await song_leases.claim_song(db, song_leases.AUDIO_CHECK, list(songs))
+    if claimed is None:
+        return None
+    song_id, claim_id, expires_at = claimed
+    song = songs[song_id]
+    return {
+        "claim_id": claim_id,
+        "lease_expires_at": expires_at,
+        "song_id": song_id,
+        "drive_file_id": str(song.drive_file_id),
+        "extension": stored_extension(song),
+        "peaks": get_settings().DEEJAYTOOLS_WAVEFORM_PEAKS,
+    }
+
+
+def failed_measurement(error: str) -> AudioMeasurement:
+    """The worker could not measure the file: stored with its error, as a
+    download that failed here is, so the song is tried again a day later."""
+    return AudioMeasurement(
+        error=_error("the worker could not measure the file", error)
+    )
+
+
+async def record_worker_check(
+    db: AsyncSession,
+    song_id: str,
+    extension: str | None,
+    measured: AudioMeasurement,
+) -> bool:
+    """Record the worker's check of ``song_id`` as :func:`check_song_if_due`
+    would its own: under the song's check lock and only while it is still
+    due. False, and nothing recorded, when the song's build or a recheck
+    holds it or has checked it meanwhile. Commits."""
+    async with _check_lock(song_id) as held:
+        song = None
+        if held:
+            song = (
+                await db.execute(
+                    select(Song)
+                    .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
+                    .where(Song.id == song_id, _due(now_ms() - RETRY_AFTER_MS))
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+        if song is None:
+            await db.commit()
+            return False
+        await record_check(db, song, extension, measured)
+    return True

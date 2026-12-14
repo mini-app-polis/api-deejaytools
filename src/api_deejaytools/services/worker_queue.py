@@ -7,7 +7,8 @@ effort, and a failed or skipped one leaves the work for the worker's next
 claim, never lost.
 
 Which work is the worker's is decided per job type by a switch, off unless
-set (``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``). ``WORKER_KINDS`` are
+set (``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``, ``WORKER_SONG_LENGTHS``,
+``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS``). ``WORKER_KINDS`` are
 the Drive job kinds ``WORKER_DRIVE_JOBS`` hands over; a kind joins it once
 its runner is split into what the worker does and what the API records.
 
@@ -54,6 +55,9 @@ MESSAGE_GROUP = "deejaytools-worker"
 MESSAGE_VERSION = 1
 DRIVE_JOB = "deejaytools.drive-job"
 FOLDER_SWEEP = "deejaytools.folder-sweep"
+SONG_LENGTH = "deejaytools.song-length"
+AUDIO_CHECK = "deejaytools.audio-check"
+WAVEFORM = "deejaytools.waveform"
 
 #: The fleet's AWS account and the worker's queue, which infra declares. In
 #: production an unset ``DEEJAYTOOLS_WORKER_QUEUE_URL`` resolves to this
@@ -88,6 +92,19 @@ def folder_sweep_message() -> dict[str, Any]:
         "type": FOLDER_SWEEP,
         "version": MESSAGE_VERSION,
         "payload": {"job_type": "folder_sweep"},
+    }
+
+
+def song_message(type_: str, song_id: str) -> dict[str, Any]:
+    """The message that wakes the worker for a song step (``SONG_LENGTH``,
+    ``AUDIO_CHECK`` or ``WAVEFORM``) with ``song_id`` due."""
+    return {
+        "type": type_,
+        "version": MESSAGE_VERSION,
+        "payload": {
+            "job_type": type_.removeprefix("deejaytools.").replace("-", "_"),
+            "song_id": song_id,
+        },
     }
 
 

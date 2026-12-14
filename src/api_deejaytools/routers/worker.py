@@ -7,12 +7,17 @@ own claim (``FOR UPDATE SKIP LOCKED``, the same lease, the same backoff and
 attempt limit), and the deleted-event folder sweep, which has no row, with
 a lease in ``worker_leases``. The bytes an FX upload staged in the database
 reach the worker for the ``build_fx_song`` job it holds, and only then
-(``/drive-jobs/{id}/staged``).
+(``/drive-jobs/{id}/staged``). Song lengths, audio checks and the waveform
+backfill have no row either: each is claimed one song at a time, with a
+lease per song in ``worker_leases`` (``services/song_leases.py``), and
+completed with what the worker computed, which the API records as the
+scheduler's step records its own.
 
 Gate: the machine's named key (``require_machine_scope``,
 ``deejaytools.worker.run``); anything else is a 401. Then the job type's
-switch: with ``WORKER_DRIVE_JOBS`` or ``WORKER_FOLDER_SWEEP`` off, the
-scheduler runs that type here as before, and its routes answer
+switch: with ``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``,
+``WORKER_SONG_LENGTHS``, ``WORKER_AUDIO_CHECKS`` or ``WORKER_WAVEFORMS``
+off, the scheduler runs that type here as before, and its routes answer
 ``409 NOT_HANDED_TO_WORKER``. A claim whose lease ran out, with the job or
 sweep claimed again since, is ``409 LEASE_LOST``.
 
@@ -22,17 +27,25 @@ of the contract is pinned by tests/fixtures/worker_contract.json.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, Path, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, require_machine_scope
 from ..config import get_settings
 from ..database import get_db_session
 from ..errors import ApiError, Envelope, api_error, bad_request, not_found, success
-from ..services import scheduler, worker_queue
+from ..services import (
+    audio_checks,
+    scheduler,
+    song_leases,
+    song_lengths,
+    song_waveforms,
+    worker_queue,
+)
+from ..services.audio_checks import AudioMeasurement, Waveform
 from ..services.drive_jobs import BUILD_FX_SONG, processor, sweep
 from ..services.drive_jobs.fx_jobs import staged_fx_bytes
 
@@ -400,3 +413,292 @@ async def complete_folder_sweep(
     if body.trashed >= scheduler.EVENT_FOLDER_SWEEP_LIMIT:
         scheduler.note_event_folder_sweep_backlog()
     return success({"claim_id": claim_id, "trashed": body.trashed})
+
+
+# --- song lengths, audio checks and the waveform backfill --------------------
+
+
+class SongFailBody(BaseModel):
+    """What the worker reports when it could not compute a song's step."""
+
+    error: str = Field(
+        ..., min_length=1, max_length=2000, description="What went wrong."
+    )
+
+
+class SongLengthResult(BaseModel):
+    """The length the worker read from a song's file headers (mutagen)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    duration_ms: int = Field(
+        ..., gt=0, description="How long the file plays, in whole milliseconds."
+    )
+
+
+_Level = Annotated[float, Field(ge=0, le=1)]
+_Levels = Annotated[list[_Level], Field(min_length=1, max_length=2000)]
+
+
+class WaveformResult(BaseModel):
+    """The waveform the worker drew from a song's file: as many peaks as RMS
+    levels, each a fraction of full scale from 0 to 1."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    waveform_peaks: _Levels = Field(
+        ..., description="The loudest sample of each stretch, in play order."
+    )
+    waveform_rms: _Levels = Field(
+        ..., description="The RMS level of the same stretches."
+    )
+
+    @model_validator(mode="after")
+    def _same_stretches(self) -> Self:
+        if len(self.waveform_peaks) != len(self.waveform_rms):
+            raise ValueError("waveform_peaks and waveform_rms differ in length")
+        return self
+
+
+class AudioCheckResult(BaseModel):
+    """What the worker measured of a song's file (ffprobe and the ebur128
+    pass): an audio check's measurements as the scheduler's check stores
+    them; None where a value was not measured, ``error`` when the file could
+    not be measured."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extension: str | None = Field(
+        None, max_length=20, description="The file's extension, without the dot."
+    )
+    codec: str | None = Field(None, max_length=100, description="Audio codec.")
+    container: str | None = Field(None, max_length=200, description="Container.")
+    sample_rate_hz: int | None = Field(None, gt=0, description="Sample rate.")
+    bit_depth: int | None = Field(None, gt=0, description="Bit depth, if any.")
+    bitrate_bps: int | None = Field(None, gt=0, description="Bitrate.")
+    channels: int | None = Field(None, gt=0, description="Channels.")
+    duration_s: float | None = Field(None, description="Duration, seconds.")
+    integrated_lufs: float | None = Field(None, description="Integrated loudness.")
+    true_peak_dbtp: float | None = Field(None, description="True peak, dBTP.")
+    max_short_term_lufs: float | None = Field(
+        None, description="Loudest short-term loudness."
+    )
+    loudness_range_lu: float | None = Field(None, description="Loudness range.")
+    waveform_peaks: _Levels | None = Field(None, description="Waveform peaks.")
+    waveform_rms: _Levels | None = Field(None, description="Waveform RMS levels.")
+    error: str | None = Field(
+        None, max_length=500, description="Why the file could not be measured."
+    )
+
+    def measurement(self) -> AudioMeasurement:
+        """These values as the scheduler's check holds them."""
+        values = self.model_dump(exclude={"extension"})
+        for key in ("waveform_peaks", "waveform_rms"):
+            if values[key] is not None:
+                values[key] = tuple(values[key])
+        return AudioMeasurement(**values)
+
+
+def _song_step_handed(enabled: bool, what: str) -> None:
+    if not enabled:
+        raise _not_handed(what)
+
+
+def _claimed(claim: dict[str, object] | None) -> Any:
+    return success({"claim": claim})
+
+
+@router.post(
+    "/song-lengths/claim",
+    response_model=WorkerResponse,
+    summary="Claim the next song to measure the length of",
+    description=(
+        "The next song without a length, as the scheduler's step picks it, leased to the worker: its claim, lease and Drive file; null when none is due. 409 NOT_HANDED_TO_WORKER while the song lengths switch is off."
+    ),
+)
+async def claim_song_length(
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Lease the next song to measure to the worker, or none."""
+    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
+    return _claimed(await song_lengths.claim_song_length(session))
+
+
+@router.post(
+    "/song-lengths/{claim_id}/complete",
+    response_model=WorkerResponse,
+    summary="Record the length the worker read",
+    description=(
+        "Stores the song's length as the scheduler's step does and releases its lease. 409 LEASE_LOST when the claim no longer holds it."
+    ),
+)
+async def complete_song_length(
+    body: SongLengthResult,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Record the song's length and release its lease."""
+    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
+    song_id = await song_leases.release_song(session, song_leases.SONG_LENGTH, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    await song_lengths.record_length(session, song_id, body.duration_ms)
+    return success({"claim_id": claim_id, "song_id": song_id, "recorded": True})
+
+
+@router.post(
+    "/song-lengths/{claim_id}/fail",
+    response_model=WorkerResponse,
+    summary="Record that a song's length could not be read",
+    description=(
+        "Stamps the song as tried, as the scheduler's step does a file it cannot download or read: it is tried again a day later. 409 LEASE_LOST when the claim no longer holds its lease."
+    ),
+)
+async def fail_song_length(
+    body: SongFailBody,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Stamp the song as tried and release its lease."""
+    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
+    song_id = await song_leases.release_song(session, song_leases.SONG_LENGTH, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    song_lengths.log_failure(song_id, body.error)
+    await song_lengths.record_length(session, song_id, None)
+    return success({"claim_id": claim_id, "song_id": song_id})
+
+
+@router.post(
+    "/audio-checks/claim",
+    response_model=WorkerResponse,
+    summary="Claim the next song to check the audio of",
+    description=(
+        "The next song due for its audio check, as the scheduler's step picks it, leased to the worker: its claim, lease, Drive file, the extension its names give (null: read it from the bytes) and the waveform's number of peaks; null when none is due. 409 NOT_HANDED_TO_WORKER while the audio checks switch is off."
+    ),
+)
+async def claim_audio_check(
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Lease the next song to check to the worker, or none."""
+    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
+    return _claimed(await audio_checks.claim_audio_check(session))
+
+
+@router.post(
+    "/audio-checks/{claim_id}/complete",
+    response_model=WorkerResponse,
+    summary="Record the audio check the worker measured",
+    description=(
+        "Stores the measurements, with SH Labs' AI detection, as the scheduler's check does, under the song's check lock and only while it is still due (recorded false when its build or a recheck checked it meanwhile), and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
+    ),
+)
+async def complete_audio_check(
+    body: AudioCheckResult,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Record the song's check and release its lease."""
+    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
+    song_id = await song_leases.release_song(session, song_leases.AUDIO_CHECK, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    recorded = await audio_checks.record_worker_check(
+        session, song_id, body.extension, body.measurement()
+    )
+    return success({"claim_id": claim_id, "song_id": song_id, "recorded": recorded})
+
+
+@router.post(
+    "/audio-checks/{claim_id}/fail",
+    response_model=WorkerResponse,
+    summary="Record that a song's audio could not be checked",
+    description=(
+        "Stores the check with the worker's error, as the scheduler's check stores a file it cannot download, so it is tried again a day later, and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
+    ),
+)
+async def fail_audio_check(
+    body: SongFailBody,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Store the failed check and release its lease."""
+    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
+    song_id = await song_leases.release_song(session, song_leases.AUDIO_CHECK, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    recorded = await audio_checks.record_worker_check(
+        session, song_id, None, audio_checks.failed_measurement(body.error)
+    )
+    return success({"claim_id": claim_id, "song_id": song_id, "recorded": recorded})
+
+
+@router.post(
+    "/waveforms/claim",
+    response_model=WorkerResponse,
+    summary="Claim the next song to draw the waveform of",
+    description=(
+        "The next measured song without its waveform, as the backfill picks it, leased to the worker: its claim, lease, Drive file, the suffix to decode it under and the number of peaks; null when none is due. 409 NOT_HANDED_TO_WORKER while the waveforms switch is off."
+    ),
+)
+async def claim_waveform(
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Lease the next song to draw to the worker, or none."""
+    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
+    return _claimed(await song_waveforms.claim_waveform(session))
+
+
+@router.post(
+    "/waveforms/{claim_id}/complete",
+    response_model=WorkerResponse,
+    summary="Record the waveform the worker drew",
+    description=(
+        "Stores the peaks and RMS levels as the backfill does (recorded false when a check wrote its own meanwhile, which is kept) and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
+    ),
+)
+async def complete_waveform(
+    body: WaveformResult,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Record the song's waveform and release its lease."""
+    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
+    song_id = await song_leases.release_song(session, song_leases.WAVEFORM, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    drawn = Waveform(peaks=tuple(body.waveform_peaks), rms=tuple(body.waveform_rms))
+    recorded = await song_waveforms.record_waveform(session, song_id, drawn)
+    return success({"claim_id": claim_id, "song_id": song_id, "recorded": recorded})
+
+
+@router.post(
+    "/waveforms/{claim_id}/fail",
+    response_model=WorkerResponse,
+    summary="Record that a song's waveform could not be drawn",
+    description=(
+        "Stamps the try, as the backfill does a file it cannot download or read: tried again a day later, any peaks kept meanwhile. 409 LEASE_LOST when the claim no longer holds its lease."
+    ),
+)
+async def fail_waveform(
+    body: SongFailBody,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Stamp the try and release the song's lease."""
+    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
+    song_id = await song_leases.release_song(session, song_leases.WAVEFORM, claim_id)
+    if song_id is None:
+        raise _lease_lost()
+    song_waveforms.log_failure(song_id, body.error)
+    await song_waveforms.record_waveform(session, song_id, None)
+    return success({"claim_id": claim_id, "song_id": song_id})

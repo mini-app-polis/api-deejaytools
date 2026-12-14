@@ -136,6 +136,41 @@ The AI detection choice is made per upload (`ai_detection_opt_out` on
 A song uploaded before the choice was offered is not sent until it is
 re-checked; its AI result is "not asked".
 
+## Handed to deejaytools-worker-cog
+
+The scheduler's three song steps, its song lengths (docs/DRIVE.md "Song
+lengths"), its audio check and its waveform backfill, move to
+deejaytools-worker-cog ([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)),
+each on its own switch (`WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`,
+`WORKER_WAVEFORMS`, docs/OPERATIONS.md), off unless set. Off, the tick runs
+the step as above. On, the tick does not run it: when a song is due it sends
+the worker one message (`deejaytools.song-length`, `deejaytools.audio-check`
+or `deejaytools.waveform`, naming the song), and the worker claims the song
+through `/v1/worker/...` (docs/API.md).
+
+Each step is split in two. The worker computes: it downloads the stored file
+and reads its length from the headers, or measures it with the same ffprobe
+and ebur128 passes, or draws its waveform with the same decode. The API
+records, with the step's own code: the claim picks the song the tick would
+pick and hands over what the computation needs (the Drive file, the
+extension the song's names give, the waveform's number of points; the
+standard is not among them, since a check is judged when it is read), and
+the completion is stored as the tick stores its own. For an audio check the
+API adds SH Labs' AI detection and stores the check under the song's check
+lock, only while the song is still due, so a song its build or a recheck
+checked meanwhile keeps that check. A failure the worker reports is stored
+as the tick stores a file it cannot download: tried again a day later.
+
+The steps have no job rows, so a claimed song is leased to its claim in
+`worker_leases` (`services/song_leases.py`), one row per step and song,
+for `song_leases.LEASE_MS`: a leased song is not handed out again, and one
+whose lease ran out is claimed afresh. Completing or failing deletes the
+lease; leases of claims that never came back are cleared a day after they
+ran out.
+
+A song's build still checks it right after recording it, and a recheck
+still runs here: only the scheduler's step moves.
+
 ## Checking a song before uploading it
 
 Signed-in users check a song on the web app's Check a song page,
