@@ -1,3 +1,10 @@
+# [1.79.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.78.0...v1.79.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** hand the share Drive jobs to the worker ([cbbaf94](https://github.com/mini-app-polis/api-deejaytools/commit/cbbaf94fc8718d5be412586da3133b0058bad5e6))
+
 # [1.78.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.77.1...v1.78.0) (2026-12-14)
 
 
