@@ -1,5 +1,6 @@
-"""The ``share_event_folder``, ``unshare_event_folder``, ``share_song`` and
-``move_user_shares`` job runners.
+"""The claim context and completion of the ``share_event_folder``,
+``unshare_event_folder``, ``share_song`` and ``move_user_shares`` jobs
+deejaytools-worker-cog runs (ADR-0020).
 
 The folder jobs give an event's DJs, Routines staff and event managers read access to the
 event's folder and take it away again; each checks the staff list when it
@@ -8,11 +9,10 @@ runs, so jobs that run out of order still leave access matching it.
 file, reading the song's partner when it runs. ``move_user_shares`` moves
 a person's access from the email they had to the one they have now.
 
-When the worker runs them (ADR-0020), each runner's reads before its Drive
-calls are the claim's ``context`` (``share_worker_context``) and its writes
-after them the completion's (``record_worker_folder_share``,
-``record_worker_moved_shares``); ``unshare_event_folder`` and ``share_song``
-record nothing.
+The reads before the worker's Drive calls are the claim's ``context``
+(``share_worker_context``) and the writes after them the completion's
+(``record_worker_folder_share``, ``record_worker_moved_shares``);
+``unshare_event_folder`` and ``share_song`` record nothing.
 """
 
 from __future__ import annotations
@@ -38,32 +38,6 @@ from .enqueue import (
 from .job import DriveJobRefused, _Job, _missing_field
 
 logger = get_logger()
-
-
-def _has_reason(error: Exception, reason: str) -> bool:
-    """Whether Drive gave ``reason`` for ``error``, in its details or, when it
-    has none, its message."""
-    details = getattr(error, "error_details", None)
-    if isinstance(details, list) and any(
-        isinstance(d, dict) and d.get("reason") == reason for d in details
-    ):
-        return True
-    return reason.lower() in str(error).lower()
-
-
-def _is_refused_recipient(error: Exception) -> bool:
-    """Whether Drive refused the recipient itself (``invalidSharingRequest``:
-    no Google account for the address while the share sends no email, or a
-    domain policy). Retrying cannot change that answer."""
-    return _has_reason(error, "invalidSharingRequest")
-
-
-def _is_unauthorized_child(error: Exception) -> bool:
-    """Whether Drive refused because the folder holds a file the app cannot
-    write (``appNotAuthorizedToChild``): one put there outside the app, which
-    the app's Drive scope does not reach. Retrying cannot change that answer
-    until the file is moved out."""
-    return _has_reason(error, "appNotAuthorizedToChild")
 
 
 async def _holds_folder_role(db: AsyncSession, event_id: str, user_id: str) -> bool:
@@ -156,42 +130,6 @@ async def _folder_share_target(db: AsyncSession, job: _Job) -> dict[str, str] | 
     }
 
 
-async def _run_share_folder_job(db: AsyncSession, job: _Job) -> None:
-    """Share the event's folder with one of its DJs or event managers.
-
-    Nothing to do when ``_folder_share_target`` finds nothing. The folder is
-    created if missing and recorded on the job (``_record_folder_share``).
-    """
-    target = await _folder_share_target(db, job)
-    if target is None:
-        return
-    user_id = target["user_id"]
-    folder_id = await drive.ensure_event_folder(
-        season_year=target["season_year"], event_name=target["event_name"]
-    )
-    result = await drive.share_with_reader(folder_id, target["email"])
-    if result.failed:
-        error = result.failed[0][1]
-        if _is_refused_recipient(error):
-            raise DriveJobRefused(
-                f"{job.kind}: Drive refuses to share the event folder with the "
-                f"address of user {user_id} (invalidSharingRequest)"
-            )
-        if _is_unauthorized_child(error):
-            raise DriveJobRefused(
-                f"{job.kind}: Drive refuses to share event folder {folder_id}: "
-                "it holds a file added outside the app, which the app cannot "
-                "share (appNotAuthorizedToChild)"
-            )
-        raise error
-    if not result.shared:
-        raise DriveJobRefused(
-            f"{job.kind}: the email address of user {user_id} is not one Drive "
-            "can share with"
-        )
-    await _record_folder_share(db, job, folder_id)
-
-
 async def _record_folder_share(db: AsyncSession, job: _Job, folder_id: str) -> None:
     """Record the shared folder on the job (``file_id``): that is what an
     unshare takes access away from, wherever the event's folder is by then.
@@ -218,7 +156,7 @@ async def _record_folder_share(db: AsyncSession, job: _Job, folder_id: str) -> N
 async def record_worker_folder_share(
     db: AsyncSession, job: _Job, folder_id: str
 ) -> None:
-    """Record the folder the worker shared, as the runner records it."""
+    """Record the folder the worker shared (``_record_folder_share``)."""
     await _record_folder_share(db, job, folder_id)
 
 
@@ -292,24 +230,6 @@ async def _folder_unshare_target(db: AsyncSession, job: _Job) -> dict[str, Any] 
     }
 
 
-async def _run_unshare_folder_job(db: AsyncSession, job: _Job) -> None:
-    """Take a former DJ's or event manager's access to the event's folders
-    (``_folder_unshare_target``): each ``reader`` permission their address
-    holds directly on each."""
-    target = await _folder_unshare_target(db, job)
-    if target is None:
-        return
-    for folder_id in target["folder_ids"]:
-        removed = await drive.remove_reader(folder_id, target["email"])
-        logger.info(
-            with_log_prefix(
-                LOG_SUCCESS,
-                f"drive_folder_unshared job={job.id} event={target['event_id']} "
-                f"user={target['user_id']} folder={folder_id} removed={removed}",
-            )
-        )
-
-
 async def _song_share_target(db: AsyncSession, job: _Job) -> dict[str, str] | None:
     """What a ``share_song`` shares: the song's file and its partner's
     address, read now, so a partner changed again or cleared since the job
@@ -337,34 +257,6 @@ async def _song_share_target(db: AsyncSession, job: _Job) -> dict[str, str] | No
         )
         return None
     return {"song_id": row.id, "file_id": job.file_id, "email": js_trim(row.email)}
-
-
-async def _run_share_song_job(db: AsyncSession, job: _Job) -> None:
-    """Give the song's partner reader access to the song's Drive file
-    (``_song_share_target``). Like the build's share it is best-effort: an
-    address Drive refuses is logged, not retried.
-    """
-    target = await _song_share_target(db, job)
-    if target is None:
-        return
-    song_id, file_id = target["song_id"], target["file_id"]
-    result = await drive.share_song_file(file_id, [target["email"]])
-    if result.failed:
-        failed = [(email, repr(err)) for email, err in result.failed]
-        logger.warning(
-            with_log_prefix(
-                LOG_WARNING,
-                f"song_drive_share_partial_failure song={song_id} "
-                f"file={file_id} shared={len(result.shared)} failed={failed}",
-            )
-        )
-        return
-    logger.info(
-        with_log_prefix(
-            LOG_SUCCESS,
-            f"drive_share_song_succeeded song={song_id} drive_file_id={file_id}",
-        )
-    )
 
 
 async def _move_shares_target(db: AsyncSession, job: _Job) -> dict[str, Any] | None:
@@ -490,55 +382,10 @@ def _log_moved(
     )
 
 
-async def _run_move_user_shares_job(db: AsyncSession, job: _Job) -> None:
-    """Move a person's Drive access from ``previous_email`` to ``users.email``.
-
-    Queued by ``POST /v1/auth/sync`` when the email on the person's account
-    changed. Drive access belongs to an address, so the new one is given
-    what the old one had and the old one loses it (``_move_shares_target``):
-
-    - each event folder they reach through a staff role now gets a
-      ``share_event_folder`` job (``_queue_folder_reshares``), and the old
-      address's reader permission is removed from every folder a share for
-      them recorded;
-    - each live song file they uploaded, or are the linked partner on, is
-      shared with the new address and unshared from the old one.
-
-    Drive errors propagate, so the job retries; every step is safe to
-    repeat. On success ``previous_email`` is cleared. Logs and reasons name
-    the user id, never an address.
-    """
-    target = await _move_shares_target(db, job)
-    if target is None:
-        return
-    user_id, old, new = target["user_id"], target["previous_email"], target["email"]
-    reshared = await _queue_folder_reshares(db, user_id)
-    await db.commit()
-
-    removed = 0
-    for folder_id in target["folder_ids"]:
-        removed += await drive.remove_reader(folder_id, old)
-    failed = 0
-    for file_id in target["song_file_ids"]:
-        result = await drive.share_song_file(file_id, [new])
-        failed += len(result.failed)
-        removed += await drive.remove_reader(file_id, old)
-    _log_moved(
-        job,
-        user_id,
-        reshared=reshared,
-        song_files=len(target["song_file_ids"]),
-        removed=removed,
-        failed=failed,
-    )
-    await _clear_previous_email(db, job)
-
-
 async def record_worker_moved_shares(
     db: AsyncSession, job: _Job, moved: list[dict[str, Any]]
 ) -> None:
-    """Record the shares the worker moved, as the runner records them: the
-    event folders are queued for re-sharing with the new address and
+    """Record the shares the worker moved: the event folders are queued for re-sharing with the new address and
     ``previous_email`` is cleared. ``moved`` is each folder or song file the
     worker took the old address from (``removed`` permissions) and, for a
     song file, whether the new address was shared (``shared``)."""
@@ -565,10 +412,9 @@ async def _clear_previous_email(db: AsyncSession, job: _Job) -> None:
 
 
 async def share_worker_context(db: AsyncSession, job: _Job) -> dict[str, Any] | None:
-    """What the worker needs to run a share job: what its runner reads
-    before its Drive calls, resolved as the runner resolves it. None when the
-    runner would do nothing; a refusal (no address) is raised as the
-    runner's is.
+    """What the worker needs to run a share job: what is read before its
+    Drive calls. None when there is nothing to do; a refusal (no address)
+    is raised.
 
     - ``share_event_folder``: ``event_id``, ``user_id``, ``email``, and the
       folder, ``<season_year>/Events/<event_name>``, to create if missing;

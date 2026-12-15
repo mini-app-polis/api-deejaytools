@@ -32,9 +32,8 @@ song (:func:`claim_audio_check`, leased in ``song_leases``), downloads and
 measures it with the same FFmpeg passes, and the API records what it
 measured with :func:`record_worker_check`: under the check lock, only if the
 song is still due, and with SH Labs' AI detection and the write of
-:func:`record_check`. The API's own pass (:func:`check_songs`) and the
-API build's check (:func:`check_song_if_due`) take the same lock and look
-again whether the song is due; nothing schedules them.
+:func:`record_check`. The API build's check (:func:`check_song_if_due`)
+takes the same lock and looks again whether the song is due.
 """
 
 from __future__ import annotations
@@ -468,11 +467,6 @@ async def detect_link(link: MusicLink) -> AiDetection:
     return result
 
 
-CHECK_BATCH = 1
-"""The most songs one scheduler tick checks. Each is a whole-file download
-(up to ~110 MiB), an FFmpeg pass of a few seconds and an SH Labs call of
-5-10 s, inside the tick, so one at a time keeps queue fills on time."""
-
 RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 """How long a check that failed, or whose AI result failed or was not
 configured, waits before the song is checked again."""
@@ -534,43 +528,6 @@ async def _check_lock(song_id: str) -> AsyncIterator[bool]:
         yield bool(held)
 
 
-async def check_songs(db: AsyncSession, *, limit: int = CHECK_BATCH) -> int:
-    """Check up to ``limit`` songs; how many were checked.
-
-    Songs never checked come first, newest upload first, so a new upload is
-    checked within a tick or two and the backlog after it; then songs whose
-    last check failed (the measuring, or the AI result) at least
-    ``RETRY_AFTER_MS`` ago, oldest first. A song with no Drive file yet, or
-    deleted, waits. A song its build is checking meanwhile is skipped, and
-    one it has just checked is not due (:func:`check_song_if_due`).
-    Never raises for one song: a file that cannot be downloaded or measured
-    is stored with its error.
-    """
-    retry_before = now_ms() - RETRY_AFTER_MS
-    songs = (
-        (
-            await db.execute(
-                select(Song)
-                .outerjoin(SongAudioCheck, SongAudioCheck.song_id == Song.id)
-                .where(_due(retry_before))
-                .order_by(
-                    SongAudioCheck.song_id.is_not(None),
-                    SongAudioCheck.checked_at.asc().nulls_first(),
-                    Song.created_at.desc(),
-                )
-                .limit(limit)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    checked = 0
-    for song_id in [song.id for song in songs]:
-        if await check_song_if_due(db, song_id, retry_before=retry_before):
-            checked += 1
-    return checked
-
-
 async def check_song_if_due(
     db: AsyncSession,
     song_id: str,
@@ -578,16 +535,17 @@ async def check_song_if_due(
     data: bytes | None = None,
     retry_before: int | None = None,
 ) -> bool:
-    """Check one song if it is due, as :func:`check_songs` chooses songs;
+    """Check one song if it is due: it has its Drive file, is not deleted,
+    and was never checked or its last check failed before ``retry_before``;
     True when it was checked.
 
     Under the song's check lock, and with whether it is due read again once
-    the lock is held: of the scheduler and the song's build reaching a song
+    the lock is held: of the worker and the song's build reaching a song
     together, one checks it and the other finds it held or already checked.
     ``data`` is the stored file's bytes when the caller has them (the build
     that uploaded them), so they are not downloaded again. ``retry_before``
     defaults to ``RETRY_AFTER_MS`` ago. A check made here is the same as the
-    scheduler's: it counts against nobody's daily checks.
+    worker's: it counts against nobody's daily checks.
     """
     if retry_before is None:
         retry_before = now_ms() - RETRY_AFTER_MS
@@ -705,8 +663,9 @@ async def record_check(
 
 
 async def _due_songs(db: AsyncSession, limit: int) -> list[Song]:
-    """Up to ``limit`` songs the worker may check, in :func:`check_songs`'s
-    order, leaving out those it holds a lease on."""
+    """Up to ``limit`` songs the worker may check, leaving out those it holds
+    a lease on: songs never checked first, newest upload first, then songs
+    whose last check failed, oldest check first."""
     now = now_ms()
     return list(
         (

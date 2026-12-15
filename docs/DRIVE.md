@@ -15,8 +15,7 @@ none of this work; it only wakes the worker.
 
 The build steps and the per-kind behaviour below are what the API records
 around the worker's Drive calls, and what the API's own build
-(`song_builds.build_song`) and runners (`process_drive_jobs`) do; nothing
-schedules those.
+(`song_builds.build_song`) does; nothing schedules it.
 
 Source: [`services/drive.py`](../src/api_deejaytools/services/drive.py),
 [`services/drive_jobs/`](../src/api_deejaytools/services/drive_jobs/),
@@ -448,56 +447,50 @@ A new job is inserted with `status = 'pending'`, `attempts = 0`,
 
 `done` and `failed` are terminal for the processor. Rows are never deleted.
 
-### Processing (`process_drive_jobs`)
+### Processing
 
-The worker's claim, completion and failure (below) use this claim, lease,
-backoff and attempt limit. `process_drive_jobs` is the API's own batch, which
-nothing schedules.
-
-`process_drive_jobs` catches errors from reclaim, claim, each job's own work
-and each status update. A database error in the **success** update is handled
-as if the job had failed, so work that already happened in Drive is retried (a
-copy reuses its tagged file). A database error in the **failure** update is
-logged (`drive_job_failure_update_failed`) and leaves that job `running` until
-the lease reclaims it; the rest of the batch goes on.
+deejaytools-worker-cog claims, completes and fails jobs
+([Handed to deejaytools-worker-cog](#handed-to-deejaytools-worker-cog)); the
+API holds the queue's claim, lease, backoff and attempt limit
+(`services/drive_jobs/processor.py`). Every status update is guarded by
+`status='running'`, so a run whose lease was reclaimed cannot overwrite the
+newer run's. A database error in the **failure** update is logged
+(`drive_job_failure_update_failed`) and leaves the job `running` until the
+lease reclaims it.
 
 1. **Reclaim:** `UPDATE … SET status='pending', updated_at=now WHERE
    status='running' AND updated_at < now − 10 min`. `attempts` is **not**
    incremented (the job never got a real try). Logs `drive_jobs_reclaimed` (warn)
-   when any rows move. A reclaim error is logged and the batch continues.
-2. **Claim** up to **10** due jobs atomically:
+   when any rows move.
+2. **Claim** the oldest due job of the worker's kinds atomically:
 
    ```sql
    UPDATE drive_jobs SET status = 'running', updated_at = :now
    WHERE id IN (
      SELECT id FROM drive_jobs
      WHERE status = 'pending' AND next_attempt_at <= :now
+       AND kind = ANY(:kinds)
      ORDER BY next_attempt_at
-     LIMIT :limit
+     LIMIT 1
      FOR UPDATE SKIP LOCKED
    )
    RETURNING *
    ```
 
-   `SKIP LOCKED` lets concurrent replicas take disjoint batches. A claim error
-   is logged (`drive_jobs_claim_failed`), sent to Sentry and Discord, and ends
-   the pass.
-3. **Run each claimed job in sequence** (behaviour per kind below).
+   `SKIP LOCKED` lets concurrent claims take different jobs.
+3. **The worker runs it** (behaviour per kind below) and reports the outcome.
 4. **Success:** `UPDATE … SET status='done', last_error=null, updated_at=now
-   WHERE id=:id AND status='running'`. If no row matched, the lease was reclaimed
-   while this run was in flight; it logs `drive_job_completion_superseded` (warn)
-   and does not count as done.
+   WHERE id=:id AND status='running'`. If no row matched, the lease was
+   reclaimed while the job was in flight: the worker is answered `LEASE_LOST`.
 5. **Failure:** `attempts := attempts + 1`, `last_error := <error message>`,
    `next_attempt_at := now + backoff(attempts)`, `status := 'failed'` if
    `attempts >= 10` else `'pending'`, with the same `status='running'` guard.
    Logged at **error** on the first failure and on exhaustion, **warn** otherwise
    (`drive_job_retrying` / `drive_job_exhausted`, context includes
    `error_message` and `next_attempt_at`). Only exhaustion goes to Sentry (tags
-   `subsystem=drive_jobs`, `drive_job_kind`; context `drive_job`).
-6. Logs `drive_jobs_processed` with claimed / succeeded / failed counts when the
-   batch was non-empty. Superseded completions count as failed there. A
-   superseded run that fails still logs (`superseded=true`) but reports nothing
-   to Sentry: the run that owns the job does.
+   `subsystem=drive_jobs`, `drive_job_kind`; context `drive_job`). A
+   superseded run that fails still logs (`superseded=true`) but reports
+   nothing to Sentry: the run that owns the job does.
 
 **Backoff:** `min(60 s × 2^attempts, 30 min)`, where `attempts` is the count
 *after* the failure just recorded:
@@ -509,10 +502,10 @@ the lease reclaims it; the rest of the batch goes on.
 Ten attempts span roughly three hours, sized to outlast a Google-side incident
 rather than a blip.
 
-**Batch vs lease:** a batch of 10 should finish inside the 10-minute lease, or
-jobs still running get reclaimed and may run twice. Every kind tolerates that:
-a copy is tagged with its submission and reused (below), and rename, move, trash
-and the share kinds are idempotent.
+**Lease:** a job should finish inside the 10-minute lease, or it is reclaimed
+and may run twice. Every kind tolerates that: a copy is tagged with its
+submission and reused (below), and rename, move, trash and the share kinds are
+idempotent.
 
 ### Per-kind behaviour
 
@@ -549,7 +542,7 @@ propagate as job failures.
 7. Set `event_song_submissions.drive_copy_file_id` to the copy's id, only while
    it is still null. When that matches nothing (the submission was deleted
    meanwhile, or another run recorded a different copy) the copy is
-   soft-deleted, unless it is the very copy already recorded.
+   queued as a `trash` job, unless it is the very copy already recorded.
 
 **`rename`**
 
@@ -650,20 +643,18 @@ itself and reports the outcome. `trash` needs nothing else; for `copy`,
 the FX kinds (below) the claim and the completion carry what the worker
 needs and what the API records:
 
-- **The claim** reads the submission as the runner does and hands the worker
-  a `context` with what the runner would pass to Drive: for `copy`, the song's
-  file (`source_file_id`), the submission id to tag the copy with, its
+- **The claim** reads the submission and hands the worker a `context` with
+  what it passes to Drive: for `copy`, the song's file (`source_file_id`),
+  the submission id to tag the copy with, its
   `filename` and destination (`season_year`, `event_name`, `division`,
   `subfolder`, `""` for the division folder itself); for `rename`, the
   recorded copy (`file_id`) and its `filename`; for `move`, the copy, its
-  `filename` and destination (`worker_context`). A job its runner would do
-  nothing for (submission gone, copy already recorded or not made yet, song
+  `filename` and destination (`worker_context`). A job there is nothing to
+  do for (submission gone, copy already recorded or not made yet, song
   without a file) is marked done at the claim, and the next due job is
-  claimed instead; one without its `submission_id` is failed as the runner's
-  would be.
+  claimed instead; one without its `submission_id` is failed there.
 - **The completion** of a `copy` carries the copy's `file_id` (400 without
-  it) and records it as the runner does, only into a still-empty
-  `drive_copy_file_id`. A copy that lost (the submission is gone or holds
+  it) and records it only into a still-empty `drive_copy_file_id`. A copy that lost (the submission is gone or holds
   another copy) is queued as a `trash` job rather than deleted by the API
   (`record_worker_copy`); a copy already recorded under the same id is kept.
   A `rename` or `move` completion records nothing else. A `copy` completion
@@ -674,31 +665,27 @@ needs and what the API records:
 
 `share_event_folder`, `unshare_event_folder`, `share_song` and
 `move_user_shares` are split the same way (`services/drive_jobs/share_jobs.py`):
-the runner's checks before its Drive calls are the claim's, its writes after
-them the completion's, and the Drive calls between are the worker's.
+the checks before the Drive calls are the claim's, the writes after them the
+completion's, and the Drive calls between are the worker's.
 
 - **The claim** (`share_worker_context`) checks the staff roles, the song's
-  partner and the person's addresses as the runner does, and hands the
-  worker a `context`: for `share_event_folder`, the person's `email` and the
+  partner and the person's addresses, and hands the worker a `context`: for `share_event_folder`, the person's `email` and the
   folder (`season_year`, `event_name`) to create if missing and share; for
   `unshare_event_folder`, the `email` and the `folder_ids` to take its
   access from; for `share_song`, the song's `file_id` and the partner's
   `email`; for `move_user_shares`, the old address (`previous_email`), the
   new one (`email`), the `folder_ids` to take the old one from and the
   `song_file_ids` to share with the new one and take the old one from. A
-  job its runner would do nothing for (no folder role, or one held again for
+  job there is nothing to do for (no folder role, or one held again for
   an unshare; no recorded folder; a Clerk test address; no partner email;
   the address unchanged, whose `previous_email` is cleared) is marked done
-  at the claim; a person without an address is refused there, as by the
-  runner.
+  at the claim; a person without an address is refused there.
 - **The worker** makes the Drive calls and reports Drive's refusals
   (`invalidSharingRequest`, `appNotAuthorizedToChild`, an address Drive
-  cannot share with) with `refused: true`, which fails the job at once, as
-  the runner's refusal does. A song share Drive refuses is still completed:
-  it is best effort.
+  cannot share with) with `refused: true`, which fails the job at once. A
+  song share Drive refuses is still completed: it is best effort.
 - **The completion** of a `share_event_folder` carries the `folder_id` it
-  shared (400 without it), recorded on the job as the runner does, and
-  queues another unshare when the role was revoked meanwhile
+  shared (400 without it), recorded on the job, and queues another unshare when the role was revoked meanwhile
   (`record_worker_folder_share`). A `move_user_shares` completion carries
   each share it moved (`moved`, 400 without it); it queues
   `share_event_folder` for each event the person holds a folder role on now

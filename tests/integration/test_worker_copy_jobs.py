@@ -19,7 +19,7 @@ from api_deejaytools.services import drive, worker_queue
 from api_deejaytools.services.drive_jobs import processor
 
 from .conftest import TEST_DATABASE_URL, bearer
-from .test_drive_jobs_processor import add_job, copy_id, job, seed_submission
+from .drive_job_helpers import add_job, copy_id, job, seed_submission
 
 KEY = "worker-key-copy"
 CLAIM = "/v1/worker/drive-jobs/claim"

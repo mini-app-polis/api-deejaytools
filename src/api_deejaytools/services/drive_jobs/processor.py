@@ -1,13 +1,10 @@
 """Processing the ``drive_jobs`` queue: deejaytools-worker-cog's claim,
 completion and failure (``claim_worker_job``, ``complete_worker_job``,
-``fail_worker_job``), and the API's own runners (``process_drive_jobs``),
-which nothing schedules: every kind is the worker's.
+``fail_worker_job``). Every kind is the worker's.
 
 Expired leases are reclaimed, due jobs are claimed with ``FOR UPDATE SKIP
-LOCKED``, each job is run by its kind's runner, and each outcome is recorded
-with a ``status = 'running'`` guard. A DB error while recording one job's
-outcome does not strand the rest of the batch in ``running``: each status
-update is guarded on its own.
+LOCKED``, and each outcome is recorded with a ``status = 'running'`` guard,
+so a run whose lease was reclaimed cannot overwrite the newer run's.
 """
 
 from __future__ import annotations
@@ -18,7 +15,6 @@ from typing import Any
 import sentry_sdk
 from mini_app_polis.logger import (
     LOG_FAILURE,
-    LOG_SUCCESS,
     LOG_WARNING,
     get_logger,
     with_log_prefix,
@@ -29,14 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...clock import now_ms
 from ...models import DriveJob
 from .. import notifications
-from .copy_jobs import (
-    _run_copy_job,
-    _run_move_job,
-    _run_rename_job,
-    _run_trash_job,
-    record_worker_copy,
-    worker_context,
-)
+from .copy_jobs import record_worker_copy, worker_context
 from .enqueue import (
     BUILD_FX_SONG,
     MOVE,
@@ -48,9 +37,6 @@ from .enqueue import (
     UNSHARE_EVENT_FOLDER,
 )
 from .fx_jobs import (
-    _run_build_fx_song_job,
-    _run_place_event_fx_job,
-    _run_retag_fx_song_job,
     fx_worker_context,
     record_worker_event_fx,
     record_worker_fx_original,
@@ -58,10 +44,6 @@ from .fx_jobs import (
 )
 from .job import DriveJobRefused, _Job
 from .share_jobs import (
-    _run_move_user_shares_job,
-    _run_share_folder_job,
-    _run_share_song_job,
-    _run_unshare_folder_job,
     record_worker_folder_share,
     record_worker_moved_shares,
     share_worker_context,
@@ -72,10 +54,6 @@ logger = get_logger()
 MAX_ATTEMPTS = 10
 """Tries before a job is marked ``failed`` and reported: about three hours with
 the backoff below, sized to outlast a Google-side incident, not a blip."""
-
-DEFAULT_BATCH_SIZE = 10
-"""Jobs claimed per tick. A batch must finish inside ``LEASE_TIMEOUT_MS``;
-raising this without raising the lease lets live jobs be reclaimed."""
 
 LEASE_TIMEOUT_MS = 10 * 60_000
 """A job ``running`` longer than this is presumed orphaned (process died
@@ -100,28 +78,23 @@ RESULT_KINDS: frozenset[str] = frozenset(
 )
 """The kinds whose worker completion carries a ``result``."""
 
-# Raw SQL on purpose: the claim is one statement that picks a batch with
-# FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
-# disjoint batches. The ORM can spell the parts, but not more plainly than this.
-# ``process_drive_jobs`` claims any kind but ``:excluded``; the worker's claim
-# takes only its kinds (``:kinds``).
-_CLAIM_TEMPLATE = """
+# Raw SQL on purpose: the claim is one statement that picks a job of the
+# worker's kinds (``:kinds``) with FOR UPDATE SKIP LOCKED and returns the
+# whole row, so concurrent claims take different jobs. The ORM can spell the
+# parts, but not more plainly than this.
+_CLAIM_WORKER_SQL = text(
+    """
     UPDATE drive_jobs SET status = 'running', updated_at = :now
     WHERE id IN (
       SELECT id FROM drive_jobs
       WHERE status = 'pending' AND next_attempt_at <= :now
-        AND {kind_filter}
+        AND kind = ANY(CAST(:kinds AS text[]))
       ORDER BY next_attempt_at
       LIMIT :limit
       FOR UPDATE SKIP LOCKED
     )
     RETURNING *
     """
-_CLAIM_SQL = text(
-    _CLAIM_TEMPLATE.format(kind_filter="kind <> ALL(CAST(:excluded AS text[]))")
-)
-_CLAIM_WORKER_SQL = text(
-    _CLAIM_TEMPLATE.format(kind_filter="kind = ANY(CAST(:kinds AS text[]))")
 )
 
 
@@ -171,48 +144,6 @@ def _job_from_row(m: Any) -> _Job:
     )
 
 
-async def _claim_jobs(
-    db: AsyncSession, limit: int, now: int, excluded: frozenset[str] = frozenset()
-) -> list[_Job]:
-    """Atomically claim up to ``limit`` due jobs, of any kind but ``excluded``;
-    SKIP LOCKED gives concurrent replicas disjoint batches."""
-    result = await db.execute(
-        _CLAIM_SQL, {"now": now, "limit": limit, "excluded": sorted(excluded)}
-    )
-    jobs = [_job_from_row(m) for m in result.mappings()]
-    await db.commit()
-    # UPDATE ... RETURNING does not keep the subquery's order; run oldest first.
-    jobs.sort(key=lambda j: j.next_attempt_at)
-    return jobs
-
-
-async def _run_job(db: AsyncSession, job: _Job) -> None:
-    if job.kind == "copy":
-        await _run_copy_job(db, job)
-    elif job.kind == "trash":
-        await _run_trash_job(job)
-    elif job.kind == "rename":
-        await _run_rename_job(db, job)
-    elif job.kind == MOVE:
-        await _run_move_job(db, job)
-    elif job.kind == SHARE_EVENT_FOLDER:
-        await _run_share_folder_job(db, job)
-    elif job.kind == UNSHARE_EVENT_FOLDER:
-        await _run_unshare_folder_job(db, job)
-    elif job.kind == SHARE_SONG:
-        await _run_share_song_job(db, job)
-    elif job.kind == MOVE_USER_SHARES:
-        await _run_move_user_shares_job(db, job)
-    elif job.kind == PLACE_EVENT_FX:
-        await _run_place_event_fx_job(db, job)
-    elif job.kind == BUILD_FX_SONG:
-        await _run_build_fx_song_job(db, job)
-    elif job.kind == RETAG_FX_SONG:
-        await _run_retag_fx_song_job(db, job)
-    else:
-        raise RuntimeError(f"unknown drive job kind: {job.kind}")
-
-
 async def _mark_done(db: AsyncSession, job: _Job) -> bool:
     """Complete a job if this run still holds its lease; False when superseded."""
     result = await db.execute(
@@ -227,12 +158,10 @@ async def _mark_done(db: AsyncSession, job: _Job) -> bool:
 
 
 async def _record_failure(db: AsyncSession, job: _Job, exc: Exception) -> None:
-    """Reschedule (or fail) a job after its run raised, then log and report.
+    """Reschedule (or fail) a job after its run failed, then log and report.
 
-    The update is guarded on its own, so a DB error here does not leave the
-    rest of the batch in ``running`` for the whole lease. If it fails the
-    error is logged and the batch goes on; the job stays ``running`` until
-    the lease reclaims it.
+    The update is guarded on its own: if it fails the error is logged and
+    the job stays ``running`` until the lease reclaims it.
     """
     attempts = job.attempts + 1
     # A refused job is failed at once: no retry would change its outcome.
@@ -300,7 +229,7 @@ async def _record_failure(db: AsyncSession, job: _Job, exc: Exception) -> None:
 
     # Only giving up is reported; every retry would bury real failures. A
     # superseded run reports nothing: the run that owns the job does, and two
-    # runners at the last attempt must not make two Sentry events.
+    # runs at the last attempt must not make two Sentry events.
     if reported:
         with sentry_sdk.new_scope() as scope:
             scope.set_level("error")
@@ -367,9 +296,8 @@ async def claim_worker_job(
 
     Expired leases are reclaimed first. The lease is ``LEASE_TIMEOUT_MS``: a
     job the worker holds longer goes back to ``pending`` and is claimed
-    again. A job its runner
-    would do nothing for is done here, and one whose context cannot be read
-    is failed as the runner's would be; the next due job is claimed instead.
+    again. A job there is nothing to do for is done here, and one whose
+    context cannot be read is failed; the next due job is claimed instead.
     """
     await _reclaim_stuck_jobs(db, now_ms())
     while True:
@@ -391,7 +319,7 @@ async def claim_worker_job(
                 context = await fx_worker_context(db, job)
             else:
                 context = await worker_context(db, job)
-        except Exception as exc:  # noqa: BLE001 - recorded as the runner's failure
+        except Exception as exc:  # noqa: BLE001 - recorded as the job's failure
             await _safe_rollback(db)
             await _record_failure(db, job, exc)
             continue
@@ -420,8 +348,7 @@ async def running_worker_job(
 async def complete_worker_job(
     db: AsyncSession, job: _Job, result: dict[str, Any] | None = None
 ) -> bool:
-    """Record the worker's success, as the job's runner records it, from the
-    kind's ``result``: a copy's ``file_id`` (``record_worker_copy``), a folder
+    """Record the worker's success from the kind's ``result``: a copy's ``file_id`` (``record_worker_copy``), a folder
     share's ``folder_id`` (``record_worker_folder_share``), the shares a
     ``move_user_shares`` moved (``record_worker_moved_shares``), an FX
     song's stored original, tagged file or event copy
@@ -458,75 +385,3 @@ async def fail_worker_job(
     ``MAX_ATTEMPTS``, and a refused job failed at once (``DriveJobRefused``)."""
     exc: Exception = DriveJobRefused(error) if refused else RuntimeError(error)
     await _record_failure(db, job, exc)
-
-
-async def process_drive_jobs(
-    db: AsyncSession, limit: int = DEFAULT_BATCH_SIZE
-) -> dict[str, int]:
-    """Drain one batch of due Drive jobs with the API's own runners. Nothing
-    schedules it: every kind is the worker's.
-
-    Reclaims expired leases, claims up to ``limit`` due jobs with ``FOR UPDATE
-    SKIP LOCKED``, runs them in sequence, and records each outcome with a
-    ``status = 'running'`` guard so a run whose lease was reclaimed cannot
-    overwrite the newer run. Never raises for a job's failure; a claim
-    failure ends the pass.
-
-    Returns ``{"claimed", "succeeded", "failed"}``; a superseded completion
-    counts as failed.
-    """
-    now = now_ms()
-
-    try:
-        await _reclaim_stuck_jobs(db, now)
-    except Exception as exc:  # noqa: BLE001 - reclaim is a backstop
-        await _safe_rollback(db)
-        logger.error(
-            with_log_prefix(LOG_FAILURE, f"drive_jobs_reclaim_failed: {exc!r}")
-        )
-
-    try:
-        jobs = await _claim_jobs(db, limit, now)
-    except Exception as exc:  # noqa: BLE001 - the queue is not draining: report
-        await _safe_rollback(db)
-        logger.error(with_log_prefix(LOG_FAILURE, f"drive_jobs_claim_failed: {exc!r}"))
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "drive_jobs")
-            event_id = sentry_sdk.capture_exception(exc)
-        # Fails every tick while the cause lasts: posted once per run of
-        # failures, re-armed by the next successful claim.
-        notifications.report_fault_once(
-            "drive_jobs.claim", "drive jobs · claim failed", exc, event_id=event_id
-        )
-        return {"claimed": 0, "succeeded": 0, "failed": 0}
-    notifications.clear_fault("drive_jobs.claim")
-
-    done = 0
-    for job in jobs:
-        try:
-            await _run_job(db, job)
-            # A DB error here is handled as the job failing: the work is
-            # retried (and a copy reuses its tagged file).
-            if await _mark_done(db, job):
-                done += 1
-            else:
-                logger.warning(
-                    with_log_prefix(
-                        LOG_WARNING,
-                        f"drive_job_completion_superseded job={job.id} kind={job.kind}",
-                    )
-                )
-        except Exception as exc:  # noqa: BLE001 - one job never stops the batch
-            await _safe_rollback(db)
-            await _record_failure(db, job, exc)
-
-    if jobs:
-        logger.info(
-            with_log_prefix(
-                LOG_SUCCESS,
-                f"drive_jobs_processed claimed={len(jobs)} succeeded={done} "
-                f"failed={len(jobs) - done}",
-            )
-        )
-    return {"claimed": len(jobs), "succeeded": done, "failed": len(jobs) - done}

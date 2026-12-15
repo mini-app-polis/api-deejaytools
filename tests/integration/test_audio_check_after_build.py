@@ -1,9 +1,9 @@
 """A song's audio check right after its build records it
 (services/song_builds/completion.py, ``audio_checks.check_song_if_due``):
 every kind of upload is checked at once from the bytes it uploaded, with the
-same AI detection choice and limits as the scheduler's check, once even when
-the scheduler reaches the song too, and a check that fails never fails the
-build and leaves the song to the scheduler (ADR-0019).
+same AI detection choice and limits as the worker's check, once even when
+another check reaches the song too, and a check that fails never fails the
+build and leaves the song to the worker (ADR-0019).
 """
 
 from __future__ import annotations
@@ -19,10 +19,12 @@ import asyncpg
 import httpx
 import pytest
 from mini_app_polis.google.drive import ShareResult
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_deejaytools.config import get_settings
 from api_deejaytools.database import _get_sessionmaker
+from api_deejaytools.models import Song
 from api_deejaytools.services import (
     audio_checks,
     drive,
@@ -370,15 +372,15 @@ async def test_a_failed_check_leaves_the_song_built_for_the_scheduler(
     assert await _row(db, song["id"]) is None
     assert reported == ["scheduler.audio_checks"]
 
-    # The scheduler checks it on its next turn, from Drive.
+    # It is still due, and is checked from Drive.
     monkeypatch.setattr(audio_checks, "check_song", check_song)
-    assert await audio_checks.check_songs(session) == 1
+    assert await audio_checks.check_song_if_due(session, song["id"]) is True
     row = await _row(db, song["id"])
     assert row is not None and row["error"] is None
     assert fake_drive.downloads == ["file-1"]
 
 
-async def test_the_scheduler_skips_a_song_its_build_is_checking(
+async def test_a_check_skips_a_song_its_build_is_checking(
     client: httpx.AsyncClient,
     db: asyncpg.Connection,
     person: Callable,
@@ -387,32 +389,33 @@ async def test_the_scheduler_skips_a_song_its_build_is_checking(
     tone: bytes,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The scheduler's tick reaches the song while its build measures it:
-    one check is made and stored, and SH Labs is asked once."""
+    """Another check reaches the song while its build measures it: one
+    check is made and stored, and SH Labs is asked once."""
     real = audio_checks.measure
-    ticks: list[int] = []
+    ticks: list[bool] = []
 
-    async def measure_while_the_scheduler_runs(
+    async def measure_while_another_check_runs(
         path: Any, **kwargs: Any
     ) -> AudioMeasurement:
         async with _get_sessionmaker(TEST_DATABASE_URL)() as other:
-            ticks.append(await audio_checks.check_songs(other))
+            song_id = (await other.execute(select(Song.id))).scalar_one()
+            ticks.append(await audio_checks.check_song_if_due(other, song_id))
         return await real(path, **kwargs)
 
-    monkeypatch.setattr(audio_checks, "measure", measure_while_the_scheduler_runs)
+    monkeypatch.setattr(audio_checks, "measure", measure_while_another_check_runs)
     alice = await person("alice")
     song = await _upload(client, alice, tone)
 
     await song_builds.wait_for_builds()
 
-    assert ticks == [0]
+    assert ticks == [False]
     assert len(sh_labs) == 1
     row = await _row(db, song["id"])
     assert row is not None and row["error"] is None
     assert await db.fetchval("SELECT count(*) FROM song_audio_checks") == 1
 
 
-async def test_a_song_the_scheduler_checked_is_not_checked_again_by_its_build(
+async def test_a_song_checked_already_is_not_checked_again_by_its_build(
     db: asyncpg.Connection,
     person: Callable,
     fake_drive: FakeDrive,
@@ -427,7 +430,7 @@ async def test_a_song_the_scheduler_checked_is_not_checked_again_by_its_build(
         db, alice.id, song_id="s1", drive_file_id="f1", processed_filename="R.wav"
     )
     await db.execute("UPDATE songs SET ai_detection_opt_out = false WHERE id = 's1'")
-    assert await audio_checks.check_songs(session) == 1
+    assert await audio_checks.check_song_if_due(session, "s1") is True
     first = await _row(db, "s1")
 
     assert await audio_checks.check_song_if_due(session, "s1", data=tone) is False
@@ -436,7 +439,7 @@ async def test_a_song_the_scheduler_checked_is_not_checked_again_by_its_build(
     assert await _row(db, "s1") == first
 
 
-async def test_a_song_whose_check_lock_is_held_is_skipped_by_the_scheduler(
+async def test_a_song_whose_check_lock_is_held_is_skipped(
     db: asyncpg.Connection,
     person: Callable,
     fake_drive: FakeDrive,
@@ -453,8 +456,8 @@ async def test_a_song_whose_check_lock_is_held_is_skipped_by_the_scheduler(
 
     async with audio_checks._check_lock("s1") as held:
         assert held is True
-        assert await audio_checks.check_songs(session) == 0
+        assert await audio_checks.check_song_if_due(session, "s1") is False
 
     assert measured == []
-    # Released with its block: the next tick checks it.
-    assert await audio_checks.check_songs(session) == 1
+    # Released with its block: the next check makes it.
+    assert await audio_checks.check_song_if_due(session, "s1") is True

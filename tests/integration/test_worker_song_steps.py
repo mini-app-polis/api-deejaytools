@@ -384,7 +384,7 @@ async def test_the_in_process_check_stores_what_it_did_before(
         raise RuntimeError("drive down")
 
     monkeypatch.setattr(audio_checks.drive, "download_file", download)
-    assert await audio_checks.check_songs(session) == 1
+    assert await audio_checks.check_song_if_due(session, "s1") is True
     row = await db.fetchrow("SELECT * FROM song_audio_checks WHERE song_id = 's1'")
     assert row["error"].startswith("download failed")
     assert row["extension"] is None and row["ai_status"] == "not_asked"

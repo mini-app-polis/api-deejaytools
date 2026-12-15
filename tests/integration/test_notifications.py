@@ -41,18 +41,15 @@ from api_deejaytools.services import (
 from api_deejaytools.services.song_builds import completion, failure
 
 from .conftest import Clerk, bearer
-from .queue_helpers import dancer_pair, insert_floor_session, insert_partner
-from .test_checkins import _body as checkin_body
-from .test_checkins import _waiting_session
-from .test_drive_jobs_processor import (
-    FakeDrive as FakeJobDrive,
-)
-from .test_drive_jobs_processor import (
+from .drive_job_helpers import (
     Sentry,
     add_job,
     seed_submission,
     session,  # noqa: F401 - fixture
 )
+from .queue_helpers import dancer_pair, insert_floor_session, insert_partner
+from .test_checkins import _body as checkin_body
+from .test_checkins import _waiting_session
 from .test_events import _create as create_event
 from .test_song_uploads import (
     MP3,
@@ -1081,16 +1078,16 @@ async def test_superseded_drive_job_failure_reports_nothing(
     sentry = Sentry()
     for module in (drive_jobs.enqueue, drive_jobs.processor):
         monkeypatch.setattr(module, "sentry_sdk", sentry)
-    from api_deejaytools.services import drive
-
-    async def reclaimed_then_failed(*_: Any, **__: Any) -> Any:
-        await db.execute("UPDATE drive_jobs SET status = 'pending' WHERE id = 'job_1'")
-        raise RuntimeError("Drive down")
-
-    monkeypatch.setattr(drive, "copy_song_to_event_folder", reclaimed_then_failed)
     await seed_submission(db)
-    await add_job(db, attempts=drive_jobs.MAX_ATTEMPTS - 1)
-    await drive_jobs.process_drive_jobs(session)
+    await add_job(db, status="running", attempts=drive_jobs.MAX_ATTEMPTS - 1)
+    job = await drive_jobs.processor.running_worker_job(
+        session, "job_1", frozenset({"copy"})
+    )
+    assert job is not None
+    await db.execute("UPDATE drive_jobs SET status = 'pending' WHERE id = 'job_1'")
+    await drive_jobs.processor.fail_worker_job(
+        session, job, "Drive down", refused=False
+    )
 
     assert await discord_posts.channel(discord.CHANNEL_ERRORS) == []
     assert sentry.captured == []
@@ -1101,21 +1098,21 @@ async def test_superseded_drive_job_failure_reports_nothing(
 async def test_terminal_drive_job_failure_posts_once(
     db: asyncpg.Connection,
     session: AsyncSession,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
     discord_posts: Posts,
 ) -> None:
-    fake = FakeJobDrive()
-    fake.copy_error = RuntimeError("Drive down: token abc")
-    from api_deejaytools.services import drive
-
-    monkeypatch.setattr(
-        drive, "copy_song_to_event_folder", fake.copy_song_to_event_folder
-    )
     await seed_submission(db)
-    await add_job(db, attempts=0)
-    await add_job(db, job_id="job_2", attempts=drive_jobs.MAX_ATTEMPTS - 1)
-    await drive_jobs.process_drive_jobs(session)  # job_1 retries, job_2 gives up
-    await drive_jobs.process_drive_jobs(session)  # nothing due
+    await add_job(db, status="running", attempts=0)
+    await add_job(
+        db, job_id="job_2", status="running", attempts=drive_jobs.MAX_ATTEMPTS - 1
+    )
+    for job_id in ("job_1", "job_2"):  # job_1 retries, job_2 gives up
+        job = await drive_jobs.processor.running_worker_job(
+            session, job_id, frozenset({"copy"})
+        )
+        assert job is not None
+        await drive_jobs.processor.fail_worker_job(
+            session, job, "Drive down: token abc", refused=False
+        )
 
     (fault,) = await discord_posts.channel(discord.CHANNEL_ERRORS)
     assert fault["description"] == (

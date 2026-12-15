@@ -18,14 +18,11 @@ them meanwhile.
 The worker (ADR-0020) claims a due song (``claim_waveform``, leased in
 ``song_leases``), downloads and decodes it itself, and the API records what
 it drew with ``record_waveform``. The scheduler wakes it when a song is due
-(``next_due_song``). ``backfill_waveforms`` is the API's own backfill, which
-nothing schedules.
+(``next_due_song``).
 """
 
 from __future__ import annotations
 
-import asyncio
-import tempfile
 from pathlib import Path
 
 from mini_app_polis.logger import LOG_SUCCESS, LOG_WARNING, get_logger, with_log_prefix
@@ -35,15 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..clock import now_ms
 from ..config import get_settings
 from ..models import Song, SongAudioCheck
-from . import drive, song_leases
-from .audio_checks import Waveform, measure_waveform
+from . import song_leases
+from .audio_checks import Waveform
 
 logger = get_logger()
-
-WAVEFORM_BATCH = 1
-"""The most songs one tick fills in. Each is a whole-file download (up to
-~110 MiB) and an FFmpeg decode inside the tick, as an audio check is, so one
-at a time keeps queue fills on time."""
 
 RETRY_AFTER_MS = 24 * 60 * 60 * 1000
 """How long a song whose waveform could not be read waits before another try."""
@@ -117,43 +109,8 @@ async def record_waveform(
     return bool(getattr(result, "rowcount", 0))
 
 
-async def backfill_waveforms(db: AsyncSession, *, limit: int = WAVEFORM_BATCH) -> int:
-    """Fill in the waveform (peaks and RMS) of up to ``limit`` measured songs
-    that have no RMS yet, with or without peaks; how many got one. Never raises for one song's file: that song is stamped
-    as tried and waits ``RETRY_AFTER_MS``."""
-    count = get_settings().DEEJAYTOOLS_WAVEFORM_PEAKS
-    filled = 0
-    for song_id, file_id, filename in await _due_songs(db, limit):
-        drawn: Waveform | None = None
-        try:
-            data = await drive.download_file(file_id)
-        except Exception as exc:  # noqa: BLE001 - one file never stops the batch
-            logger.warning(
-                with_log_prefix(
-                    LOG_WARNING,
-                    f"song_waveform_download_failed song={song_id}: {exc!r}",
-                )
-            )
-        else:
-            with tempfile.TemporaryDirectory(prefix="song-waveform-") as directory:
-                path = Path(directory) / f"song{file_suffix(filename)}"
-                await asyncio.to_thread(path.write_bytes, data)
-                del data
-                drawn = await asyncio.to_thread(measure_waveform, path, count)
-            if drawn is None:
-                logger.warning(
-                    with_log_prefix(
-                        LOG_WARNING, f"song_waveform_unreadable song={song_id}"
-                    )
-                )
-        await record_waveform(db, song_id, drawn)
-        if drawn is not None:
-            filled += 1
-    return filled
-
-
 def log_failure(song_id: str, error: str) -> None:
-    """Log the worker's failure to read ``song_id``, as the tick logs its own."""
+    """Log the worker's failure to read ``song_id``."""
     logger.warning(
         with_log_prefix(
             LOG_WARNING, f"song_waveform_worker_failed song={song_id}: {error!r}"
