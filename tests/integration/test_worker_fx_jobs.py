@@ -15,14 +15,12 @@ import httpx
 import pytest
 
 from api_deejaytools.config import get_settings
-from api_deejaytools.database import _get_sessionmaker
 from api_deejaytools.services import drive, worker_queue
-from api_deejaytools.services.drive import EventCopyResult
-from api_deejaytools.services.drive_jobs import fx_jobs, processor
+from api_deejaytools.services.drive_jobs import fx_jobs
 from api_deejaytools.services.drive_jobs.fx_jobs import tags_key
 from api_deejaytools.services.tagging import FX_GENRE
 
-from .conftest import TEST_DATABASE_URL, bearer
+from .conftest import bearer
 from .content_helpers import insert_event
 
 KEY = "worker-key-fx"
@@ -61,7 +59,6 @@ def no_drive(monkeypatch: pytest.MonkeyPatch) -> None:
         "soft_delete",
     ):
         monkeypatch.setattr(drive, name, refuse_async)
-    monkeypatch.setattr(fx_jobs, "tag_song_bytes", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -597,74 +594,3 @@ async def test_an_fx_completion_without_its_result_is_refused(
         res = await complete(client, worker_key, result)
         assert res.status_code == 400, res.text
     assert (await job(db))["status"] == "running"
-
-
-async def test_the_claim_hands_the_worker_what_the_runner_passes_to_drive(
-    client: httpx.AsyncClient,
-    db: asyncpg.Connection,
-    worker_key: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The retag and place runners, run on the same rows, pass Drive and the
-    # tagger exactly the claim's values.
-    seen: dict[str, dict[str, Any]] = {}
-
-    async def download(file_id: str) -> bytes:
-        seen["download"] = {"file_id": file_id}
-        return b"original"
-
-    def tag(_data: bytes, **kw: Any) -> bytes:
-        seen["tag"] = kw
-        return b"tagged"
-
-    async def upload_tagged(_data: bytes, **kw: Any) -> str:
-        seen["upload"] = kw
-        return "tagged_9"
-
-    async def copy(source: str, **kw: Any) -> EventCopyResult:
-        seen["copy"] = {"source": source, **kw}
-        return EventCopyResult("copy_9", "folder_9", reused=False)
-
-    monkeypatch.setattr(drive, "download_file", download)
-    monkeypatch.setattr(fx_jobs, "tag_song_bytes", tag)
-    monkeypatch.setattr(drive, "upload_fx_tagged", upload_tagged)
-    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
-    await seed_fx_job(db, "retag_fx_song")
-    await add_fx_job(
-        db, "place_event_fx", job_id="job_2", event_fx_id=EVENT_FX, status="done"
-    )
-    await db.execute(
-        "UPDATE fx_songs SET tagged_file_id = 'tagged_1', tagged_with = 'old'"
-    )
-    retag = (await claim(client, worker_key))["context"]
-    await db.execute(
-        "UPDATE drive_jobs SET status = 'pending', next_attempt_at = 1"
-        " WHERE id = 'job_2'"
-    )
-    place = (await claim(client, worker_key))["context"]
-
-    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
-        # The place first: the retag records a new tagged file.
-        await fx_jobs._run_place_event_fx_job(
-            session, processor._job_from_row(dict(await job(db, "job_2")))
-        )
-        await fx_jobs._run_retag_fx_song_job(
-            session, processor._job_from_row(dict(await job(db)))
-        )
-    assert seen["download"] == {"file_id": retag["source_file_id"]}
-    assert seen["tag"] == {**retag["tags"], "mime_type": retag["mime_type"]}
-    assert seen["upload"] == {
-        "tag": retag["tag"],
-        "filename": retag["filename"],
-        "mime_type": retag["mime_type"],
-        "event_only": retag["event_only"],
-    }
-    assert seen["copy"] == {
-        "source": place["source_file_id"],
-        "tag": place["tag"],
-        "filename": place["filename"],
-        "season_year": place["season_year"],
-        "event_name": place["event_name"],
-        "category": place["category"],
-        "subcategory": place["subcategory"],
-    }

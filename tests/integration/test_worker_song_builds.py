@@ -147,7 +147,6 @@ async def test_an_upload_wakes_the_worker(
 ) -> None:
     alice = await person("alice")
     song = await _upload(client, alice)
-    await song_builds.wait_for_builds()
     await worker_queue.wait_for_sends()
     assert fake_drive.uploads == []  # nothing built here
     row = await _upload_row(db, song["id"])

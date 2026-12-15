@@ -12,8 +12,7 @@ from typing import Any
 import asyncpg
 import httpx
 
-from api_deejaytools.services import song_builds
-
+from . import stand_in_worker
 from .content_helpers import insert_event, insert_song, new_id
 from .queue_helpers import (
     HOUR,
@@ -247,7 +246,7 @@ async def test_an_other_upload_is_named_and_tagged_by_its_typed_division(
     person: Callable[..., Any],
     db: asyncpg.Connection,
     fake_drive: FakeDrive,  # noqa: F811 - the fixture
-    builds_here: None,
+    builds_by_worker: None,
 ) -> None:
     alice = await person("alice")
 
@@ -265,11 +264,11 @@ async def test_an_other_upload_is_named_and_tagged_by_its_typed_division(
     assert res.status_code == 200, res.text
     song = res.json()["data"]["song"]
     assert (song["division"], song["other_division"]) == ("Other", "Solo Jazz")
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     # The Other folder, the typed division in the name.
     [upload] = fake_drive.uploads
-    assert upload["division"] == "Other"
+    assert [division for _season, division in fake_drive.folders] == ["Other"]
     assert "_SoloJazz_" in upload["filename"]
 
 
