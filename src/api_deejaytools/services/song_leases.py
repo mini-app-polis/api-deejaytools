@@ -126,8 +126,8 @@ async def claim_song(
 async def release_song(db: AsyncSession, step: str, claim_id: str) -> str | None:
     """Delete the lease ``claim_id`` holds for ``step``, in the caller's
     transaction (it commits with what the caller records); the song it was
-    on, or None when that claim no longer holds a lease (its lease ran out
-    and another claim took the song)."""
+    on, or None when that claim holds no lease (its lease ran out and
+    another claim took the song)."""
     row = (
         await db.execute(
             _RELEASE_SQL,
