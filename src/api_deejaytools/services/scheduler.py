@@ -3,18 +3,17 @@
 One pass (``run_tick``) advances session statuses, auto-fills the active queue
 of every running floor trial, retries site feedback whose email failed
 (``feedback_delivery``), posts the change feed of everyone quiet for a
-minute (``activity_feed``), finishes event purchases whose webhook never
-came and emails their buyers (``event_purchases``), then drains one batch of the Drive job queue,
-measures a few songs' lengths (``song_lengths``), checks one song's audio
-(``audio_checks``), fills in the waveform of one song measured before
-waveforms were kept (``song_waveforms``), and at most once per ``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` trashes the
-emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
-Work handed to deejaytools-worker-cog by its switch (ADR-0020) is left to
-it: the Drive job batch skips the worker's kinds, and a due sweep sends the
-worker a message instead of running here. So do the song lengths, audio
-checks, waveform backfill and song builds, each on its own switch: the step
-does not run here, and when a song is due for it the worker is sent a message
-(``_wake_worker``).
+minute (``activity_feed``), and finishes event purchases whose webhook never
+came and emails their buyers (``event_purchases``).
+
+The heavy work is deejaytools-worker-cog's (ADR-0020): song builds, Drive
+jobs, song lengths, audio checks, the waveform backfill and the
+deleted-event folder sweep. None of it runs here. The pass only wakes the
+worker (``_wake_worker``): when a build, a Drive job or a song step is due,
+it sends one message for it, and at most once per
+``EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`` it sends the folder sweep's. The
+worker claims the work through ``routers/worker.py``.
+
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
 the service may sleep and nobody is using it, the loop skips its passes
@@ -27,8 +26,9 @@ background loop; tests drive ``run_tick`` directly. Only one scheduler may
 run against the database (ADR-0007 point 5); this loop is that scheduler.
 
 Several replicas are safe: session status updates are idempotent, the queue
-fill locks each session row, Drive jobs, feedback retries and event purchases
-are claimed with SKIP LOCKED, and the change feed is claimed under an advisory lock.
+fill locks each session row, feedback retries and event purchases are
+claimed with SKIP LOCKED, the change feed is claimed under an advisory lock,
+and a wake-up is deduplicated on the queue.
 """
 
 from __future__ import annotations
@@ -54,7 +54,6 @@ from ..database import get_sessionmaker
 from . import (
     activity_feed,
     audio_checks,
-    drive,
     drive_jobs,
     event_purchases,
     feedback_delivery,
@@ -69,25 +68,20 @@ from . import (
 logger = get_logger()
 
 SHUTDOWN_GRACE_SECONDS = 5.0
-"""How long shutdown waits for a pass in flight before cancelling it. A Drive
-job cut off here stays ``running`` until its lease is reclaimed."""
-
-
-_drive_skip_logged = False
+"""How long shutdown waits for a pass in flight before cancelling it."""
 
 EVENT_FOLDER_SWEEP_INTERVAL_SECONDS = 60 * 60
-"""How often a pass sweeps deleted events' folders: the first pass, then the
-first pass an hour or more after the last sweep began. It lists every event
-folder, so not on every tick."""
+"""How often a pass wakes the worker for the deleted events' folder sweep:
+the first pass, then the first pass an hour or more after the last one. The
+sweep lists every event folder, so not on every tick."""
 
 EVENT_FOLDER_SWEEP_LIMIT = 3
-"""The most folders one sweep trashes. Each takes several Drive calls (a few
-seconds), and the sweep runs inside the pass: a backlog of hundreds trashed
-in one go held the pass, and with it Drive jobs and queue fills, for minutes."""
+"""The most folders one sweep trashes; the worker's claim hands it this
+limit. Each folder takes several Drive calls."""
 
 EVENT_FOLDER_SWEEP_BACKLOG_SECONDS = 60
 """How soon the next sweep is due when the last one stopped at its limit, so
-a backlog clears in minutes without holding any one pass up."""
+a backlog clears in minutes."""
 
 _clock: Callable[[], float] = time.monotonic
 _event_folder_sweep_at: float | None = None
@@ -118,7 +112,7 @@ def _event_folder_sweep_backlog() -> None:
 
 def note_event_folder_sweep_backlog() -> None:
     """The worker's sweep stopped at its limit (routers/worker.py): the next
-    one is due soon, as after a sweep run here."""
+    one is due soon."""
     _event_folder_sweep_backlog()
 
 
@@ -132,9 +126,9 @@ async def _wake_worker(
     next_due: Callable[[AsyncSession], Awaitable[str | None]],
     message_type: str,
 ) -> None:
-    """A song step handed to deejaytools-worker-cog (ADR-0020): send it one
-    message when a song is due, deduplicated on the step and song, so a song
-    still due next tick does not wake it twice within the queue's window."""
+    """Send deejaytools-worker-cog one message when a song is due for a step
+    or a build, deduplicated on the step and song, so a song still due next
+    tick does not wake it twice within the queue's window."""
     song_id = await next_due(db)
     if song_id is not None:
         await worker_queue.send_async(
@@ -145,13 +139,11 @@ async def _wake_worker(
 
 async def run_tick() -> None:
     """One scheduler pass: session work, feedback email retries, the change
-    feed, event purchases, song builds, Drive jobs, song lengths, then, when due, the event folder sweep. Never
-    raises.
+    feed, event purchases, then the worker's wake-ups. Never raises.
 
     The parts fail independently, in separate try blocks: a persistent
-    session-side failure must not stop the Drive queue draining, nor the
-    reverse. Each step gets its own fresh session. Without Drive
-    credentials the Drive half is skipped, not failed.
+    failure in one must not stop the others. Each step gets its own fresh
+    session.
     """
     maker = _session_factory()
     try:
@@ -253,161 +245,75 @@ async def run_tick() -> None:
     else:
         notifications.clear_fault("scheduler.event_purchase_emails")
 
-    if not drive.drive_configured():
-        # Without Drive credentials every build and Drive job would fail and
-        # burn its retries, so they wait until Drive is configured instead.
-        global _drive_skip_logged
-        if not _drive_skip_logged:
-            _drive_skip_logged = True
-            logger.warning(
-                with_log_prefix(
-                    LOG_WARNING,
-                    "drive_work_skipped: Google Drive is not configured; song "
-                    "builds and Drive jobs stay queued",
-                )
-            )
-        return
+    await _wake_for(
+        "song_builds",
+        "song builds",
+        lambda db: _wake_worker(db, song_builds.next_due_song, worker_queue.SONG_BUILD),
+    )
+    await _wake_for("drive_jobs", "drive jobs", _wake_for_drive_job)
+    await _wake_for(
+        "song_lengths",
+        "song lengths",
+        lambda db: _wake_worker(
+            db, song_lengths.next_due_song, worker_queue.SONG_LENGTH
+        ),
+    )
+    await _wake_for(
+        "audio_checks",
+        "audio checks",
+        lambda db: _wake_worker(
+            db, audio_checks.next_due_song, worker_queue.AUDIO_CHECK
+        ),
+    )
+    await _wake_for(
+        "song_waveforms",
+        "song waveforms",
+        lambda db: _wake_worker(
+            db, song_waveforms.next_due_song, worker_queue.WAVEFORM
+        ),
+    )
 
-    try:
-        # Song builds first: a finished build queues its event copies,
-        # which the Drive pass below can then run in the same tick.
-        async with maker() as db:
-            if get_settings().WORKER_SONG_BUILDS:
-                await _wake_worker(
-                    db, song_builds.next_due_song, worker_queue.SONG_BUILD
-                )
-            else:
-                await song_builds.process_song_uploads(db)
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(with_log_prefix(LOG_FAILURE, f"song_builds_tick_failed: {exc!r}"))
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "song_builds")
-            event_id = sentry_sdk.capture_exception(exc)
-        notifications.report_fault_once(
-            "scheduler.song_builds", "scheduler · song builds", exc, event_id=event_id
-        )
-    else:
-        notifications.clear_fault("scheduler.song_builds")
-
-    try:
-        async with maker() as db:
-            await drive_jobs.process_drive_jobs(db)
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(with_log_prefix(LOG_FAILURE, f"drive_jobs_tick_failed: {exc!r}"))
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "drive_jobs")
-            event_id = sentry_sdk.capture_exception(exc)
-        notifications.report_fault_once(
-            "scheduler.drive_jobs", "scheduler · drive jobs", exc, event_id=event_id
-        )
-    else:
-        notifications.clear_fault("scheduler.drive_jobs")
-
-    try:
-        # After the builds: a song built this tick is measured now.
-        async with maker() as db:
-            if get_settings().WORKER_SONG_LENGTHS:
-                await _wake_worker(
-                    db, song_lengths.next_due_song, worker_queue.SONG_LENGTH
-                )
-            else:
-                await song_lengths.measure_song_lengths(db)
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(with_log_prefix(LOG_FAILURE, f"song_lengths_tick_failed: {exc!r}"))
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "song_lengths")
-            event_id = sentry_sdk.capture_exception(exc)
-        notifications.report_fault_once(
-            "scheduler.song_lengths", "scheduler · song lengths", exc, event_id=event_id
-        )
-    else:
-        notifications.clear_fault("scheduler.song_lengths")
-
-    try:
-        # After the lengths: one song's audio check (ADR-0019).
-        async with maker() as db:
-            if get_settings().WORKER_AUDIO_CHECKS:
-                await _wake_worker(
-                    db, audio_checks.next_due_song, worker_queue.AUDIO_CHECK
-                )
-            else:
-                await audio_checks.check_songs(db)
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(with_log_prefix(LOG_FAILURE, f"audio_checks_tick_failed: {exc!r}"))
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "audio_checks")
-            event_id = sentry_sdk.capture_exception(exc)
-        notifications.report_fault_once(
-            "scheduler.audio_checks", "scheduler · audio checks", exc, event_id=event_id
-        )
-    else:
-        notifications.clear_fault("scheduler.audio_checks")
-
-    try:
-        # After the checks: a song checked this tick has its waveform already.
-        async with maker() as db:
-            if get_settings().WORKER_WAVEFORMS:
-                await _wake_worker(
-                    db, song_waveforms.next_due_song, worker_queue.WAVEFORM
-                )
-            else:
-                await song_waveforms.backfill_waveforms(db)
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(
-            with_log_prefix(LOG_FAILURE, f"song_waveforms_tick_failed: {exc!r}")
-        )
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level("error")
-            scope.set_tag("subsystem", "song_waveforms")
-            event_id = sentry_sdk.capture_exception(exc)
-        notifications.report_fault_once(
-            "scheduler.song_waveforms",
-            "scheduler · song waveforms",
-            exc,
-            event_id=event_id,
-        )
-    else:
-        notifications.clear_fault("scheduler.song_waveforms")
-
-    if not _event_folder_sweep_due():
-        return
-    if get_settings().WORKER_FOLDER_SWEEP:
-        # Handed to deejaytools-worker-cog (ADR-0020): wake it instead. It
-        # claims the sweep through /v1/worker/folder-sweep/claim.
+    if _event_folder_sweep_due():
+        # The worker claims the sweep through /v1/worker/folder-sweep/claim.
         await worker_queue.send_async(
             worker_queue.folder_sweep_message(), f"folder-sweep-{int(time.time())}"
         )
-        return
-    try:
-        # After the jobs: trash jobs for a deleted event's copies empty its
-        # folder first. A folder they have not emptied yet waits for a later
-        # sweep.
-        async with maker() as db:
-            trashed = await drive_jobs.sweep_event_folders(
-                db, limit=EVENT_FOLDER_SWEEP_LIMIT
-            )
-        if len(trashed) >= EVENT_FOLDER_SWEEP_LIMIT:
-            _event_folder_sweep_backlog()
-    except Exception as exc:  # noqa: BLE001 - logged and reported
-        logger.error(
-            with_log_prefix(LOG_FAILURE, f"event_folder_sweep_failed: {exc!r}")
+
+
+async def _wake_for_drive_job(db: AsyncSession) -> None:
+    """Wake the worker when a Drive job is due: a retry whose backoff ran
+    out, a job whose lease did, or a new one whose own wake-up was not sent.
+    A job not tried yet is deduplicated as its enqueue's message is (its
+    id), a retry on its id and attempts."""
+    due = await drive_jobs.next_due_job(db)
+    if due is not None:
+        kind, job_id, attempts = due
+        await worker_queue.send_async(
+            worker_queue.drive_job_message(kind, job_id),
+            job_id if attempts == 0 else f"{job_id}-{attempts}",
         )
+
+
+async def _wake_for(
+    subsystem: str, label: str, wake: Callable[[AsyncSession], Awaitable[None]]
+) -> None:
+    """Run one wake-up in its own session, isolated and reported like every
+    other step: a failure is logged, captured and posted once per run of
+    failures."""
+    try:
+        async with _session_factory()() as db:
+            await wake(db)
+    except Exception as exc:  # noqa: BLE001 - logged and reported
+        logger.error(with_log_prefix(LOG_FAILURE, f"{subsystem}_tick_failed: {exc!r}"))
         with sentry_sdk.new_scope() as scope:
             scope.set_level("error")
-            scope.set_tag("subsystem", "drive_folders")
+            scope.set_tag("subsystem", subsystem)
             event_id = sentry_sdk.capture_exception(exc)
         notifications.report_fault_once(
-            "scheduler.event_folders",
-            "scheduler · event folder sweep",
-            exc,
-            event_id=event_id,
+            f"scheduler.{subsystem}", f"scheduler · {label}", exc, event_id=event_id
         )
     else:
-        notifications.clear_fault("scheduler.event_folders")
+        notifications.clear_fault(f"scheduler.{subsystem}")
 
 
 def scheduler_enabled(settings: Settings) -> bool:

@@ -1,6 +1,6 @@
 """``/v1/worker/song-lengths``, ``/audio-checks`` and ``/waveforms``: the
-song steps handed to deejaytools-worker-cog, each song leased to its claim
-and recorded as the scheduler's step records it, against real Postgres
+song steps deejaytools-worker-cog runs, each song leased to its claim and
+recorded as the API's own step records it, against real Postgres
 (ADR-0020)."""
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from .conftest import TEST_DATABASE_URL, bearer
 from .content_helpers import insert_song
 
 KEY = "song-steps-worker-key"
-SWITCHES = ("WORKER_SONG_LENGTHS", "WORKER_AUDIO_CHECKS", "WORKER_WAVEFORMS")
 MEASURED: dict[str, Any] = {
     "extension": "wav",
     "codec": "pcm_s24le",
@@ -55,11 +54,8 @@ MEASURED: dict[str, Any] = {
 
 @pytest.fixture
 def headers(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The worker's key configured, the song step switches on; its header."""
-    settings = get_settings()
-    monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    for switch in SWITCHES:
-        monkeypatch.setattr(settings, switch, True)
+    """The worker's key configured; its header."""
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
     return bearer(KEY)
 
 
@@ -119,42 +115,6 @@ async def _claim(
 async def _leases(db: asyncpg.Connection) -> list[str]:
     rows = await db.fetch("SELECT name FROM worker_leases ORDER BY name")
     return [r["name"] for r in rows]
-
-
-# --- switches ---------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("switch", "path", "result"),
-    [
-        ("WORKER_SONG_LENGTHS", "song-lengths", {"duration_ms": 1000}),
-        ("WORKER_AUDIO_CHECKS", "audio-checks", MEASURED),
-        (
-            "WORKER_WAVEFORMS",
-            "waveforms",
-            {"waveform_peaks": [0.5], "waveform_rms": [0.3]},
-        ),
-    ],
-)
-async def test_a_step_whose_switch_is_off_is_not_handed_over(
-    client: httpx.AsyncClient,
-    headers: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    switch: str,
-    path: str,
-    result: dict[str, Any],
-) -> None:
-    monkeypatch.setattr(get_settings(), switch, False)
-    for suffix, body in [
-        ("claim", None),
-        ("claim-1/complete", result),
-        ("claim-1/fail", {"error": "x"}),
-    ]:
-        res = await client.post(
-            f"/v1/worker/{path}/{suffix}", headers=headers, json=body
-        )
-        assert res.status_code == 409, (suffix, res.text)
-        assert res.json()["error"]["code"] == "NOT_HANDED_TO_WORKER"
 
 
 async def test_the_song_steps_need_the_workers_key(client: httpx.AsyncClient) -> None:

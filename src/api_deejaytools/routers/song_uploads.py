@@ -2,8 +2,8 @@
 
 Chunks are staged on local disk; the final chunk is checked, assembled and
 turned into a song row, which is returned at once with its Drive fields
-null. The build (tag, Drive upload, record) then runs in the background from
-durable staging (``services/song_builds/``).
+null. deejaytools-worker-cog then builds it (tag, Drive upload, record) from
+durable staging (``services/song_builds/``, ADR-0020).
 
 The body is ``multipart/form-data`` with no zod schema: fields are read and
 checked by hand, in the order and with the messages docs/API.md lists.
@@ -36,7 +36,6 @@ from starlette.datastructures import UploadFile
 
 from ..auth import Caller, authorize_delegation, require_scope
 from ..clock import now_ms
-from ..config import get_settings
 from ..database import get_db_session
 from ..domain import DIVISIONS, OTHER_DIVISION, song_entity_key
 from ..errors import (
@@ -793,15 +792,12 @@ async def _upload_chunk(
         },
     )
 
-    if get_settings().WORKER_SONG_BUILDS:
-        # Handed to deejaytools-worker-cog (ADR-0020): the staged row is the
-        # build, and the message only wakes the worker to claim it.
-        worker_queue.send_in_background(
-            worker_queue.song_message(worker_queue.SONG_BUILD, song.id),
-            f"song-build-{song.id}",
-        )
-    else:
-        song_builds.start_build(song.id)
+    # deejaytools-worker-cog builds it (ADR-0020): the staged row is the
+    # build, and the message only wakes the worker to claim it.
+    worker_queue.send_in_background(
+        worker_queue.song_message(worker_queue.SONG_BUILD, song.id),
+        f"song-build-{song.id}",
+    )
     # Partner names are null in this answer whatever the partner.
     answer: dict[str, Any] = {
         "received": True,

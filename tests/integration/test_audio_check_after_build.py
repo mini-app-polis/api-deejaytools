@@ -43,6 +43,9 @@ if shutil.which("ffmpeg") is None:
         pytest.fail("CI must install ffmpeg (system-packages)", pytrace=False)
     pytest.skip("ffmpeg is not installed", allow_module_level=True)
 
+# An upload is built here, by the API's own build (conftest.builds_here).
+pytestmark = pytest.mark.usefixtures("builds_here")
+
 UPLOAD_URL = "/v1/songs/upload/chunk"
 
 

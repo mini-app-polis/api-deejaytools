@@ -247,6 +247,7 @@ async def test_an_other_upload_is_named_and_tagged_by_its_typed_division(
     person: Callable[..., Any],
     db: asyncpg.Connection,
     fake_drive: FakeDrive,  # noqa: F811 - the fixture
+    builds_here: None,
 ) -> None:
     alice = await person("alice")
 

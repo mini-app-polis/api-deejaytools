@@ -30,6 +30,9 @@ from .test_song_uploads import (
     fake_drive,  # noqa: F401 - fixture
 )
 
+# An upload is built here, by the API's own build (conftest.builds_here).
+pytestmark = pytest.mark.usefixtures("builds_here")
+
 
 async def _by_title(posts: Posts) -> dict[str, list[str]]:
     return {e["title"]: e["description"].split("\n") for e in await posts.changes()}

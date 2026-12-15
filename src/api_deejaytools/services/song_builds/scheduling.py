@@ -1,6 +1,7 @@
-"""Starting builds in the background: right after an upload, and on each
-scheduler tick for builds that are due or whose lease ran out, at most
-``MAX_IN_FLIGHT`` at once in this process.
+"""Which build is due next (``next_due_song``, what the scheduler wakes
+deejaytools-worker-cog for), and the API's own background builds
+(``start_build``, ``process_song_uploads``), which nothing starts: every
+build is the worker's.
 """
 
 from __future__ import annotations
@@ -16,10 +17,10 @@ from .claims import LEASE_MS
 from .pipeline import build_song
 
 SWEEP_LIMIT = 5
-"""Builds the scheduler starts per tick."""
+"""Builds one ``process_song_uploads`` starts."""
 
 MAX_IN_FLIGHT = 8
-"""Builds the scheduler lets run at once in this process (each holds its
+"""Builds that run at once in this process (each holds its
 file in memory)."""
 
 _in_flight: set[asyncio.Task[bool]] = set()
@@ -28,7 +29,8 @@ _in_flight: set[asyncio.Task[bool]] = set()
 def start_build(song_id: str) -> None:
     """Run a build in the background, after the upload's response is sent.
 
-    The scheduler resumes it if this process dies first.
+    A build cut off by this process dying is due again once its lease runs
+    out.
     """
     task = asyncio.ensure_future(build_song(song_id))
     _in_flight.add(task)
@@ -74,14 +76,14 @@ async def due_builds(db: AsyncSession, limit: int) -> list[str]:
 
 async def next_due_song(db: AsyncSession) -> str | None:
     """The song whose build is due first, or None: what the scheduler wakes
-    deejaytools-worker-cog for while ``WORKER_SONG_BUILDS`` is on."""
+    deejaytools-worker-cog for."""
     ids = await due_builds(db, 1)
     return ids[0] if ids else None
 
 
 async def process_song_uploads(db: AsyncSession) -> int:
     """Start builds that are due or whose lease ran out, in the background.
-    Returns how many were started. Called by the scheduler each tick.
+    Returns how many were started.
 
     Not awaited: a build can take minutes (a large file, a slow Drive), and
     the tick (and ``/internal/tick``) must not wait on it. At most

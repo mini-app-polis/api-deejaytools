@@ -6,11 +6,10 @@ message only wakes the worker: the row is the job. So a send is best
 effort, and a failed or skipped one leaves the work for the worker's next
 claim, never lost.
 
-Which work is the worker's is decided per job type by a switch, off unless
-set (``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``, ``WORKER_SONG_LENGTHS``,
-``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS``, ``WORKER_SONG_BUILDS``). ``WORKER_KINDS`` are
-the Drive job kinds ``WORKER_DRIVE_JOBS`` hands over; a kind joins it once
-its runner is split into what the worker does and what the API records.
+The worker runs song builds, the Drive jobs of every kind in
+``WORKER_KINDS``, song lengths, audio checks, the waveform backfill and the
+deleted-event folder sweep; the scheduler only wakes it
+(``services.scheduler``).
 
 Every message is the fleet's queue envelope, ``{type, version, payload}``,
 in one message group (the queue is FIFO with one group), deduplicated on the
@@ -49,7 +48,7 @@ WORKER_KINDS: frozenset[str] = frozenset(
         "place_event_fx",
     }
 )
-"""The Drive job kinds ``WORKER_DRIVE_JOBS`` hands to the worker."""
+"""The Drive job kinds the worker runs: every kind."""
 
 MESSAGE_GROUP = "deejaytools-worker"
 MESSAGE_VERSION = 1
@@ -70,12 +69,6 @@ QUEUE_NAME = "deejaytools-worker-jobs.fifo"
 _client: Any = None
 _unset_logged = False
 _pending: set[asyncio.Task[bool]] = set()
-
-
-def worker_kinds(settings: Settings | None = None) -> frozenset[str]:
-    """The Drive job kinds the worker runs now: none while the switch is off."""
-    settings = settings or get_settings()
-    return WORKER_KINDS if settings.WORKER_DRIVE_JOBS else frozenset()
 
 
 def drive_job_message(kind: str, job_id: str) -> dict[str, Any]:

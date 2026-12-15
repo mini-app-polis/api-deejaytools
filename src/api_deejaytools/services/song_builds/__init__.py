@@ -6,14 +6,15 @@ rule, the tag contents, the sharing, the re-queued event copies and the
 audio check. The modules: ``naming`` (the filename and title), ``claims``
 (a build's claim and lease on its upload row), ``pipeline`` (the build),
 ``completion`` (recording a built song and checking its audio),
-``failure`` (deleting or retrying a failed one), ``scheduling``
-(starting builds in the background) and ``worker`` (the build handed to
-deejaytools-worker-cog while ``WORKER_SONG_BUILDS`` is on, ADR-0020). The
-build is durable:
+``failure`` (deleting or retrying a failed one), ``scheduling`` (the
+build due next, and the API's own background builds, which nothing starts)
+and ``worker`` (the build deejaytools-worker-cog runs, ADR-0020). The build
+is durable:
 
 - **A restart mid-build** does not leave a song with no file and nothing
   to sweep it. The bytes wait in ``song_uploads`` (migration 003), and the
-  scheduler resumes any build that is due or whose lease ran out.
+  scheduler wakes the worker for any build that is due or whose lease ran
+  out.
 - **A failed build of a song already submitted or checked in** is retried
   with backoff instead of leaving the song without a file. Its row cannot
   be deleted (foreign keys), and it does not need to be.

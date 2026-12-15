@@ -1,5 +1,7 @@
-"""Processing the ``drive_jobs`` queue: the batch the scheduler runs once
-per tick (``process_drive_jobs``).
+"""Processing the ``drive_jobs`` queue: deejaytools-worker-cog's claim,
+completion and failure (``claim_worker_job``, ``complete_worker_job``,
+``fail_worker_job``), and the API's own runners (``process_drive_jobs``),
+which nothing schedules: every kind is the worker's.
 
 Expired leases are reclaimed, due jobs are claimed with ``FOR UPDATE SKIP
 LOCKED``, each job is run by its kind's runner, and each outcome is recorded
@@ -26,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...clock import now_ms
 from ...models import DriveJob
-from .. import notifications, worker_queue
+from .. import notifications
 from .copy_jobs import (
     _run_copy_job,
     _run_move_job,
@@ -101,9 +103,8 @@ RESULT_KINDS: frozenset[str] = frozenset(
 # Raw SQL on purpose: the claim is one statement that picks a batch with
 # FOR UPDATE SKIP LOCKED and returns whole rows, so concurrent passes take
 # disjoint batches. The ORM can spell the parts, but not more plainly than this.
-# The scheduler's claim leaves out the kinds handed to the worker
-# (``:excluded``, empty while WORKER_DRIVE_JOBS is off); the worker's claim
-# takes only those kinds (``:kinds``).
+# ``process_drive_jobs`` claims any kind but ``:excluded``; the worker's claim
+# takes only its kinds (``:kinds``).
 _CLAIM_TEMPLATE = """
     UPDATE drive_jobs SET status = 'running', updated_at = :now
     WHERE id IN (
@@ -334,6 +335,29 @@ async def _safe_rollback(db: AsyncSession) -> None:
         pass
 
 
+async def next_due_job(db: AsyncSession) -> tuple[str, str, int] | None:
+    """``(kind, id, attempts)`` of the Drive job the worker would claim first,
+    pending and due or running past its lease; None when none is (the
+    scheduler wakes the worker for it)."""
+    now = now_ms()
+    row = (
+        await db.execute(
+            select(DriveJob.kind, DriveJob.id, DriveJob.attempts)
+            .where(
+                ((DriveJob.status == "pending") & (DriveJob.next_attempt_at <= now))
+                | (
+                    (DriveJob.status == "running")
+                    & (DriveJob.updated_at < now - LEASE_TIMEOUT_MS)
+                )
+            )
+            .order_by(DriveJob.next_attempt_at)
+            .limit(1)
+        )
+    ).first()
+    await db.commit()
+    return None if row is None else (row.kind, row.id, int(row.attempts))
+
+
 async def claim_worker_job(
     db: AsyncSession, kinds: frozenset[str]
 ) -> tuple[_Job, int, dict[str, Any] | None] | None:
@@ -341,9 +365,9 @@ async def claim_worker_job(
     time its lease runs out (epoch ms) and, for ``CONTEXT_KINDS``, what the
     worker needs to run it; None when none is due.
 
-    Expired leases are reclaimed first, as the scheduler's pass does. The
-    lease is the scheduler's (``LEASE_TIMEOUT_MS``): a job the worker holds
-    longer goes back to ``pending`` and is claimed again. A job its runner
+    Expired leases are reclaimed first. The lease is ``LEASE_TIMEOUT_MS``: a
+    job the worker holds longer goes back to ``pending`` and is claimed
+    again. A job its runner
     would do nothing for is done here, and one whose context cannot be read
     is failed as the runner's would be; the next due job is claimed instead.
     """
@@ -430,7 +454,7 @@ async def complete_worker_job(
 async def fail_worker_job(
     db: AsyncSession, job: _Job, error: str, *, refused: bool
 ) -> None:
-    """Record the worker's failure under the scheduler's rules: backoff, up to
+    """Record the worker's failure under the queue's rules: backoff, up to
     ``MAX_ATTEMPTS``, and a refused job failed at once (``DriveJobRefused``)."""
     exc: Exception = DriveJobRefused(error) if refused else RuntimeError(error)
     await _record_failure(db, job, exc)
@@ -439,7 +463,8 @@ async def fail_worker_job(
 async def process_drive_jobs(
     db: AsyncSession, limit: int = DEFAULT_BATCH_SIZE
 ) -> dict[str, int]:
-    """Drain one batch of due Drive jobs. Called once per scheduler tick.
+    """Drain one batch of due Drive jobs with the API's own runners. Nothing
+    schedules it: every kind is the worker's.
 
     Reclaims expired leases, claims up to ``limit`` due jobs with ``FOR UPDATE
     SKIP LOCKED``, runs them in sequence, and records each outcome with a
@@ -461,8 +486,7 @@ async def process_drive_jobs(
         )
 
     try:
-        # The kinds handed to the worker are its own to claim.
-        jobs = await _claim_jobs(db, limit, now, worker_queue.worker_kinds())
+        jobs = await _claim_jobs(db, limit, now)
     except Exception as exc:  # noqa: BLE001 - the queue is not draining: report
         await _safe_rollback(db)
         logger.error(with_log_prefix(LOG_FAILURE, f"drive_jobs_claim_failed: {exc!r}"))

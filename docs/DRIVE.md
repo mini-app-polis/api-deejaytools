@@ -5,12 +5,18 @@ put it there, with different failure models:
 
 | Path | Trigger | Runs | On failure |
 |------|---------|------|------------|
-| **Upload pipeline** | Final chunk of `POST /v1/songs/upload/chunk` | Background task after the response is sent, its bytes staged in `song_uploads`; the scheduler resumes it after a restart ([ADR-0001](decisions/ADR-0001-durable-song-builds.md)) | Retried with backoff, `failed` after 10 attempts; a song nothing references yet is hard-deleted instead, and the user retries the upload |
-| **`drive_jobs` queue** | Event submission created, moved to another division by an admin, removed, or cascaded away; song or managed partnership deleted; admin backfill; an event's DJs, Routines staff and event managers granted, revoked or moved to a new folder; a partner set on a built song | Scheduler tick (`run_tick()` → `process_drive_jobs()`) | Rescheduled with backoff; `failed` after 10 attempts; admin retry endpoint |
+| **Upload pipeline** | Final chunk of `POST /v1/songs/upload/chunk` | deejaytools-worker-cog, woken after the response is sent, its bytes staged in `song_uploads`; the scheduler wakes it again for a build that is due or whose lease ran out ([ADR-0001](decisions/ADR-0001-durable-song-builds.md), [ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)) | Retried with backoff, `failed` after 10 attempts; a song nothing references yet is hard-deleted instead, and the user retries the upload |
+| **`drive_jobs` queue** | Event submission created, moved to another division by an admin, removed, or cascaded away; song or managed partnership deleted; admin backfill; an event's DJs, Routines staff and event managers granted, revoked or moved to a new folder; a partner set on a built song | deejaytools-worker-cog, woken when the job is added and by the scheduler when one is due ([Handed to deejaytools-worker-cog](#handed-to-deejaytools-worker-cog)) | Rescheduled with backoff; `failed` after 10 attempts; admin retry endpoint |
 
-The scheduler also reads each song's length from its file
+The worker also reads each song's length from its file
 ([Song lengths](#song-lengths)) and trashes the folders of deleted events once
-they are empty ([Event folder sweep](#event-folder-sweep)).
+they are empty ([Event folder sweep](#event-folder-sweep)). The scheduler runs
+none of this work; it only wakes the worker.
+
+The build steps and the per-kind behaviour below are what the API records
+around the worker's Drive calls, and what the API's own build
+(`song_builds.build_song`) and runners (`process_drive_jobs`) do; nothing
+schedules those.
 
 Source: [`services/drive.py`](../src/api_deejaytools/services/drive.py),
 [`services/drive_jobs/`](../src/api_deejaytools/services/drive_jobs/),
@@ -176,10 +182,8 @@ except the `500 CHUNK_ERROR` return when the directory can't be listed.
 
 [`services/song_builds/`](../src/api_deejaytools/services/song_builds/).
 A build claims its `song_uploads` row with a fresh `claim_id`, renews a
-10-minute lease every minute while it runs, and is taken over by the
-scheduler if it stops renewing; a build that lost its claim stops without
-writing anything. The scheduler starts due builds each tick, at most 8 at
-once per process.
+10-minute lease every minute while it runs, and is claimed again if it stops
+renewing; a build that lost its claim stops without writing anything.
 
 1. Load the effective user. If the song has a managed partnership, load it
    (must belong to the user, else throw). Otherwise load the partner, if any.
@@ -261,11 +265,11 @@ once per process.
 11. **Audio check:** the song is checked against the music standard at once
     ([AUDIO-CHECKS.md](./AUDIO-CHECKS.md) "When songs are checked"), from the
     tagged bytes step 7 uploaded; a build that reused a file already in Drive
-    downloads it. The same check as the scheduler's, under the song's check
-    lock, so it is made once if the scheduler reaches the song too, and it
+    downloads it. The same check as the worker's, under the song's check
+    lock, so it is made once if the worker reaches the song too, and it
     counts against nobody's daily checks. It never fails the build: a failure
     logs `audio_check_after_build_failed`, goes to Sentry
-    (`subsystem: "audio_checks"`), and leaves the song for the scheduler.
+    (`subsystem: "audio_checks"`), and leaves the song for the worker.
 
 **Failure:** a failure in steps 1–9 is handled by what references the song.
 A song nothing references yet (no submission, no check-in) is hard-deleted,
@@ -275,11 +279,10 @@ retried with the drive-job backoff and marked `failed` after 10 attempts
 (`song_build_exhausted`, reported to Sentry); [OPERATIONS.md](./OPERATIONS.md)
 says how to put it back in the queue.
 
-**Handed to the worker.** With `WORKER_SONG_BUILDS` on
-([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)), an upload
-starts no build here: it wakes deejaytools-worker-cog
-(`deejaytools.song-build`), and the tick starts none either, waking the
-worker when a build is due instead
+**Run by the worker.** deejaytools-worker-cog builds every upload
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)): an upload
+wakes it (`deejaytools.song-build`), and the tick wakes it when a build is
+due
 ([`services/song_builds/worker.py`](../src/api_deejaytools/services/song_builds/worker.py)).
 The build keeps its row, claim, lease and retries here (ADR-0001):
 
@@ -298,13 +301,9 @@ The build keeps its row, claim, lease and retries here (ADR-0001):
   the lease (`POST …/renew`) while it works, as the build renews its own.
 - The worker shares the file (step 8) and completes (`POST …/complete`, with
   the length it read): steps 9–10 run here as for a build. Step 11 is left
-  to the scheduler's audio check step, which reaches the song on its next
-  tick. A failure (`POST …/fail`) is handled as above, the recorded file
-  kept for the retry.
-
-Off (the default), builds run here as above. Turning it off with builds
-held by the worker: each is taken over by the tick when its lease runs out,
-reusing any file the worker recorded.
+  to the worker's audio check, which the tick wakes it for. A failure
+  (`POST …/fail`) is handled as above, the recorded file kept for the
+  retry.
 
 ---
 
@@ -439,7 +438,7 @@ A new job is inserted with `status = 'pending'`, `attempts = 0`,
 | From | To | Trigger | Other changes |
 |------|----|---------|---------------|
 | — | `pending` | Enqueue | `attempts = 0`, due now |
-| `pending` | `running` | Claimed by a tick (`next_attempt_at <= now`) | `updated_at = now` (starts the lease) |
+| `pending` | `running` | Claimed (`next_attempt_at <= now`) | `updated_at = now` (starts the lease) |
 | `running` | `done` | Job succeeded | `last_error = null` |
 | `running` | `pending` | Job threw, `attempts + 1 < 10` | `attempts += 1`, `last_error`, `next_attempt_at = now + backoff` |
 | `running` | `failed` | Job threw, `attempts + 1 >= 10` | as above; reported to Sentry |
@@ -449,13 +448,11 @@ A new job is inserted with `status = 'pending'`, `attempts = 0`,
 
 `done` and `failed` are terminal for the processor. Rows are never deleted.
 
-### Processing (`process_drive_jobs`, once per tick)
+### Processing (`process_drive_jobs`)
 
-The scheduler runs a tick at startup and then every `TICK_INTERVAL_MS` (default
-30 s), skipping a tick while the previous one is still running; `DISABLE_SCHEDULER=1`
-turns it off, and `GET /internal/tick` runs the same pass on demand. Each tick runs
-session work first, then Drive work, in separate `try` blocks: a failure in one never
-stops the other.
+The worker's claim, completion and failure (below) use this claim, lease,
+backoff and attempt limit. `process_drive_jobs` is the API's own batch, which
+nothing schedules.
 
 `process_drive_jobs` catches errors from reclaim, claim, each job's own work
 and each status update. A database error in the **success** update is handled
@@ -467,7 +464,7 @@ the lease reclaims it; the rest of the batch goes on.
 1. **Reclaim:** `UPDATE … SET status='pending', updated_at=now WHERE
    status='running' AND updated_at < now − 10 min`. `attempts` is **not**
    incremented (the job never got a real try). Logs `drive_jobs_reclaimed` (warn)
-   when any rows move. A reclaim error is logged and the tick continues.
+   when any rows move. A reclaim error is logged and the batch continues.
 2. **Claim** up to **10** due jobs atomically:
 
    ```sql
@@ -643,18 +640,15 @@ Drive errors propagate, so the job retries; every step is safe to repeat.
 
 ### Handed to deejaytools-worker-cog
 
-With `WORKER_DRIVE_JOBS` on, the kinds in `WORKER_KINDS`
-(`services/worker_queue.py`) are the worker's
-([ADR-0020](./decisions/ADR-0020-deejaytools-worker-hand-off.md)): the
-scheduler's claim leaves them out, and the worker claims them through
+Every kind is in `WORKER_KINDS` (`services/worker_queue.py`): the worker's
+([ADR-0020](./decisions/ADR-0020-deejaytools-worker-hand-off.md)). The worker
+claims them through
 [`/v1/worker/drive-jobs`](./API.md#routersworkerpy--v1worker-machine-only)
-with the same claim, lease, backoff and attempt limit, does the Drive call
-itself and reports the outcome. A kind whose runner reads or writes the
-database around its Drive calls joins `WORKER_KINDS` once its runner is split
-into what the worker does and what the API records (ADR-0020, "Per kind
-group"). `trash` is handed over as it is; `copy`, `rename` and `move` are split
-(`services/drive_jobs/copy_jobs.py`), and so are the share kinds and the FX
-kinds (below):
+with the claim, lease, backoff and attempt limit above, does the Drive call
+itself and reports the outcome. `trash` needs nothing else; for `copy`,
+`rename` and `move` (`services/drive_jobs/copy_jobs.py`), the share kinds and
+the FX kinds (below) the claim and the completion carry what the worker
+needs and what the API records:
 
 - **The claim** reads the submission as the runner does and hands the worker
   a `context` with what the runner would pass to Drive: for `copy`, the song's
@@ -754,12 +748,13 @@ the worker's.
   with the claim's `source_file_id` (`record_worker_event_fx`). A file that
   lost is queued as a `trash` job rather than deleted by the API.
 
-A job of a worker kind added while the switch is on also sends one message to
-the worker's queue once its transaction commits (`add_drive_job`). The message
-only wakes the worker; the row is the job, so a send that fails, or no
-`DEEJAYTOOLS_WORKER_QUEUE_URL`, leaves it for the worker's next claim.
-Switching off hands the kinds back: the next tick's claim takes them again,
-and a job the worker held goes back to `pending` when its lease runs out.
+A job added sends one message to the worker's queue once its transaction
+commits (`add_drive_job`), deduplicated on its id. The message only wakes the
+worker; the row is the job. Each tick also wakes the worker for the job due
+first, if any (`next_due_job`): a retry whose backoff ran out, a job whose
+lease ran out, or one whose own message was never sent (a failed send, or no
+`DEEJAYTOOLS_WORKER_QUEUE_URL`). A job the worker held goes back to
+`pending` when its lease runs out.
 
 ---
 
@@ -853,26 +848,22 @@ may use.
 **At upload.** The build reads the length from the uploaded bytes before it
 tags them, and records it with the Drive file. A build that finds its file
 already in Drive (resuming after a crash) never loads the bytes, and some
-files' headers give no length; those songs are left to the scheduler.
+files' headers give no length; those songs are measured after.
 
-**After.** Not a job: the scheduler measures up to `LENGTH_BATCH` songs (2) on
-every tick, after the Drive jobs, and only when Drive is configured. A song is
-measured once it has a Drive file, is not deleted and has no length: those
-never tried first, oldest first. That clears the songs uploaded before lengths
-were kept as a backlog, two a tick, and picks up the builds above within a
-tick. Each is a whole-file download inside the tick, hence the small batch.
+**After.** Not a job: deejaytools-worker-cog measures them, one song at a
+time, woken by the tick when a song is due. A song is due once it has a Drive
+file, is not deleted and has no length: those never tried first, oldest
+first.
 
-**Failures.** A file Drive refuses, or whose headers give no length, logs
-`song_length_download_failed` or `song_length_unreadable` and is stamped as
+**Failures.** A file the worker cannot download, or whose headers give no
+length, is reported as failed (`song_length_worker_failed`) and stamped as
 tried (`duration_checked_at`). It is tried again a day later
 (`RETRY_AFTER_MS`), behind every song not tried yet, so it never holds up the
-rest. Its length stays `null`, and staff see none. A failure of the step
-itself is `scheduler · song lengths` in the errors channel.
+rest. Its length stays `null`, and staff see none. A failure to find the
+song due is `scheduler · song lengths` in the errors channel.
 
-**Handed to the worker.** With `WORKER_SONG_LENGTHS` on, the tick measures
-none: when a song is due it wakes deejaytools-worker-cog, which claims the
-song, reads its length and reports it, and the API stores it as the tick
-does (docs/AUDIO-CHECKS.md "Handed to deejaytools-worker-cog").
+The worker claims the song, reads its length and reports it, and the API
+stores it (docs/AUDIO-CHECKS.md "Handed to deejaytools-worker-cog").
 
 ---
 
@@ -905,36 +896,22 @@ A file another account put in the folder (a DJ's VirtualDJ files, say) counts
 like any other, so that folder is kept.
 
 **When.** Not a job: a deleted event leaves no row to hang one on, and the
-sweep has to wait for the copies' `trash` jobs anyway. The scheduler runs it on
-the first tick and then on the first tick an hour or more after the last sweep
-began (`EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`), after the Drive jobs of that tick,
-and only when Drive is configured. `GET /internal/tick` runs the same pass, so
-the same hourly limit applies. It never runs on a request path. One sweep
-trashes at most `EVENT_FOLDER_SWEEP_LIMIT` folders (3): each takes a few
-seconds of Drive calls, and the sweep runs inside the tick, so a large backlog
-in one go would hold up Drive jobs and queue fills. A sweep that stops at the
-limit makes the next one due after `EVENT_FOLDER_SWEEP_BACKLOG_SECONDS` (60)
-rather than the hour, so a backlog clears a few folders a minute. A folder whose
-copies are still waiting on their `trash` jobs is left for a later sweep.
+sweep has to wait for the copies' `trash` jobs anyway. deejaytools-worker-cog
+runs it ([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)). The
+scheduler wakes it on the first tick and then on the first tick an hour or
+more after the last wake-up (`EVENT_FOLDER_SWEEP_INTERVAL_SECONDS`);
+`GET /internal/tick` runs the same pass, so the same hourly limit applies. One
+sweep trashes at most `EVENT_FOLDER_SWEEP_LIMIT` folders (3), each a few
+seconds of Drive calls. A sweep that stops at the limit makes the next one due
+after `EVENT_FOLDER_SWEEP_BACKLOG_SECONDS` (60) rather than the hour, so a
+backlog clears a few folders a minute. A folder whose copies are still waiting
+on their `trash` jobs is left for a later sweep.
 
-**Order.** Drive is listed first, then the events are read, so a folder made
-for an event created meanwhile is matched to it. Each candidate is checked for
-files just before it is trashed.
-
-**Reporting.** Each trashed folder logs `drive_event_folder_trashed` with its id,
-path and number of subfolders; every sweep logs `drive_event_folders_swept` with
-how many event folders it saw and how many it trashed, and returns what it
-trashed. A Drive error ends the sweep, logs `event_folder_sweep_failed`, goes to
-Sentry (tag `subsystem=drive_folders`) and is posted to Discord once per run of
-failures; the next sweep starts over. Several replicas sweeping at once is
-harmless: trashing a folder twice changes nothing.
-
-**Handed to the worker.** With `WORKER_FOLDER_SWEEP` on, a due sweep sends the
-worker a message instead of running in the tick. The worker claims the sweep
+**The worker's sweep.** It claims the sweep
 ([`/v1/worker/folder-sweep/claim`](./API.md#routersworkerpy--v1worker-machine-only)),
 with a lease kept in `worker_leases` so only one sweep runs at a time, and is
-given the folders to keep (every event's) and the limit. It lists Drive, trashes
-under the same rule and reports how many it trashed; a sweep at its limit brings
-the next one forward, as here. The events are read before Drive is listed, the
-other way round from the tick's sweep, so the empty folder of an event created
-during a sweep may be trashed; the event's next copy or share makes it again.
+given the folders to keep (every event's) and the limit. It lists Drive,
+trashes under the rule above and reports how many it trashed. The events are
+read before Drive is listed, so the empty folder of an event created during a
+sweep may be trashed; the event's next copy or share makes it again.
+Trashing a folder twice changes nothing.

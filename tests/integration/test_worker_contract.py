@@ -25,14 +25,6 @@ from .test_worker_song_builds import seed_song_build
 
 KEY = "contract-worker-key"
 INTERACTIONS = CONTRACT["interactions"]
-SWITCHES = (
-    "WORKER_DRIVE_JOBS",
-    "WORKER_FOLDER_SWEEP",
-    "WORKER_SONG_LENGTHS",
-    "WORKER_AUDIO_CHECKS",
-    "WORKER_WAVEFORMS",
-    "WORKER_SONG_BUILDS",
-)
 SONG_STEPS = {
     "a song to measure": (False, "song-lengths"),
     "a claimed song length": (True, "song-lengths"),
@@ -161,10 +153,6 @@ async def _given(
                 headers=bearer(KEY),
                 json={"file_id": "uploaded-file-1"},
             )
-    elif state == "switches off":
-        settings = get_settings()
-        for switch in SWITCHES:
-            setattr(settings, switch, False)
     else:
         assert state in ("nothing due", "a wrong key"), state
     return values
@@ -189,10 +177,7 @@ async def test_the_api_answers_the_interaction(
     monkeypatch: pytest.MonkeyPatch,
     interaction: dict[str, Any],
 ) -> None:
-    settings = get_settings()
-    monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    for switch in SWITCHES:
-        monkeypatch.setattr(settings, switch, True)
+    monkeypatch.setattr(get_settings(), "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
     values = await _given(interaction["given"], db, client, monkeypatch)
     key = "not-the-key" if interaction["given"] == "a wrong key" else KEY
     res = await client.request(

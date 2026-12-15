@@ -30,7 +30,6 @@ def worker_key(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The worker's key configured and Drive jobs handed over; its header."""
     settings = get_settings()
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    monkeypatch.setattr(settings, "WORKER_DRIVE_JOBS", True)
     return bearer(KEY)
 
 

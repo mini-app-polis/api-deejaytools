@@ -67,8 +67,8 @@ and shapes of [API.md](API.md) (`errors.py`).
   restart or a failure resumes the build instead of losing it. A build holds
   a lease it renews every minute and identifies itself with a `claim_id`; a
   build that stops renewing is taken over, and its later writes match
-  nothing. The tick starts due builds in the background, at most
-  `MAX_IN_FLIGHT` at once. A song already submitted or checked in is
+  nothing. deejaytools-worker-cog runs each build, woken by the upload and
+  by the tick when one is due (ADR-0020). A song already submitted or checked in is
   retried rather than lost; one nothing references still vanishes when its
   build fails ([DRIVE.md](DRIVE.md#background-build)).
 - **Drive clients are per thread** (`services/drive.py`): Drive calls run in

@@ -63,6 +63,9 @@ from .test_song_uploads import (
     fake_drive,  # noqa: F401 - fixture
 )
 
+# An upload is built here, by the API's own build (conftest.builds_here).
+pytestmark = pytest.mark.usefixtures("builds_here")
+
 ERRORS_URL = "https://discord.test/api/webhooks/1/errors"
 ACTIVITY_URL = "https://discord.test/api/webhooks/2/activity"
 
@@ -1135,7 +1138,6 @@ async def test_failing_scheduler_step_posts_once_per_run_of_failures(
 
     monkeypatch.setattr(session_tick, "tick_session_statuses", statuses)
     monkeypatch.setattr(session_tick, "fill_running_sessions", nothing)
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: False)
 
     await scheduler.run_tick()
     await scheduler.run_tick()
@@ -1160,7 +1162,6 @@ async def test_scheduler_sessions_fault_carries_its_sentry_id(
         raise RuntimeError("connection refused to 10.0.0.1")
 
     monkeypatch.setattr(session_tick, "tick_session_statuses", statuses)
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: False)
 
     await scheduler.run_tick()
     (fault,) = await discord_posts.channel(discord.CHANNEL_ERRORS)

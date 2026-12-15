@@ -7,7 +7,8 @@ Procedures for running this service.
 A build is retried with backoff and marked `failed` after 10 attempts,
 reported to Sentry as `song_build_exhausted`, with the last error in
 `song_uploads.last_error`. Once the cause is fixed (Drive credentials, a
-quota), put the rows back in the queue; the next tick picks them up:
+quota), put the rows back in the queue; the next tick wakes the worker for
+them:
 
 ```sql
 -- One song
@@ -28,19 +29,21 @@ A retried build reuses a file it already uploaded (it finds it by its
 
 ## deejaytools-worker-cog
 
-The heavy jobs move to deejaytools-worker-cog one job type at a time
-([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)). Each type
-has a switch, off unless set; off, the scheduler runs that type here exactly
-as before.
+The heavy jobs are deejaytools-worker-cog's
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)): song
+builds, every Drive job kind (`WORKER_KINDS`, `services/worker_queue.py`),
+song lengths, audio checks, the waveform backfill and the deleted-event
+folder sweep. The worker claims each through `/v1/worker/...`; the API keeps
+the rows, claims, leases and retries, and records the outcome. A song's
+recheck still runs here.
 
-| Setting | On means |
-|---------|----------|
-| `WORKER_DRIVE_JOBS` | The Drive job kinds in `WORKER_KINDS` (`services/worker_queue.py`) are the worker's: the tick's batch skips them and the worker claims them ([DRIVE.md](DRIVE.md#handed-to-deejaytools-worker-cog)) |
-| `WORKER_FOLDER_SWEEP` | A due folder sweep wakes the worker instead of running in the tick ([DRIVE.md](DRIVE.md#event-folder-sweep)) |
-| `WORKER_SONG_LENGTHS` | The tick measures no song lengths; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
-| `WORKER_AUDIO_CHECKS` | The tick checks no songs; when a song is due it wakes the worker, which claims and measures it, and the API stores the check with its AI result. A song's build still checks it right after recording it, and a recheck still runs here ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
-| `WORKER_WAVEFORMS` | The tick runs no waveform backfill; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
-| `WORKER_SONG_BUILDS` | An upload starts no build here and wakes the worker; the tick starts no builds, and wakes the worker when one is due. The worker claims the build with its own lease, and the API reserves its filename and records its file and outcome; its audio check is left to the scheduler's step ([DRIVE.md](DRIVE.md#background-build)) |
+The scheduler runs session statuses, queue fills, feedback email retries,
+the change feed and event purchases. Everything else it does is wake the
+worker: an upload and a new Drive job send their own message, and each tick
+sends one more for the build, Drive job, song length, audio check or
+waveform due first, and the folder sweep at most once an hour
+([DRIVE.md](DRIVE.md#handed-to-deejaytools-worker-cog),
+[AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)).
 
 Also read: `DEEJAYTOOLS_WORKER_COG_API_KEY` (and `_PREVIOUS` during a rotation),
 the worker's named key, without which `/v1/worker/...` refuses every call;
@@ -51,17 +54,10 @@ its known URL (`worker_queue.queue_url`), as api-kaianolevine-com does for its
 cogs; anywhere else nothing is sent (`worker_queue_unset`, logged once) and the
 worker finds its work only when it claims on its own.
 
-**Turning a type on.** Only when no event is running. Set the worker's key
-first, deploy the worker, then set the switch in the
-service's Doppler config (the sync redeploys). Watch the first jobs reach
-`done` (`GET /v1/admin/drive-jobs`).
-
-**Rolling back.** Unset the switch. The next tick runs the type here again;
-a job the worker held is reclaimed when its lease (`LEASE_TIMEOUT_MS`) runs out, and
-a held sweep or song lease simply expires (the tick does not look at song
-leases, so a held song is measured here again at once). A song build the
-worker held is taken over by the tick when its build lease (10 minutes)
-runs out, reusing any file the worker recorded.
+A job the worker held is claimed again when its lease runs out
+(`LEASE_TIMEOUT_MS` for a Drive job, 10 minutes for a song build, which
+reuses any file the worker recorded); a held sweep or song lease simply
+expires.
 
 ## Allowed origins
 
@@ -621,15 +617,10 @@ logged, and the first drop of an episode is reported to Sentry.
     `scheduler · event purchases`, `scheduler · event purchase emails`,
     `scheduler · song builds`,
     `scheduler · drive jobs`, `scheduler · song lengths`,
-    `scheduler · audio checks`, `scheduler · song waveforms`,
-    `scheduler · event folder sweep`,
-    `drive jobs · claim failed`: a scheduler step
-    failed. Posted once per run of failures: the next is posted only after
+    `scheduler · audio checks`, `scheduler · song waveforms`: a scheduler
+    step failed (for the worker's types, finding what is due to wake it
+    for). Posted once per run of failures: the next is posted only after
     the step has succeeded again.
-  - `song build · audio check`: a song's audio check right after its build
-    failed. The song is built, and the scheduler checks it later. One run
-    of failures with `scheduler · audio checks`: posted only if that is not
-    already posted, and again after the scheduler's step has succeeded.
 
   Each names the exception's type and its Sentry event id (every one of
   these is reported to Sentry, with a `subsystem` tag); nothing is

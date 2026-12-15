@@ -4,8 +4,8 @@ A song's waveform, its peaks and RMS levels, is computed when it is
 measured, in the same FFmpeg pass as its audio check
 (``audio_checks.check_song``), and stored on its ``song_audio_checks`` row.
 Songs measured before that have a row with no waveform, or peaks and no
-RMS: the scheduler redoes both for them one a tick (``backfill_waveforms``),
-from the stored file, without measuring the song again.
+RMS: deejaytools-worker-cog redoes both for them, one song at a time, from
+the stored file, without measuring the song again.
 
 This is not a check. It never calls SH Labs, never touches the check's
 measurements, AI result or ``checked_at`` (so a song's ``recheck_after``
@@ -15,10 +15,11 @@ waveform with it. A file whose waveform cannot be read is tried again a day
 later, behind every song not tried yet; one that already has peaks keeps
 them meanwhile.
 
-With ``WORKER_WAVEFORMS`` on, deejaytools-worker-cog draws them instead
-(ADR-0020): it claims a due song (``claim_waveform``, leased in
+The worker (ADR-0020) claims a due song (``claim_waveform``, leased in
 ``song_leases``), downloads and decodes it itself, and the API records what
-it drew with ``record_waveform``, as the tick does.
+it drew with ``record_waveform``. The scheduler wakes it when a song is due
+(``next_due_song``). ``backfill_waveforms`` is the API's own backfill, which
+nothing schedules.
 """
 
 from __future__ import annotations
