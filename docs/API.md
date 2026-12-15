@@ -217,9 +217,9 @@ The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-d
 
 **Auth (every route):** `Authorization: Bearer <named key>`, matching `DEEJAYTOOLS_WORKER_COG_API_KEY` (or `DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS` while a rotation overlaps), compared through `identity.apikey` (`require_machine_scope("deejaytools.worker.run")` in `auth.py`). The key names the machine; its principal (issuer `apikey`, role `deejaytools-worker`) is provisioned on first use, and every decision is audited. A Clerk session, a wrong key, or any key while `DEEJAYTOOLS_WORKER_COG_API_KEY` is unset is **401** `UNAUTHORIZED`.
 
-**Switches:** each job type is the worker's only while its switch is on (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`; all off by default). Off, its routes answer **409** `NOT_HANDED_TO_WORKER` and the scheduler runs that type as before.
+**Switches:** each job type is the worker's only while its switch is on (`WORKER_DRIVE_JOBS`, `WORKER_FOLDER_SWEEP`, `WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`, `WORKER_WAVEFORMS`, `WORKER_SONG_BUILDS`; all off by default). Off, its routes answer **409** `NOT_HANDED_TO_WORKER` and the scheduler runs that type as before.
 
-**Lost lease:** a claim the worker no longer holds (its lease ran out and the job, sweep or song was claimed again, the job is not running, or the song's claim was completed or failed already) is **409** `LEASE_LOST`. The worker drops its result.
+**Lost lease:** a claim the worker no longer holds (its lease ran out and the job, sweep, song or song build was claimed again, the job is not running, or the song's or build's claim was completed or failed already) is **409** `LEASE_LOST`. The worker drops its result.
 
 | Route | Body | `data` |
 |-------|------|--------|
@@ -238,6 +238,12 @@ The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-d
 | `POST /v1/worker/waveforms/claim` | none | `{ claim: { claim_id, lease_expires_at, song_id, drive_file_id, suffix, peaks } }`, or `{ claim: null }`. The next measured song without its waveform, in the backfill's order (`services/song_waveforms.py`); `suffix` is the one to decode the file under |
 | `POST /v1/worker/waveforms/:claim_id/complete` | `{ waveform_peaks: number[], waveform_rms: number[] }`, as many of each (1–2000), each from 0 to 1 | `{ claim_id, song_id, recorded }`. Stored as the backfill stores it; `recorded: false` when a check wrote its own waveform meanwhile, which is kept |
 | `POST /v1/worker/waveforms/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id }`. Only the try is stamped (any peaks stay); tried again a day later |
+| `POST /v1/worker/song-builds/claim` | none | `{ claim: { claim_id, lease_expires_at, song_id, attempts, filename, mime_type, folder_id, drive_file_id, app_properties, tags: { title, artist, year, genre }, share_with: string[] } }`, or `{ claim: null }` when no build is due and free (or Drive is not configured). The build due first, claimed with the build's own claim and lease on its `song_uploads` row (ADR-0001, `claims.LEASE_MS`); its filename reserved; `folder_id` the division folder to upload into; `app_properties` to store on the file as given; `drive_file_id` the file already recorded or found by its appProperty, null when none (upload one) ([DRIVE.md](DRIVE.md#background-build)) |
+| `POST /v1/worker/song-builds/:claim_id/renew` | none | `{ claim_id, song_id, lease_expires_at }`. Renews the lease, as the build's heartbeat does |
+| `GET /v1/worker/song-builds/:claim_id/staged` | none | The upload's bytes, as staged, as `application/octet-stream` (not the envelope) |
+| `POST /v1/worker/song-builds/:claim_id/drive-file` | `{ file_id: string (1–200) }`, posted as soon as the upload returns | `{ claim_id, song_id, drive_file_id, recorded }`. Recorded only over none, renewing the lease; `recorded: false` when the build had a file already, which is kept (`drive_file_id`), a different one posted being queued for trashing |
+| `POST /v1/worker/song-builds/:claim_id/complete` | `{ duration_ms?: integer > 0 }`, the length read from the bytes | `{ claim_id, song_id, built }`. Recorded as the build records it: the song's file, "song added", the event copies re-queued, the staged bytes dropped; `built: false` when the song was deleted meanwhile (its file deprecated). **400** `BAD_REQUEST` before the file is recorded |
+| `POST /v1/worker/song-builds/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id }`. Failed as the build fails: a song nothing references is deleted, with any file recorded; any other is retried with backoff, keeping its file |
 
 A body that fails validation is **400** `VALIDATION_ERROR`.
 

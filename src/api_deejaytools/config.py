@@ -308,6 +308,10 @@ class Settings(BaseSettings):
         default=False,
         description="Hand the waveform backfill to deejaytools-worker-cog.",
     )
+    WORKER_SONG_BUILDS: bool = Field(
+        default=False,
+        description="Hand uploaded songs' builds to deejaytools-worker-cog.",
+    )
     # The worker's SQS FIFO queue. A message only wakes the worker: the row
     # is the job. Unset, nothing is sent (logged once) and the worker finds
     # its work on its own next claim.

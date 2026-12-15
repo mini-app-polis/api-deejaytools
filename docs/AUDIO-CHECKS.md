@@ -169,7 +169,10 @@ lease; leases of claims that never came back are cleared a day after they
 ran out.
 
 A song's build still checks it right after recording it, and a recheck
-still runs here: only the scheduler's step moves.
+still runs here: only the scheduler's step moves. A build the worker ran
+(`WORKER_SONG_BUILDS`, docs/DRIVE.md "Background build") is not checked
+right after: the scheduler's step (or the worker's, with
+`WORKER_AUDIO_CHECKS` on) checks it on its next tick.
 
 ## Checking a song before uploading it
 

@@ -12,8 +12,8 @@ emptied folders of deleted events (``drive_jobs.sweep_event_folders``).
 Work handed to deejaytools-worker-cog by its switch (ADR-0020) is left to
 it: the Drive job batch skips the worker's kinds, and a due sweep sends the
 worker a message instead of running here. So do the song lengths, audio
-checks and waveform backfill, each on its own switch: the step does not run
-here, and when a song is due for it the worker is sent a message
+checks, waveform backfill and song builds, each on its own switch: the step
+does not run here, and when a song is due for it the worker is sent a message
 (``_wake_worker``).
 The background loop runs a pass at startup and then every ``TICK_INTERVAL_MS``
 (default 30 s); ``GET /internal/tick`` runs the same pass on demand. While
@@ -272,7 +272,12 @@ async def run_tick() -> None:
         # Song builds first: a finished build queues its event copies,
         # which the Drive pass below can then run in the same tick.
         async with maker() as db:
-            await song_builds.process_song_uploads(db)
+            if get_settings().WORKER_SONG_BUILDS:
+                await _wake_worker(
+                    db, song_builds.next_due_song, worker_queue.SONG_BUILD
+                )
+            else:
+                await song_builds.process_song_uploads(db)
     except Exception as exc:  # noqa: BLE001 - logged and reported
         logger.error(with_log_prefix(LOG_FAILURE, f"song_builds_tick_failed: {exc!r}"))
         with sentry_sdk.new_scope() as scope:

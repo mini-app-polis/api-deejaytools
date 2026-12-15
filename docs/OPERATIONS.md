@@ -40,6 +40,7 @@ as before.
 | `WORKER_SONG_LENGTHS` | The tick measures no song lengths; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
 | `WORKER_AUDIO_CHECKS` | The tick checks no songs; when a song is due it wakes the worker, which claims and measures it, and the API stores the check with its AI result. A song's build still checks it right after recording it, and a recheck still runs here ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
 | `WORKER_WAVEFORMS` | The tick runs no waveform backfill; when a song is due it wakes the worker, which claims it ([AUDIO-CHECKS.md](AUDIO-CHECKS.md#handed-to-deejaytools-worker-cog)) |
+| `WORKER_SONG_BUILDS` | An upload starts no build here and wakes the worker; the tick starts no builds, and wakes the worker when one is due. The worker claims the build with its own lease, and the API reserves its filename and records its file and outcome; its audio check is left to the scheduler's step ([DRIVE.md](DRIVE.md#background-build)) |
 
 Also read: `DEEJAYTOOLS_WORKER_COG_API_KEY` (and `_PREVIOUS` during a rotation),
 the worker's named key, without which `/v1/worker/...` refuses every call;
@@ -58,7 +59,9 @@ service's Doppler config (the sync redeploys). Watch the first jobs reach
 **Rolling back.** Unset the switch. The next tick runs the type here again;
 a job the worker held is reclaimed when its lease (`LEASE_TIMEOUT_MS`) runs out, and
 a held sweep or song lease simply expires (the tick does not look at song
-leases, so a held song is measured here again at once).
+leases, so a held song is measured here again at once). A song build the
+worker held is taken over by the tick when its build lease (10 minutes)
+runs out, reusing any file the worker recorded.
 
 ## Allowed origins
 

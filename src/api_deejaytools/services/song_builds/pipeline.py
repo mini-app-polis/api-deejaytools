@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+from dataclasses import dataclass
 
 from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
 from sqlalchemy import select, text, union_all
@@ -29,7 +30,7 @@ from ...models import ManagedPartnership, Partner, Song, SongUpload, User
 from .. import drive
 from ..audio_format import extension_for
 from ..song_lengths import read_duration_ms
-from ..tagging import tag_song_bytes
+from ..tagging import SONG_GENRE, tag_song_bytes
 from .claims import LostClaim, _claim, _heartbeat, _update_mine
 from .completion import _check_audio, _compose_announcement, _finish, _share
 from .failure import _on_failure
@@ -180,14 +181,61 @@ async def _reserve_filename(
     return filename
 
 
-async def _build(
+@dataclass(frozen=True)
+class Prepared:
+    """A claimed build's song, people and upload, with its filename reserved:
+    what both the build here and the worker's claim start from."""
+
+    song: Song
+    user: User
+    partner: Partner | None
+    managed: ManagedPartnership | None
+    uploader: User | None
+    season: str
+    processed_filename: str
+    drive_file_id: str | None
+    drive_folder_id: str | None
+    mime_type: str
+    original_filename: str
+    attempts: int
+    first: str
+    second: str | None
+
+
+def song_tags(prepared: Prepared) -> dict[str, str]:
+    """The tags a song's file is written with (docs/AUDIO-TAGGING.md):
+    title, artist, year and genre."""
+    song = prepared.song
+    return {
+        "title": (
+            f"{prepared.first} & {prepared.second}"
+            if prepared.second
+            else prepared.first
+        ),
+        "artist": " | ".join(
+            p
+            for p in (
+                division_label(song.division, song.other_division),
+                song.routine_name,
+            )
+            if p
+        ),
+        "year": prepared.season,
+        "genre": SONG_GENRE,
+    }
+
+
+async def prepare_build(
     maker: async_sessionmaker[AsyncSession], song_id: str, claim: str
-) -> bool:
+) -> Prepared | None:
+    """Read a claimed build and reserve its filename if it has none yet.
+    None when the song was deleted meanwhile (the cascade took the upload
+    with it)."""
     async with maker() as db:
         song = await db.get(Song, song_id)
         upload = await db.get(SongUpload, song_id)
         if song is None or upload is None:
-            return False  # deleted meanwhile; the cascade took the upload with it
+            return None
         user, partner, managed = await _load_people(db, song)
         uploader = (
             await db.get(User, upload.uploaded_by_user_id)
@@ -198,6 +246,7 @@ async def _build(
         processed_filename = upload.processed_filename
         drive_file_id, drive_folder_id = upload.drive_file_id, upload.drive_folder_id
         mime_type, original_filename = upload.mime_type, upload.original_filename
+        attempts = upload.attempts
 
     first, second = entity_names(
         user=user, partner=partner, managed=managed, division=song.division
@@ -218,6 +267,35 @@ async def _build(
         processed_filename = await _reserve_filename(
             maker, song, claim, stem, extension, season
         )
+    return Prepared(
+        song=song,
+        user=user,
+        partner=partner,
+        managed=managed,
+        uploader=uploader,
+        season=season,
+        processed_filename=processed_filename,
+        drive_file_id=drive_file_id,
+        drive_folder_id=drive_folder_id,
+        mime_type=mime_type,
+        original_filename=original_filename,
+        attempts=attempts,
+        first=first,
+        second=second,
+    )
+
+
+async def _build(
+    maker: async_sessionmaker[AsyncSession], song_id: str, claim: str
+) -> bool:
+    prepared = await prepare_build(maker, song_id, claim)
+    if prepared is None:
+        return False  # deleted meanwhile; the cascade took the upload with it
+    song, user, partner = prepared.song, prepared.user, prepared.partner
+    managed, uploader = prepared.managed, prepared.uploader
+    season, processed_filename = prepared.season, prepared.processed_filename
+    drive_file_id, drive_folder_id = prepared.drive_file_id, prepared.drive_folder_id
+    mime_type, original_filename = prepared.mime_type, prepared.original_filename
 
     duration_ms: int | None = None
     uploaded: bytes | None = None
@@ -237,19 +315,7 @@ async def _build(
                 ).scalar_one()
             duration_ms = await asyncio.to_thread(read_duration_ms, data)
             tagged = await asyncio.to_thread(
-                tag_song_bytes,
-                data,
-                title=f"{first} & {second}" if second else first,
-                artist=" | ".join(
-                    p
-                    for p in (
-                        division_label(song.division, song.other_division),
-                        song.routine_name,
-                    )
-                    if p
-                ),
-                year=season,
-                mime_type=mime_type,
+                tag_song_bytes, data, **song_tags(prepared), mime_type=mime_type
             )
             # Only the tagged bytes are needed from here (the audio check
             # measures them), so a large file is not held twice meanwhile.

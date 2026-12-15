@@ -20,6 +20,8 @@ from api_deejaytools.routers.worker import (
     FxTaggedResult,
     MoveSharesResult,
     ShareFolderResult,
+    SongBuildDoneBody,
+    SongBuildFileBody,
     SongLengthResult,
     WaveformResult,
 )
@@ -45,6 +47,10 @@ MESSAGES = CONTRACT["queue"]["messages"]
             worker_queue.song_message(worker_queue.AUDIO_CHECK, "song-1"),
         ),
         ("waveform", worker_queue.song_message(worker_queue.WAVEFORM, "song-1")),
+        (
+            "song_build",
+            worker_queue.song_message(worker_queue.SONG_BUILD, "song-1"),
+        ),
     ],
 )
 def test_each_message_is_the_one_the_worker_reads(
@@ -191,9 +197,33 @@ def test_an_fx_result_is_exactly_one_kinds(result: dict[str, Any]) -> None:
         CompleteBody.model_validate({"result": result})
 
 
-def test_the_staged_bytes_route_is_pinned() -> None:
-    staged = [i for i in CONTRACT["interactions"] if i["path"].endswith("/staged")]
+@pytest.mark.parametrize(
+    "prefix", ["/v1/worker/drive-jobs/", "/v1/worker/song-builds/"]
+)
+def test_the_staged_bytes_route_is_pinned(prefix: str) -> None:
+    staged = [
+        i
+        for i in CONTRACT["interactions"]
+        if i["path"].startswith(prefix) and i["path"].endswith("/staged")
+    ]
     assert {(i["method"], i["status"]) for i in staged} == {("GET", 200), ("GET", 409)}
+
+
+def test_a_song_build_completion_may_leave_the_length_unread() -> None:
+    assert SongBuildDoneBody.model_validate({}).duration_ms is None
+
+
+def test_a_song_build_claim_hands_out_its_file_or_none() -> None:
+    # The worker uploads only when the claim names no file (ADR-0001: a
+    # retry never uploads twice); the contract pins both.
+    claims = [
+        i["data"]["claim"]["drive_file_id"]
+        for i in CONTRACT["interactions"]
+        if i["path"] == "/v1/worker/song-builds/claim"
+        and i["status"] == 200
+        and i["data"]["claim"] is not None
+    ]
+    assert sorted(claims, key=str) == [None, "string"]
 
 
 @pytest.mark.parametrize(
@@ -220,6 +250,8 @@ def test_the_shape_check(value: Any, shape: Any, ok: bool) -> None:
         (SongLengthResult, "complete a song length"),
         (AudioCheckResult, "complete an audio check"),
         (WaveformResult, "complete a waveform"),
+        (SongBuildDoneBody, "complete a song build"),
+        (SongBuildFileBody, "record a song build's Drive file"),
     ],
 )
 def test_each_song_steps_completion_reads_the_contracts_body(
@@ -243,6 +275,11 @@ def test_each_song_steps_completion_reads_the_contracts_body(
         (AudioCheckResult, {"ai_status": "checked"}),
         (AudioCheckResult, {"sample_rate_hz": 0}),
         (AudioCheckResult, {"waveform_peaks": [-0.1]}),
+        (SongBuildFileBody, {}),
+        (SongBuildFileBody, {"file_id": ""}),
+        (SongBuildFileBody, {"file_id": "f1", "folder_id": "d1"}),
+        (SongBuildDoneBody, {"duration_ms": 0}),
+        (SongBuildDoneBody, {"duration_ms": 1000, "built": True}),
     ],
 )
 def test_a_song_steps_result_is_exactly_its_shape(

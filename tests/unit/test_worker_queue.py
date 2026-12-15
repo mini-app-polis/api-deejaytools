@@ -98,6 +98,7 @@ def test_the_switches_are_off_by_default() -> None:
     assert fields["WORKER_SONG_LENGTHS"].default is False
     assert fields["WORKER_AUDIO_CHECKS"].default is False
     assert fields["WORKER_WAVEFORMS"].default is False
+    assert fields["WORKER_SONG_BUILDS"].default is False
     assert fields["DEEJAYTOOLS_WORKER_QUEUE_URL"].default is None
 
 
@@ -206,6 +207,7 @@ def test_without_a_key_the_default_chain_applies(
         (worker_queue.SONG_LENGTH, "song_length"),
         (worker_queue.AUDIO_CHECK, "audio_check"),
         (worker_queue.WAVEFORM, "waveform"),
+        (worker_queue.SONG_BUILD, "song_build"),
     ],
 )
 def test_a_song_step_message_names_its_step_and_song(

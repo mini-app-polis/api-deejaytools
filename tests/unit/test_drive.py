@@ -212,6 +212,21 @@ async def test_upload_goes_to_season_and_division_folders(
     assert create["supportsAllDrives"] is True
 
 
+async def test_the_song_folder_is_the_one_an_upload_goes_into(
+    svc: FakeDriveService,
+) -> None:
+    folder_id = await drive.song_folder_id(season_year="2027", division="  Pro/Am  ")
+    assert svc.folder_path(folder_id) == ["2027", "Pro-Am"]
+    _, uploaded_into = await drive.upload_song_file(
+        b"x",
+        filename="f.mp3",
+        mime_type="audio/mpeg",
+        season_year="2027",
+        division="Pro/Am",
+    )
+    assert uploaded_into == folder_id
+
+
 async def test_upload_with_empty_division_uses_unknown(svc: FakeDriveService) -> None:
     _, folder_id = await drive.upload_song_file(
         b"x", filename="f.mp3", mime_type="audio/mpeg", season_year="2027", division=""
@@ -561,6 +576,18 @@ async def test_a_test_upload_carries_the_test_tag(
         app_properties={"deejaytools_song_id": "song_1"},
     )
     assert svc.files_by_id[file_id]["appProperties"] == {
+        "deejaytools_song_id": "song_1",
+        "deejaytools_test_file": "1",
+    }
+
+
+def test_a_song_files_app_properties_carry_the_test_tag_only_for_test_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    props = {"deejaytools_song_id": "song_1"}
+    assert drive.song_app_properties(props) == props
+    monkeypatch.setattr(drive, "_marks_test_files", lambda: True)
+    assert drive.song_app_properties(props) == {
         "deejaytools_song_id": "song_1",
         "deejaytools_test_file": "1",
     }
