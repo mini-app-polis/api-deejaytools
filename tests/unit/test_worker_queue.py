@@ -116,6 +116,29 @@ def test_production_resolves_the_queue_when_unset(
     assert worker_queue.queue_url(settings) == QUEUE_URL
 
 
+@pytest.mark.parametrize("name", ["development", "Dev"])
+def test_development_resolves_the_development_queue_when_unset(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_QUEUE_URL", None)
+    monkeypatch.setenv("ENVIRONMENT", name)
+    assert worker_queue.queue_url(settings) == (
+        f"https://sqs.{settings.AWS_REGION}.amazonaws.com/"
+        "400200465748/deejaytools-worker-dev-jobs.fifo"
+    )
+
+
+@pytest.mark.parametrize("name", ["test", "staging"])
+def test_an_environment_not_named_development_has_no_queue(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_QUEUE_URL", None)
+    monkeypatch.setenv("ENVIRONMENT", name)
+    assert worker_queue.queue_url(settings) is None
+
+
 def test_a_failed_send_is_logged_never_raised(sqs: FakeSqs, logs: Logs) -> None:
     sqs.fail = True
     assert worker_queue.send(worker_queue.folder_sweep_message(), "x") is False

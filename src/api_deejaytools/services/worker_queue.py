@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any
 
 import boto3
-from mini_app_polis.environment import is_production
+from mini_app_polis.environment import Environment, is_production, resolve
 from mini_app_polis.logger import LOG_FAILURE, LOG_WARNING, get_logger, with_log_prefix
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,12 +60,19 @@ AUDIO_CHECK = "deejaytools.audio-check"
 WAVEFORM = "deejaytools.waveform"
 SONG_BUILD = "deejaytools.song-build"
 
-#: The fleet's AWS account and the worker's queue, which infra declares. In
-#: production an unset ``DEEJAYTOOLS_WORKER_QUEUE_URL`` resolves to this
-#: queue, as api-kaianolevine-com resolves its cogs' queues; elsewhere it
-#: stays unset (no development queue exists).
+#: The fleet's AWS account and the worker's queues, which infra declares.
+#: An unset ``DEEJAYTOOLS_WORKER_QUEUE_URL`` resolves to production's queue
+#: in production, as api-kaianolevine-com resolves its cogs' queues, and to
+#: the development worker's in an environment named development (api-dev);
+#: anywhere else (tests, local runs) it stays unset.
 AWS_ACCOUNT_ID = "400200465748"
 QUEUE_NAME = "deejaytools-worker-jobs.fifo"
+DEVELOPMENT_QUEUE_NAME = "deejaytools-worker-dev-jobs.fifo"
+
+#: What an environment named development is called (mini_app_polis'
+#: aliases). An environment the fleet only takes for development because it
+#: does not recognise its name, as tests' ``test``, is not one.
+_DEVELOPMENT_NAMES = frozenset({"development", "develop", "dev"})
 
 _client: Any = None
 _unset_logged = False
@@ -124,18 +132,26 @@ def reset() -> None:
     _unset_logged = False
 
 
+def _named_development() -> bool:
+    """Whether this process runs in an environment named development."""
+    environment, source = resolve()
+    named = (os.environ.get(source) or "").strip().lower()
+    return environment is Environment.DEVELOPMENT and named in _DEVELOPMENT_NAMES
+
+
 def queue_url(settings: Settings) -> str | None:
     """The queue to send to: the setting, else production's queue in
-    production, else None."""
+    production, else the development worker's in development, else None."""
     configured = (settings.DEEJAYTOOLS_WORKER_QUEUE_URL or "").strip()
     if configured:
         return configured
     if is_production():
-        return (
-            f"https://sqs.{settings.AWS_REGION}.amazonaws.com/"
-            f"{AWS_ACCOUNT_ID}/{QUEUE_NAME}"
-        )
-    return None
+        name = QUEUE_NAME
+    elif _named_development():
+        name = DEVELOPMENT_QUEUE_NAME
+    else:
+        return None
+    return f"https://sqs.{settings.AWS_REGION}.amazonaws.com/{AWS_ACCOUNT_ID}/{name}"
 
 
 def send(message: dict[str, Any], dedup_id: str) -> bool:

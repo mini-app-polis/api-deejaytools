@@ -51,8 +51,9 @@ and `DEEJAYTOOLS_WORKER_QUEUE_URL`, the worker's FIFO queue
 (`deejaytools-worker-jobs.fifo`), sent to with the fleet's API identity
 (`EVALUATION_QUEUE_PRODUCER_*`). Unset, production sends to that queue by
 its known URL (`worker_queue.queue_url`), as api-kaianolevine-com does for its
-cogs; anywhere else nothing is sent (`worker_queue_unset`, logged once) and the
-worker finds its work only when it claims on its own.
+cogs, and development (api-dev, `ENVIRONMENT=development`) to the development
+worker's, `deejaytools-worker-dev-jobs.fifo`; anywhere else nothing is sent
+(`worker_queue_unset`, logged once) and no worker builds anything.
 
 A job the worker held is claimed again when its lease runs out
 (`LEASE_TIMEOUT_MS` for a Drive job, 10 minutes for a song build, which
