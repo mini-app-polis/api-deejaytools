@@ -36,10 +36,10 @@ from api_deejaytools.services import (
     notifications,
     scheduler,
     session_tick,
-    song_builds,
 )
 from api_deejaytools.services.song_builds import completion, failure
 
+from . import stand_in_worker
 from .conftest import Clerk, bearer
 from .drive_job_helpers import (
     Sentry,
@@ -60,8 +60,8 @@ from .test_song_uploads import (
     fake_drive,  # noqa: F401 - fixture
 )
 
-# An upload is built here, by the API's own build (conftest.builds_here).
-pytestmark = pytest.mark.usefixtures("builds_here")
+# An upload is built by the stand-in worker (conftest.builds_by_worker).
+pytestmark = pytest.mark.usefixtures("builds_by_worker")
 
 ERRORS_URL = "https://discord.test/api/webhooks/1/errors"
 ACTIVITY_URL = "https://discord.test/api/webhooks/2/activity"
@@ -79,7 +79,7 @@ class Posts:
 
     async def channel(self, name: str) -> list[dict[str, Any]]:
         """The embeds posted to ``name``, once every delivery has finished."""
-        await song_builds.wait_for_builds()
+        await stand_in_worker.wait_for_builds()
         await activity.wait_for_deliveries()
         return [
             embed
@@ -90,7 +90,7 @@ class Posts:
 
     async def changes(self) -> list[dict[str, Any]]:
         """The change feed's messages, once everyone is quiet for a minute."""
-        await song_builds.wait_for_builds()
+        await stand_in_worker.wait_for_builds()
         await activity_feed.post_due(
             get_sessionmaker(), now=now_ms() + change_feed.QUIET_MS + 1
         )
@@ -235,15 +235,14 @@ async def test_upload_for_survives_a_resumed_build(
     )
     assert res.status_code == 201, res.text
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await discord_posts.songs_added() == []
     # A retried failure is not a fault until it gives up.
     assert await discord_posts.channel(discord.CHANNEL_ERRORS) == []
 
     fake_drive.fail_upload = None
     await db.execute("UPDATE song_uploads SET next_attempt_at = 0")
-    async with get_sessionmaker()() as s:
-        assert await song_builds.process_song_uploads(s) == 1
+    assert await stand_in_worker.build_next_song()
     assert await discord_posts.songs_added() == [
         "🎵 uploaded 'Show' for Target (Classic, with Bob Jones)"
     ]
@@ -315,8 +314,7 @@ async def test_removed_song_fault_carries_its_sentry_id(
 ) -> None:
     """The failure a person notices is a Sentry event, and Discord links it."""
     sentry = _SentryWithIds()
-    for module in (completion, failure):
-        monkeypatch.setattr(module, "sentry_sdk", sentry)
+    monkeypatch.setattr(failure, "sentry_sdk", sentry)
     fake_drive.fail_upload = RuntimeError("bucket secret-name refused")
     jane = await person("jane")
     song = await _upload(client, jane, routine_name="Ballad")
@@ -974,13 +972,12 @@ async def test_song_build_that_gives_up_posts_once(
         headers=jane.headers,
     )
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     await db.execute(
         "UPDATE song_uploads SET next_attempt_at = 0, attempts = $1",
         failure.MAX_ATTEMPTS - 1,
     )
-    async with get_sessionmaker()() as s:
-        assert await song_builds.process_song_uploads(s) == 1
+    assert await stand_in_worker.build_next_song()
 
     (fault,) = await discord_posts.channel(discord.CHANNEL_ERRORS)
     assert fault["description"] == (
@@ -1048,8 +1045,7 @@ async def test_retry_that_lost_its_claim_does_not_give_up(
     """At the last attempt, a guarded update that hit no row is not "gave
     up": the run that took the claim over owns that report (and Sentry's)."""
     sentry = Sentry()
-    for module in (completion, failure):
-        monkeypatch.setattr(module, "sentry_sdk", sentry)
+    monkeypatch.setattr(failure, "sentry_sdk", sentry)
     jane = await person("jane")
     song_id, claim = await _held_build(client, jane, db, fake_drive)
     await db.execute("UPDATE song_uploads SET attempts = $1", failure.MAX_ATTEMPTS - 1)
@@ -1062,7 +1058,7 @@ async def test_retry_that_lost_its_claim_does_not_give_up(
     assert await db.fetchval("SELECT status FROM song_uploads") == "running"
 
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await discord_posts.channel(discord.CHANNEL_ERRORS) == []
 
 
@@ -1193,7 +1189,7 @@ async def test_nothing_is_sent_without_webhooks(
     await _upload(client, jane)  # song added
     fake_drive.fail_upload = RuntimeError("down")
     await _send(client, jane, str(uuid.uuid4()), 0, 1, MP3)  # a fault
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     await activity_feed.post_due(
         get_sessionmaker(), now=now_ms() + change_feed.QUIET_MS + 1
     )

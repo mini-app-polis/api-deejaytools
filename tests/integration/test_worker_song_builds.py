@@ -32,7 +32,6 @@ class FakeDrive:
         self.soft_deleted: list[str] = []
         self.folders: list[tuple[str, str]] = []
         self.fail_find: Exception | None = None
-        self.uploads: list[Any] = []
 
     async def find_song_file(
         self, *, key: str, value: str, **_: Any
@@ -48,15 +47,11 @@ class FakeDrive:
     async def soft_delete(self, file_id: str) -> None:
         self.soft_deleted.append(file_id)
 
-    async def upload_song_file(self, data: bytes, **kwargs: Any) -> tuple[str, str]:
-        self.uploads.append(kwargs)
-        return "api-file", FOLDER
-
 
 @pytest.fixture
 def fake_drive(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeDrive]:
     fake = FakeDrive()
-    for name in ("find_song_file", "song_folder_id", "soft_delete", "upload_song_file"):
+    for name in ("find_song_file", "song_folder_id", "soft_delete"):
         monkeypatch.setattr(drive, name, getattr(fake, name))
     monkeypatch.setattr(drive, "drive_configured", lambda: True)
     yield fake
@@ -147,9 +142,7 @@ async def test_an_upload_wakes_the_worker(
 ) -> None:
     alice = await person("alice")
     song = await _upload(client, alice)
-    await song_builds.wait_for_builds()
     await worker_queue.wait_for_sends()
-    assert fake_drive.uploads == []  # nothing built here
     row = await _upload_row(db, song["id"])
     assert (row["status"], row["claim_id"]) == ("pending", None)
     assert sent == [
@@ -376,7 +369,7 @@ async def test_the_worker_builds_the_song_end_to_end(
     assert song["original_filename"] == "my routine.mp3"
     assert song["duration_ms"] == 180000
     assert await _upload_row(db, "song-1") is None
-    assert fake_drive.uploads == [] and fake_drive.soft_deleted == []
+    assert fake_drive.soft_deleted == []
 
 
 async def test_a_completion_without_a_length_leaves_it_to_the_length_step(

@@ -170,6 +170,12 @@ CHANGES_NOT_REPORTED = frozenset(
         # channel. Faults are still reported.
         "/v1/checkins",
         "/v1/queue",
+        # deejaytools-worker-cog's background work (ADR-0020): song builds,
+        # song lengths, audio checks, waveforms, Drive jobs and the folder
+        # sweep, recorded through the API. None of it was news when the
+        # scheduler ran it in process; a build says "song added" itself
+        # (record_song_added).
+        "/v1/worker",
     }
 )
 

@@ -1,16 +1,16 @@
-"""A build's claim on its ``song_uploads`` row: taking it, renewing its
-lease while the build runs, and writing only while the claim is still held.
+"""A build's claim on its ``song_uploads`` row: taking it, and writing only
+while the claim is still held. deejaytools-worker-cog renews the lease
+through the API (``worker.renew``).
 """
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from typing import Any
 
-from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
+from mini_app_polis.logger import get_logger
 from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...clock import now_ms
 from ...models import SongUpload
@@ -20,9 +20,6 @@ logger = get_logger()
 LEASE_MS = 10 * 60_000
 """A build that has not renewed its lease for this long is presumed dead and
 taken over."""
-
-HEARTBEAT_S = 60.0
-"""How often a running build renews its lease."""
 
 
 class LostClaim(Exception):
@@ -59,29 +56,6 @@ def _mine(song_id: str, claim: str) -> list[Any]:
         SongUpload.status == "running",
         SongUpload.claim_id == claim,
     ]
-
-
-async def _heartbeat(
-    maker: async_sessionmaker[AsyncSession], song_id: str, claim: str
-) -> None:
-    """Renew the lease while the build runs, so a slow build (a large file,
-    a slow Drive) is not taken over and run twice."""
-    while True:
-        await asyncio.sleep(HEARTBEAT_S)
-        try:
-            async with maker() as db:
-                await db.execute(
-                    update(SongUpload)
-                    .where(*_mine(song_id, claim))
-                    .values(updated_at=now_ms())
-                )
-                await db.commit()
-        except Exception as exc:  # noqa: BLE001 - the next beat tries again
-            logger.warning(
-                with_log_prefix(
-                    LOG_WARNING, f"song_build_heartbeat_failed song={song_id}: {exc!r}"
-                )
-            )
 
 
 async def _update_mine(

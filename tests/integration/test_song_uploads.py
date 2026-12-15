@@ -17,12 +17,13 @@ from mini_app_polis.google.drive import ShareResult
 
 from api_deejaytools.services import drive, song_builds
 from api_deejaytools.services.drive import DriveNotConfiguredError
-from api_deejaytools.services.song_builds import claims, completion, scheduling
+from api_deejaytools.services.song_builds import claims
 
+from . import stand_in_worker
 from .queue_helpers import insert_partner
 
-# An upload is built here, by the API's own build (conftest.builds_here).
-pytestmark = pytest.mark.usefixtures("builds_here")
+# An upload is built by the stand-in worker (conftest.builds_by_worker).
+pytestmark = pytest.mark.usefixtures("builds_by_worker")
 
 AUDIO = b"audio-frames-" + b"x" * 3000 + b"-end"
 MP3 = bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]) + AUDIO
@@ -30,10 +31,12 @@ UPLOAD_URL = "/v1/songs/upload/chunk"
 
 
 class FakeDrive:
-    """Stands in for services.drive as song_builds uses it."""
+    """Drive as a song build uses it: the stand-in worker's uploads and
+    shares, and the API's lookups and deletes."""
 
     def __init__(self) -> None:
         self.uploads: list[dict[str, Any]] = []
+        self.folders: list[tuple[str, str]] = []
         self.shares: list[tuple[str, list[str | None]]] = []
         self.soft_deleted: list[str] = []
         self.existing: dict[str, tuple[str, str]] = {}
@@ -45,13 +48,17 @@ class FakeDrive:
     ) -> tuple[str, str] | None:
         return self.existing.get(value)
 
-    async def upload_song_file(self, data: bytes, **kwargs: Any) -> tuple[str, str]:
+    async def song_folder_id(self, *, season_year: str, division: str) -> str:
+        self.folders.append((season_year, division))
+        return "division-folder"
+
+    async def upload_song_file(self, data: bytes, **kwargs: Any) -> str:
         if self.gate is not None:
             await self.gate.wait()
         if self.fail_upload is not None:
             raise self.fail_upload
         self.uploads.append({"data": data, **kwargs})
-        return f"file-{len(self.uploads)}", "division-folder"
+        return f"file-{len(self.uploads)}"
 
     async def share_song_file(self, file_id: str, emails: Any) -> ShareResult:
         self.shares.append((file_id, list(emails)))
@@ -64,13 +71,9 @@ class FakeDrive:
 @pytest.fixture
 def fake_drive(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeDrive]:
     fake = FakeDrive()
-    for name in (
-        "find_song_file",
-        "upload_song_file",
-        "share_song_file",
-        "soft_delete",
-    ):
+    for name in ("find_song_file", "song_folder_id", "soft_delete"):
         monkeypatch.setattr(drive, name, getattr(fake, name))
+    stand_in_worker.use_drive(fake)
     yield fake
 
 
@@ -172,16 +175,17 @@ async def test_chunks_assemble_out_of_order_and_build(
         assert song[field] is None
     assert song["display_name"] == "Blue Monday"
 
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     season = song_builds.season_year_now()
     expected = f"AliceTester_PatPartner_Classic_{season}_BlueMonday_v01.mp3"
     [upload] = fake_drive.uploads
     assert upload["filename"] == expected
     assert upload["mime_type"] == "audio/mpeg"
-    assert upload["season_year"] == season
+    assert upload["folder_id"] == "division-folder"
+    assert fake_drive.folders == [(season, "Classic")]
     assert upload["app_properties"] == {"deejaytools_song_id": song["id"]}
-    assert AUDIO in upload["data"]  # tagged, audio intact
+    assert AUDIO in upload["data"]  # the staged bytes, as uploaded
     row = await db.fetchrow("SELECT * FROM songs WHERE id = $1", song["id"])
     assert (
         row["processed_filename"],
@@ -211,7 +215,7 @@ async def test_the_file_is_named_for_its_bytes_not_its_original_extension(
     song = await _upload(
         client, alice, MP3, original_filename="routine.m4a", mime_type="audio/mp4"
     )
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     [upload] = fake_drive.uploads
     assert upload["filename"].endswith("_v01.mp3")
@@ -244,7 +248,7 @@ async def test_a_build_records_the_length_it_reads_from_the_upload(
         original_filename="routine.wav",
         mime_type="audio/wav",
     )
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     row = await db.fetchrow(
         "SELECT drive_file_id, duration_ms, duration_checked_at FROM songs"
@@ -472,7 +476,7 @@ async def test_a_chunk_sent_twice_is_staged_once(
         assert res.json()["data"] == {"received": True, "complete": False}
     last = await _send(client, alice, upload_id, 2, 3, parts[2])
     assert last.json()["data"]["complete"] is True
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     [upload] = fake_drive.uploads
     assert AUDIO in upload["data"]
@@ -500,7 +504,7 @@ async def test_a_final_chunk_resent_after_a_timeout_answers_the_same_song(
     assert again.json()["data"]["complete"] is True
     assert again.json()["data"]["song"]["id"] == first.json()["data"]["song"]["id"]
     assert late.json()["data"] == {"received": True, "complete": False}
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await db.fetchval("SELECT count(*) FROM songs") == 1
     assert len(fake_drive.uploads) == 1
 
@@ -516,7 +520,7 @@ async def test_a_single_chunk_upload_resent_makes_one_song(
     first = await _send(client, alice, upload_id, 0, 1, MP3)
     again = await _send(client, alice, upload_id, 0, 1, MP3)
     assert again.json()["data"]["song"]["id"] == first.json()["data"]["song"]["id"]
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await db.fetchval("SELECT count(*) FROM songs") == 1
 
 
@@ -547,7 +551,7 @@ async def test_a_resent_submit_to_event_chunk_answers_the_same_submission(
     # filled the song's Drive fields since).
     for key in ("song", "submission"):
         assert again.json()["data"][key]["id"] == first.json()["data"][key]["id"]
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await db.fetchval("SELECT count(*) FROM event_song_submissions") == 1
 
 
@@ -613,7 +617,7 @@ async def test_a_chunk_resent_after_the_client_dropped_mid_body(
     await _send(client, alice, upload_id, 1, 3, parts[1])
     last = await _send(client, alice, upload_id, 2, 3, parts[2])
     assert last.json()["data"]["complete"] is True
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     [upload] = fake_drive.uploads
     assert AUDIO in upload["data"]
     assert await db.fetchval("SELECT count(*) FROM songs") == 1
@@ -723,7 +727,7 @@ async def test_team_upload_creates_one_placeholder_partner(
 
     one = await _upload(client, alice, entity_type="team", team_id=team_id)
     two = await _upload(client, alice, entity_type="team", team_id=team_id)
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     assert one["partner_id"] == two["partner_id"]
     row = await db.fetchrow("SELECT * FROM partners WHERE id = $1", one["partner_id"])
@@ -774,7 +778,7 @@ async def test_upload_on_behalf_needs_delegation(
         client, admin, str(uuid.uuid4()), 0, 1, MP3, on_behalf_of_user_id="user_nobody"
     )
     assert missing.json()["error"]["message"] == "Target user not found"
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
 
 async def test_failed_build_removes_an_unreferenced_song(
@@ -786,7 +790,7 @@ async def test_failed_build_removes_an_unreferenced_song(
     fake_drive.fail_upload = DriveNotConfiguredError()
     alice = await person("alice")
     song = await _upload(client, alice)
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     assert (
         await db.fetchval("SELECT count(*) FROM songs WHERE id = $1", song["id"]) == 0
@@ -828,7 +832,7 @@ async def test_failed_build_of_a_submitted_song_is_retried_until_it_lands(
     song = await _upload(client, alice)
     submission = await _submit(client, admin, alice, song["id"])  # while building
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     staged = await db.fetchrow("SELECT status, attempts, last_error FROM song_uploads")
     assert (staged["status"], staged["attempts"], staged["last_error"]) == (
@@ -846,8 +850,8 @@ async def test_failed_build_of_a_submitted_song_is_retried_until_it_lands(
     from api_deejaytools.database import get_sessionmaker
 
     async with get_sessionmaker()() as session:
-        assert await song_builds.process_song_uploads(session) == 1
-    await song_builds.wait_for_builds()
+        assert await song_builds.next_due_song(session) == song["id"]
+    assert await stand_in_worker.build_next_song()
 
     assert (
         await db.fetchval("SELECT drive_file_id FROM songs WHERE id = $1", song["id"])
@@ -868,9 +872,9 @@ async def test_interrupted_build_resumes_without_uploading_twice(
     fake_drive.gate = asyncio.Event()
     song = await _upload(client, alice)
     # The process "dies": the in-flight build is abandoned, its lease runs out.
-    for task in list(scheduling._in_flight):
+    for task in list(stand_in_worker._in_flight):
         task.cancel()
-    await asyncio.gather(*list(scheduling._in_flight), return_exceptions=True)
+    await asyncio.gather(*list(stand_in_worker._in_flight), return_exceptions=True)
     stale = int(time.time() * 1000) - claims.LEASE_MS - 1
     await db.execute(
         "UPDATE song_uploads SET status = 'running', updated_at = $1", stale
@@ -882,8 +886,8 @@ async def test_interrupted_build_resumes_without_uploading_twice(
     from api_deejaytools.database import get_sessionmaker
 
     async with get_sessionmaker()() as session:
-        assert await song_builds.process_song_uploads(session) == 1
-    await song_builds.wait_for_builds()
+        assert await song_builds.next_due_song(session) == song["id"]
+    assert await stand_in_worker.build_next_song()
 
     assert fake_drive.uploads == []
     row = await db.fetchrow(
@@ -911,7 +915,7 @@ async def test_concurrent_uploads_for_one_slot_get_distinct_versions(
         _upload(client, alice, partner_id=partner),
     )
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     names = sorted(u["filename"] for u in fake_drive.uploads)
     assert [n.rsplit("_", 1)[1] for n in names] == ["v01.mp3", "v02.mp3"]
@@ -929,7 +933,7 @@ async def test_song_deleted_mid_build_has_its_file_deprecated(
     res = await client.delete(f"/v1/songs/{song['id']}", headers=alice.headers)
     assert res.status_code == 204
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     assert fake_drive.soft_deleted == ["file-1"]
     row = await db.fetchrow(
@@ -1007,7 +1011,7 @@ async def test_build_taken_over_stops_without_writing(
     await db.execute("UPDATE song_uploads SET claim_id = 'the-new-owner'")
     fake_drive.fail_upload = RuntimeError("drive down")
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     # Not deleted as an unreferenced failure, no retry scheduled by the loser.
     row = await db.fetchrow("SELECT status, attempts, claim_id FROM song_uploads")
@@ -1033,89 +1037,13 @@ async def test_build_taken_over_after_upload_does_not_record(
     await asyncio.sleep(0.05)
     await db.execute("UPDATE song_uploads SET claim_id = 'the-new-owner'")
     fake_drive.gate.set()
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
     assert (
         await db.fetchval("SELECT drive_file_id FROM songs WHERE id = $1", song["id"])
         is None
     )
     assert await db.fetchval("SELECT drive_file_id FROM song_uploads") is None
-
-
-async def test_running_build_renews_its_lease(
-    client: httpx.AsyncClient,
-    person: Callable,
-    db: asyncpg.Connection,
-    fake_drive: FakeDrive,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(claims, "HEARTBEAT_S", 0.02)
-    alice = await person("alice")
-    fake_drive.gate = asyncio.Event()
-    await _upload(client, alice)
-    await asyncio.sleep(0.05)
-    first = await db.fetchval("SELECT updated_at FROM song_uploads")
-    # Wait for a renewal rather than a fixed time: on a loaded runner a fixed
-    # wait can end before the next heartbeat lands.
-    later = first
-    deadline = time.monotonic() + 2.0
-    while later == first and time.monotonic() < deadline:
-        await asyncio.sleep(0.02)
-        later = await db.fetchval("SELECT updated_at FROM song_uploads")
-    fake_drive.gate.set()
-    await song_builds.wait_for_builds()
-    assert later > first
-
-
-async def test_tick_starts_builds_without_waiting_and_caps_them(
-    client: httpx.AsyncClient,
-    person: Callable,
-    db: asyncpg.Connection,
-    fake_drive: FakeDrive,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from api_deejaytools.database import get_sessionmaker
-
-    alice = await person("alice")
-    fake_drive.gate = asyncio.Event()
-    await _upload(client, alice)
-    await _upload(client, alice, routine_name="Second")
-    for task in list(scheduling._in_flight):
-        task.cancel()
-    await asyncio.gather(*list(scheduling._in_flight), return_exceptions=True)
-    await db.execute("UPDATE song_uploads SET status = 'pending', next_attempt_at = 0")
-    monkeypatch.setattr(scheduling, "MAX_IN_FLIGHT", 1)
-
-    async with get_sessionmaker()() as session:
-        # Returns while the build is still blocked on Drive.
-        assert await asyncio.wait_for(song_builds.process_song_uploads(session), 2) == 1
-        assert await song_builds.process_song_uploads(session) == 0  # at the cap
-    fake_drive.gate.set()
-    await song_builds.wait_for_builds()
-    assert len(fake_drive.uploads) == 1
-
-
-async def test_a_failed_drive_share_is_reported_and_the_build_still_lands(
-    client: httpx.AsyncClient,
-    person: Callable,
-    fake_drive: FakeDrive,
-    db: asyncpg.Connection,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: list[BaseException] = []
-    monkeypatch.setattr(completion.sentry_sdk, "capture_exception", captured.append)
-
-    async def refuse(file_id: str, emails: Any) -> Any:
-        raise RuntimeError("drive said no")
-
-    monkeypatch.setattr(drive, "share_song_file", refuse)
-    alice = await person("alice")
-    song = await _upload(client, alice)
-    await song_builds.wait_for_builds()
-
-    row = await db.fetchrow("SELECT drive_file_id FROM songs WHERE id = $1", song["id"])
-    assert row["drive_file_id"]
-    assert any(str(e) == "drive said no" for e in captured)
 
 
 @pytest.mark.parametrize(

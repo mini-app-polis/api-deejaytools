@@ -1,7 +1,7 @@
 """The Drive layer (services/drive.py) over a real DriveFacade and a fake service.
 
 Covers docs/DRIVE.md "Configuration", "Folder layout" (names, sanitizing,
-find-or-create, the 1-hour cache and its clearing on a failed event copy) and
+find-or-create and the 1-hour cache) and
 ``softDeleteOnDrive``. No network: the Google client is the in-memory fake in
 drive_fakes.py.
 """
@@ -12,7 +12,6 @@ import json
 from typing import Any
 
 import pytest
-from mini_app_polis.google import drive as facade_module
 
 from api_deejaytools.config import get_settings
 from api_deejaytools.services import drive
@@ -114,23 +113,12 @@ async def test_every_operation_fails_fast_when_unconfigured(
     monkeypatch.setattr(drive, "_build_facade", no_client)
     assert drive.drive_configured() is False
     calls = [
-        drive.upload_song_file(
-            b"x", filename="f", mime_type="audio/mpeg", season_year="2027", division="C"
-        ),
-        drive.share_song_file("f", ["a@b.co"]),
+        drive.song_folder_id(season_year="2027", division="C"),
+        drive.find_song_file(key="k", value="v", season_year="2027", division="C"),
+        drive.download_file("f"),
         drive.soft_delete("f"),
-        drive.rename_file("f", "n"),
-        drive.copy_song_to_event_folder(
-            "s",
-            submission_id="sub",
-            filename="f",
-            season_year="2027",
-            event_name="E",
-            division="C",
-        ),
-        drive.ensure_event_folder(season_year="2027", event_name="E"),
-        drive.share_with_reader("f", "a@b.co"),
-        drive.remove_reader("f", "a@b.co"),
+        drive.list_subfolders("f"),
+        drive.trash_test_files(),
     ]
     for call in calls:
         with pytest.raises(drive.DriveNotConfiguredError) as info:
@@ -189,328 +177,54 @@ def test_credentials_use_drive_file_scope_and_the_files_key(
     assert seen["info"]["private_key"] == "-----BEGIN-----\nabc\n-----END-----\n"
 
 
-# --- upload ---------------------------------------------------------------------
+# --- song folders ---------------------------------------------------------------
 
 
-async def test_upload_goes_to_season_and_division_folders(
-    svc: FakeDriveService,
-) -> None:
-    file_id, folder_id = await drive.upload_song_file(
-        b"bytes",
-        filename="Ada_Classic_2027_v01.mp3",
-        mime_type="audio/mpeg",
-        season_year="2027",
-        division="  Pro/Am  ",
-        app_properties={"deejaytools_song_id": "song_1"},
-    )
-    assert svc.folder_path(folder_id) == ["2027", "Pro-Am"]
-    f = svc.files_by_id[file_id]
-    assert f["name"] == "Ada_Classic_2027_v01.mp3"
-    assert f["parents"] == [folder_id]
-    assert f["appProperties"] == {"deejaytools_song_id": "song_1"}
-    (create,) = (c for c in svc.ops("files.create") if "media_body" in c)
-    assert create["supportsAllDrives"] is True
-
-
-async def test_the_song_folder_is_the_one_an_upload_goes_into(
+async def test_a_songs_folder_is_its_season_and_division(
     svc: FakeDriveService,
 ) -> None:
     folder_id = await drive.song_folder_id(season_year="2027", division="  Pro/Am  ")
     assert svc.folder_path(folder_id) == ["2027", "Pro-Am"]
-    _, uploaded_into = await drive.upload_song_file(
-        b"x",
-        filename="f.mp3",
-        mime_type="audio/mpeg",
-        season_year="2027",
-        division="Pro/Am",
-    )
-    assert uploaded_into == folder_id
+    again = await drive.song_folder_id(season_year="2027", division="Pro/Am")
+    assert again == folder_id
 
 
-async def test_upload_with_empty_division_uses_unknown(svc: FakeDriveService) -> None:
-    _, folder_id = await drive.upload_song_file(
-        b"x", filename="f.mp3", mime_type="audio/mpeg", season_year="2027", division=""
-    )
+async def test_an_empty_division_is_the_unknown_folder(svc: FakeDriveService) -> None:
+    folder_id = await drive.song_folder_id(season_year="2027", division="")
     assert svc.folder_path(folder_id) == ["2027", "unknown"]
-
-
-async def test_share_delegates_to_the_facade(svc: FakeDriveService) -> None:
-    result = await drive.share_song_file(
-        "file_1", (e for e in [" A@B.co ", None, "a@b.co", "bad"])
-    )
-    assert result.shared == ["a@b.co"]
-    assert result.failed == []
-    (perm,) = svc.ops("permissions.create")
-    assert perm["body"] == {"role": "reader", "type": "user", "emailAddress": "a@b.co"}
-    assert perm["sendNotificationEmail"] is False
-
-
-async def test_share_leaves_out_clerk_test_addresses(svc: FakeDriveService) -> None:
-    result = await drive.share_song_file(
-        "file_1", ["E2E-Dancer+Clerk_Test@deejaytools.com", "a@b.co"]
-    )
-    assert result.shared == ["a@b.co"]
-    assert result.failed == []
-    (perm,) = svc.ops("permissions.create")
-    assert perm["body"]["emailAddress"] == "a@b.co"
-
-
-async def test_share_to_only_test_addresses_calls_drive_not_at_all(
-    svc: FakeDriveService,
-) -> None:
-    result = await drive.share_with_reader("folder_1", "e2e-staff+clerk_test@x.com")
-    assert (result.shared, result.failed) == ([], [])
-    assert svc.ops("permissions.create") == []
-
-
-# --- event folder access ---------------------------------------------------------
-
-
-async def test_event_folder_is_created_where_copies_go(svc: FakeDriveService) -> None:
-    folder_id = await drive.ensure_event_folder(
-        season_year="2027", event_name="Swing / Fling"
-    )
-    assert svc.folder_path(folder_id) == ["2027", "Events", "Swing - Fling"]
-    # Found again, not made twice.
-    drive.clear_drive_folder_cache()
-    assert (
-        await drive.ensure_event_folder(season_year="2027", event_name="Swing / Fling")
-        == folder_id
-    )
-
-
-async def test_failed_event_folder_resolution_drops_the_cache(
-    svc: FakeDriveService,
-) -> None:
-    await drive.ensure_event_folder(season_year="2027", event_name="E")
-    svc.fail_list = RuntimeError("drive down")
-    with pytest.raises(RuntimeError):
-        await drive.ensure_event_folder(season_year="2028", event_name="E")
-    svc.fail_list = None
-    lookups = len(svc.ops("files.list"))
-    await drive.ensure_event_folder(season_year="2027", event_name="E")
-    assert len(svc.ops("files.list")) > lookups  # looked up again, not cached
-
-
-async def test_share_with_reader_shares_one_address(svc: FakeDriveService) -> None:
-    result = await drive.share_with_reader("folder_1", " DJ@Example.com ")
-    assert result.shared == ["dj@example.com"]
-    (perm,) = svc.ops("permissions.create")
-    assert perm["fileId"] == "folder_1"
-    assert perm["body"] == {
-        "role": "reader",
-        "type": "user",
-        "emailAddress": "dj@example.com",
-    }
-
-
-async def test_remove_reader_removes_only_that_readers_permission(
-    svc: FakeDriveService,
-) -> None:
-    svc.permissions_page_size = 2  # the permissions come back over pages
-    svc.permissions_by_file["folder_1"] = [
-        {"id": "p1", "type": "user", "role": "reader", "emailAddress": "dj@x.co"},
-        {"id": "p2", "type": "user", "role": "writer", "emailAddress": "dj@x.co"},
-        {"id": "p3", "type": "user", "role": "reader", "emailAddress": "other@x.co"},
-        {"id": "p4", "type": "domain", "role": "reader"},
-        {"id": "p5", "type": "user", "role": "reader", "emailAddress": "DJ@x.co"},
-    ]
-    assert await drive.remove_reader("folder_1", " dj@X.co") == 2
-    assert [p["id"] for p in svc.permissions_by_file["folder_1"]] == ["p2", "p3", "p4"]
-    assert {d["permissionId"] for d in svc.ops("permissions.delete")} == {"p1", "p5"}
-    assert all(d["supportsAllDrives"] for d in svc.ops("permissions.delete"))
-    # Nothing left to remove: safe to repeat.
-    assert await drive.remove_reader("folder_1", "dj@x.co") == 0
-
-
-# --- event copy -----------------------------------------------------------------
-
-
-async def test_event_copy_folder_chain_and_tag(svc: FakeDriveService) -> None:
-    source = svc.add_file("orig.mp3", ["x"])
-    result = await drive.copy_song_to_event_folder(
-        source,
-        submission_id="sub_1",
-        filename="Ada_Classic_2027_v01.mp3",
-        season_year="2027",
-        event_name="Spring / Classic ",
-        division="Classic",
-        subfolder="Finals",
-    )
-    assert result.reused is False
-    assert svc.folder_path(result.folder_id) == [
-        "2027",
-        "Events",
-        "Spring - Classic",
-        "Classic",
-        "Finals",
-    ]
-    (copy,) = svc.ops("files.copy")
-    assert copy["fileId"] == source
-    assert copy["body"] == {
-        "parents": [result.folder_id],
-        "name": "Ada_Classic_2027_v01.mp3",
-        "appProperties": {"deejaytools_submission_id": "sub_1"},
-    }
-
-
-async def test_event_copy_without_subfolder_sits_in_division(
-    svc: FakeDriveService,
-) -> None:
-    result = await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="sub_1",
-        filename="f.mp3",
-        season_year="2027",
-        event_name="E",
-        division="Classic",
-    )
-    assert svc.folder_path(result.folder_id) == ["2027", "Events", "E", "Classic"]
-
-
-async def test_event_copy_reuses_a_tagged_copy(svc: FakeDriveService) -> None:
-    first = await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="sub_1",
-        filename="f.mp3",
-        season_year="2027",
-        event_name="E",
-        division="Classic",
-    )
-    second = await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="sub_1",
-        filename="f.mp3",
-        season_year="2027",
-        event_name="E",
-        division="Classic",
-    )
-    assert second.reused is True
-    assert second.file_id == first.file_id
-    assert len(svc.ops("files.copy")) == 1
 
 
 # --- folder cache ---------------------------------------------------------------
 
 
-async def _upload(season: str = "2027") -> str:
-    _, folder = await drive.upload_song_file(
-        b"x", filename="f", mime_type="audio/mpeg", season_year=season, division="C"
-    )
-    return folder
+async def _song_folder(season: str = "2027") -> str:
+    return await drive.song_folder_id(season_year=season, division="C")
 
 
 async def test_folders_are_cached_within_the_hour(
     svc: FakeDriveService, clock: Clock
 ) -> None:
-    await _upload()
+    await _song_folder()
     assert len(folder_lookups(svc)) == 2
     clock.now += 3599
-    await _upload()
+    await _song_folder()
     assert len(folder_lookups(svc)) == 2
 
 
 async def test_folder_cache_expires_after_an_hour(
     svc: FakeDriveService, clock: Clock
 ) -> None:
-    await _upload()
+    await _song_folder()
     clock.now += 3600
-    await _upload()
+    await _song_folder()
     assert len(folder_lookups(svc)) == 4
     # The facade's own cache was emptied, not just ours.
     clock.now += 10
-    await _upload()
+    await _song_folder()
     assert len(folder_lookups(svc)) == 4
 
 
-async def test_failed_event_copy_drops_the_whole_cache(
-    svc: FakeDriveService, clock: Clock
-) -> None:
-    await _upload()  # caches 2027 and 2027/C
-    assert facade_module.FOLDER_CACHE
-    svc.fail_copy = RuntimeError("Drive down")
-    with pytest.raises(RuntimeError, match="Drive down"):
-        await drive.copy_song_to_event_folder(
-            "src",
-            submission_id="s",
-            filename="f",
-            season_year="2027",
-            event_name="E",
-            division="C",
-        )
-    assert facade_module.FOLDER_CACHE == {}
-    before = len(folder_lookups(svc))
-    await _upload()
-    assert len(folder_lookups(svc)) == before + 2
-
-
-async def test_failed_folder_resolution_in_a_copy_also_drops_the_cache(
-    svc: FakeDriveService, clock: Clock
-) -> None:
-    await _upload()
-    svc.fail_list = RuntimeError("stale parent")
-    with pytest.raises(RuntimeError, match="stale parent"):
-        await drive.copy_song_to_event_folder(
-            "src",
-            submission_id="s",
-            filename="f",
-            season_year="2027",
-            event_name="E",
-            division="C",
-        )
-    assert facade_module.FOLDER_CACHE == {}
-
-
-async def test_failed_upload_does_not_drop_the_cache(
-    svc: FakeDriveService, clock: Clock
-) -> None:
-    await _upload()
-    cached = dict(facade_module.FOLDER_CACHE)
-    svc.fail_list = RuntimeError("down")
-    with pytest.raises(RuntimeError):
-        await _upload("2028")
-    assert facade_module.FOLDER_CACHE == cached
-
-
-async def test_a_folder_deleted_under_the_cache_recovers_after_a_failed_copy(
-    svc: FakeDriveService, clock: Clock
-) -> None:
-    first = await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="a",
-        filename="f",
-        season_year="2027",
-        event_name="E",
-        division="C",
-    )
-    # Someone deletes the event folder chain in Drive; the cached ids are dead.
-    for fid in list(svc.files_by_id):
-        if svc.files_by_id[fid]["name"] in {"Events", "E", "C"}:
-            del svc.files_by_id[fid]
-    svc.fail_copy = RuntimeError("parent not found")
-    with pytest.raises(RuntimeError):
-        await drive.copy_song_to_event_folder(
-            "src",
-            submission_id="b",
-            filename="f",
-            season_year="2027",
-            event_name="E",
-            division="C",
-        )
-    svc.fail_copy = None
-    retry = await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="b",
-        filename="f",
-        season_year="2027",
-        event_name="E",
-        division="C",
-    )
-    assert retry.folder_id != first.folder_id
-    assert retry.folder_id in svc.files_by_id
-
-
-# --- soft delete and rename -------------------------------------------------------
+# --- soft delete ----------------------------------------------------------------
 
 
 async def test_soft_delete_moves_into_deprecated_removing_all_parents(
@@ -564,23 +278,6 @@ def test_files_are_test_files_everywhere_but_production(
     assert MARKS_TEST_FILES() is expected
 
 
-async def test_a_test_upload_carries_the_test_tag(
-    svc: FakeDriveService, test_files: None
-) -> None:
-    file_id, _ = await drive.upload_song_file(
-        b"bytes",
-        filename="f.mp3",
-        mime_type="audio/mpeg",
-        season_year="2027",
-        division="Classic",
-        app_properties={"deejaytools_song_id": "song_1"},
-    )
-    assert svc.files_by_id[file_id]["appProperties"] == {
-        "deejaytools_song_id": "song_1",
-        "deejaytools_test_file": "1",
-    }
-
-
 def test_a_song_files_app_properties_carry_the_test_tag_only_for_test_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -589,24 +286,6 @@ def test_a_song_files_app_properties_carry_the_test_tag_only_for_test_files(
     monkeypatch.setattr(drive, "_marks_test_files", lambda: True)
     assert drive.song_app_properties(props) == {
         "deejaytools_song_id": "song_1",
-        "deejaytools_test_file": "1",
-    }
-
-
-async def test_a_test_event_copy_carries_both_tags(
-    svc: FakeDriveService, test_files: None
-) -> None:
-    await drive.copy_song_to_event_folder(
-        "src",
-        submission_id="sub_1",
-        filename="f.mp3",
-        season_year="2027",
-        event_name="E",
-        division="Classic",
-    )
-    (copy,) = svc.ops("files.copy")
-    assert copy["body"]["appProperties"] == {
-        "deejaytools_submission_id": "sub_1",
         "deejaytools_test_file": "1",
     }
 
@@ -645,18 +324,6 @@ async def test_trash_test_files_trashes_only_tagged_files_anywhere(
     assert all(svc.trashed(f) for f in tagged)
     assert not any(svc.trashed(f) for f in real)
     assert not any(svc.trashed(f) for f in (division, finals, deprecated))
-
-
-async def test_rename_is_a_noop_when_the_name_matches(svc: FakeDriveService) -> None:
-    file_id = svc.add_file("same.mp3", ["p"])
-    assert await drive.rename_file(file_id, "same.mp3") is False
-    assert svc.ops("files.update") == []
-
-
-async def test_rename_updates_a_different_name(svc: FakeDriveService) -> None:
-    file_id = svc.add_file("old.mp3", ["p"])
-    assert await drive.rename_file(file_id, "new.mp3") is True
-    assert svc.files_by_id[file_id]["name"] == "new.mp3"
 
 
 async def test_each_worker_thread_gets_its_own_client(

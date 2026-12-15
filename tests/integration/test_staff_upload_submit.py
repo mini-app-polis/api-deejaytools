@@ -18,14 +18,14 @@ import httpx
 import pytest
 
 from api_deejaytools.routers import song_uploads as song_upload_routes
-from api_deejaytools.services import song_builds
 
+from . import stand_in_worker
 from .content_helpers import insert_song, new_id, record_trash_contexts
 from .queue_helpers import insert_partner
 from .test_song_uploads import MP3, FakeDrive, fake_drive  # noqa: F401 - fixture
 
-# An upload is built here, by the API's own build (conftest.builds_here).
-pytestmark = pytest.mark.usefixtures("builds_here")
+# An upload is built by the stand-in worker (conftest.builds_by_worker).
+pytestmark = pytest.mark.usefixtures("builds_by_worker")
 
 UPLOAD_URL = "/v1/songs/upload/chunk"
 
@@ -225,7 +225,7 @@ async def test_an_upload_on_behalf_is_submitted_to_the_event(
         "SELECT uploaded_by_user_id FROM song_uploads WHERE song_id = $1",
         song["id"],
     )
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert uploader == w["routines"].id
     # The build queued the copy with the commit that recorded the file.
     jobs = await db.fetch(
@@ -252,7 +252,7 @@ async def test_a_taken_slot_is_409_and_nothing_is_saved(
         submit_to_event="true",
     )
     assert first.status_code == 200, first.text
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     songs = await db.fetchval("SELECT count(*) FROM songs")
     submissions = await db.fetchval("SELECT count(*) FROM event_song_submissions")
 
@@ -302,7 +302,7 @@ async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
     }
     first = await _upload(client, w["routines"], **common)
     assert first.status_code == 200, first.text
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     old_id = first.json()["data"]["submission"]["id"]
 
     refused = await _upload(client, w["routines"], replace="maybe", **common)
@@ -316,7 +316,7 @@ async def test_replace_true_swaps_the_dancers_submission_in_one_upload(
     )
     res = await _upload(client, w["routines"], replace="true", **common)
     assert res.status_code == 200, res.text
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     new = res.json()["data"]["submission"]
     assert new["id"] != old_id
     rows = await db.fetch(
@@ -442,7 +442,7 @@ async def test_an_upload_without_submit_to_event_is_not_submitted(
     )
     assert res.status_code == 200, res.text
     assert "submission" not in res.json()["data"]
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     assert await db.fetchval("SELECT count(*) FROM event_song_submissions") == 1
 
 
@@ -499,7 +499,7 @@ async def test_a_staff_upload_at_the_open_enters_the_round_sent(
     again = await upload("prelims_only")
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "ENTITY_SLOT_TAKEN"
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
 
 
 async def test_a_round_is_refused_where_rounds_do_not_split(

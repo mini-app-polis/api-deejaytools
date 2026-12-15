@@ -1,9 +1,9 @@
 """Each song's length, read from its file in Drive.
 
 Staff see it next to each submission, to check a routine's music against its
-division's time limit. A song's build reads it from the uploaded bytes
-(``read_duration_ms``, called from ``song_builds``). deejaytools-worker-cog
-measures the rest one at a time: every song with a Drive file and no length
+division's time limit. deejaytools-worker-cog reads it from the
+bytes it uploads when it builds a song (the build's completion records it),
+and measures the rest one at a time: every song with a Drive file and no length
 yet, those never tried first. That is the songs uploaded before
 lengths were kept, as a backlog, and the few builds that never read their
 bytes (one that found its file already in Drive) or could not read a length

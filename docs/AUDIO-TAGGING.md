@@ -1,14 +1,17 @@
 # Audio tagging
 
-What the API writes into every uploaded song file before it goes to Drive.
+What is written into every uploaded song file before it goes to Drive.
 DJ software reads these tags directly (event folders are played from as-is), so
 the output is part of the contract: a reimplementation must produce the same
 fields with the same values. It does **not** need to be byte-identical. Frame
 order, padding and text encoding are free as long as the fields read back the same.
 
-Source: [`src/api_deejaytools/services/tagging.py`](../src/api_deejaytools/services/tagging.py) (`tag_song_bytes`), called once
-per build from [`services/song_builds/pipeline.py`](../src/api_deejaytools/services/song_builds/pipeline.py).
-Tests: [`tests/unit/test_tagging.py`](../tests/unit/test_tagging.py).
+deejaytools-worker-cog writes the tags (its `tagging.py`, with fixtures for
+each format in its `tests/unit/test_tagging.py`), once per build
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)). The API
+decides the values: [`services/song_builds/pipeline.py`](../src/api_deejaytools/services/song_builds/pipeline.py)
+(`song_tags`), and the genres in
+[`services/tagging.py`](../src/api_deejaytools/services/tagging.py).
 Where the tagged file goes: [DRIVE.md](./DRIVE.md#background-build).
 
 ---
@@ -216,6 +219,6 @@ appended to the end of `ilst`. Other `ilst` entries (album, cover art, …) are 
 ## Checking a reimplementation
 
 Read the output back with an independent reader (`ffprobe -show_format`, `mutagen`,
-`music-metadata`) and compare fields, not bytes. `tests/unit/test_tagging.py`
-has fixtures for each format, including provenance, missing containers,
-fast-start offsets and 64-bit atoms.
+`music-metadata`) and compare fields, not bytes. deejaytools-worker-cog's
+`tests/unit/test_tagging.py` has fixtures for each format, including
+provenance, missing containers, fast-start offsets and 64-bit atoms.

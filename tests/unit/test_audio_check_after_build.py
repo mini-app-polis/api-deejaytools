@@ -1,9 +1,7 @@
-"""A song's audio check right after its build records it
-(services/song_builds/completion.py ``_check_audio``,
-services/audio_checks.py ``check_song_if_due``): the check lock, the bytes
-already in hand, the AI detection choice, and a failure that never fails
-the build. With no database: the session and the lock are stand-ins;
-tests/integration/test_audio_check_after_build.py runs it on Postgres.
+"""One song's audio check when it is due (services/audio_checks.py
+``check_song_if_due``): the check lock, the bytes already in hand, and the
+AI detection choice. With no database: the session and the lock are
+stand-ins; tests/integration/test_audio_check_songs.py runs it on Postgres.
 """
 
 from __future__ import annotations
@@ -17,9 +15,8 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from api_deejaytools.models import Song
-from api_deejaytools.services import audio_checks, drive, notifications, shlabs
+from api_deejaytools.services import audio_checks, drive, shlabs
 from api_deejaytools.services.audio_checks import AudioMeasurement
-from api_deejaytools.services.song_builds import completion
 
 
 class _Result:
@@ -200,42 +197,3 @@ def _maker(db: Any) -> Any:
         yield db
 
     return session
-
-
-async def test_the_build_checks_its_song_with_the_bytes_it_uploaded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[str, bytes | None]] = []
-
-    async def check(db: Any, song_id: str, *, data: bytes | None = None) -> bool:
-        calls.append((song_id, data))
-        return True
-
-    monkeypatch.setattr(audio_checks, "check_song_if_due", check)
-
-    await completion._check_audio(_maker(object()), "s1", b"tagged")
-
-    assert calls == [("s1", b"tagged")]
-
-
-async def test_a_failed_check_never_fails_the_build_and_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def check(db: Any, song_id: str, *, data: bytes | None = None) -> bool:
-        raise RuntimeError("database gone")
-
-    reported: list[tuple[str, str]] = []
-    monkeypatch.setattr(audio_checks, "check_song_if_due", check)
-    monkeypatch.setattr(
-        notifications,
-        "report_fault_once",
-        lambda key, where, exc, **_: reported.append((key, where)),
-    )
-    monkeypatch.setattr(completion.sentry_sdk, "capture_exception", lambda exc: "e1")
-    errors: list[str] = []
-    monkeypatch.setattr(completion.logger, "error", errors.append)
-
-    await completion._check_audio(_maker(object()), "s1", None)
-
-    assert reported == [("scheduler.audio_checks", "song build · audio check")]
-    assert len(errors) == 1 and "audio_check_after_build_failed song=s1" in errors[0]

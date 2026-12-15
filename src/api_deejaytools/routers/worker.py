@@ -233,7 +233,7 @@ def _lease_lost() -> ApiError:
     response_model=WorkerResponse,
     summary="Claim the next Drive job handed to the worker",
     description=(
-        "The oldest due Drive job of a kind handed to the worker, claimed with the queue's lease; null when none is due. A job of a kind with a claim context (copy, rename, move, the share kinds and the FX kinds) carries what its runner reads."
+        "The oldest due Drive job of a kind handed to the worker, claimed with the queue's lease; null when none is due. A job of a kind with a claim context (copy, rename, move, the share kinds and the FX kinds) carries what the worker reads before its Drive calls."
     ),
 )
 async def claim_drive_job(
@@ -262,7 +262,7 @@ async def claim_drive_job(
     response_model=WorkerResponse,
     summary="Record that the worker did a Drive job",
     description=(
-        "Marks the job done; a copy, share_event_folder, move_user_shares or FX completion carries its result (400 without it), recorded as the kind's runner records it. 409 LEASE_LOST when the worker no longer holds the job."
+        "Marks the job done; a copy, share_event_folder, move_user_shares or FX completion carries its result (400 without it), which the API records. 409 LEASE_LOST when the worker no longer holds the job."
     ),
 )
 async def complete_drive_job(
@@ -271,8 +271,8 @@ async def complete_drive_job(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
-    """Record that the worker did the job: the kind's result (``RESULTS``)
-    is recorded as the kind's runner records it."""
+    """Record that the worker did the job, with the kind's result
+    (``RESULTS``)."""
     job = await processor.running_worker_job(session, id, worker_queue.WORKER_KINDS)
     if job is None:
         raise _lease_lost()
@@ -716,7 +716,7 @@ async def claim_song_build(
     response_model=WorkerResponse,
     summary="Renew a song build's lease",
     description=(
-        "Renews the lease while the worker works, as the build's heartbeat does. 409 LEASE_LOST when the claim no longer holds the build."
+        "Renews the lease while the worker works. 409 LEASE_LOST when the claim no longer holds the build."
     ),
 )
 async def renew_song_build(

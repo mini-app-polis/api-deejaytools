@@ -1,13 +1,7 @@
-"""The build itself: claim the upload, name the file, read its length, tag
-it, upload it to Drive (or reuse a file already uploaded for the song), and
-hand over to ``completion`` to record it and check its audio, or to
-``failure`` when a step raises.
-
-The length is read from the bytes being uploaded. A build that reuses a file
-already in Drive never loads them, so that song is left to the scheduler's
-song-length step (``song_lengths``), as is one whose length cannot be read.
-The audio check measures the bytes uploaded too; for a reused file it
-downloads it.
+"""What a claimed build is: its song and people (``prepare_build``), the
+filename it is uploaded under, and the tags written into it
+(``song_tags``). deejaytools-worker-cog tags and uploads the file
+(``worker``).
 
 The filename is reserved under a per-slot advisory lock, so two uploads in
 flight for the same slot never get the same ``vNN``.
@@ -15,25 +9,18 @@ flight for the same slot never get the same ``vNN``.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import re
 from dataclasses import dataclass
 
-from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
+from mini_app_polis.logger import get_logger
 from sqlalchemy import select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ...database import get_sessionmaker
 from ...domain import division_label
 from ...models import ManagedPartnership, Partner, Song, SongUpload, User
-from .. import drive
 from ..audio_format import extension_for
-from ..song_lengths import read_duration_ms
-from ..tagging import SONG_GENRE, tag_song_bytes
-from .claims import LostClaim, _claim, _heartbeat, _update_mine
-from .completion import _check_audio, _compose_announcement, _finish, _share
-from .failure import _on_failure
+from ..tagging import SONG_GENRE
+from .claims import _update_mine
 from .naming import (
     entity_names,
     file_extension,
@@ -48,34 +35,6 @@ SONG_APP_PROPERTY = "deejaytools_song_id"
 """Drive appProperty naming the song a file was uploaded for."""
 
 _VERSION_RE = re.compile(r"_v(\d+)(?:\.[^.]*)?$")
-
-
-async def build_song(song_id: str) -> bool:
-    """Claim and run one build. True when the song now has its file.
-
-    Never raises: a failure deletes an unreferenced song (and deprecates any
-    file already uploaded) or schedules a retry.
-    """
-    maker = get_sessionmaker()
-    async with maker() as db:
-        claim = await _claim(db, song_id)
-    if claim is None:
-        return False
-    heartbeat = asyncio.ensure_future(_heartbeat(maker, song_id, claim))
-    try:
-        return await _build(maker, song_id, claim)
-    except LostClaim:
-        logger.warning(
-            with_log_prefix(LOG_WARNING, f"song_build_claim_lost song={song_id}")
-        )
-        return False
-    except Exception as exc:  # noqa: BLE001 - every failure is handled below
-        await _on_failure(maker, song_id, claim, exc)
-        return False
-    finally:
-        heartbeat.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat
 
 
 async def _load_people(
@@ -283,76 +242,3 @@ async def prepare_build(
         first=first,
         second=second,
     )
-
-
-async def _build(
-    maker: async_sessionmaker[AsyncSession], song_id: str, claim: str
-) -> bool:
-    prepared = await prepare_build(maker, song_id, claim)
-    if prepared is None:
-        return False  # deleted meanwhile; the cascade took the upload with it
-    song, user, partner = prepared.song, prepared.user, prepared.partner
-    managed, uploader = prepared.managed, prepared.uploader
-    season, processed_filename = prepared.season, prepared.processed_filename
-    drive_file_id, drive_folder_id = prepared.drive_file_id, prepared.drive_folder_id
-    mime_type, original_filename = prepared.mime_type, prepared.original_filename
-
-    duration_ms: int | None = None
-    uploaded: bytes | None = None
-    if drive_file_id is None or drive_folder_id is None:
-        found = await drive.find_song_file(
-            key=SONG_APP_PROPERTY,
-            value=song.id,
-            season_year=season,
-            division=song.division or "",
-        )
-        if found is None:
-            async with maker() as db:
-                data = (
-                    await db.execute(
-                        select(SongUpload.data).where(SongUpload.song_id == song.id)
-                    )
-                ).scalar_one()
-            duration_ms = await asyncio.to_thread(read_duration_ms, data)
-            tagged = await asyncio.to_thread(
-                tag_song_bytes, data, **song_tags(prepared), mime_type=mime_type
-            )
-            # Only the tagged bytes are needed from here (the audio check
-            # measures them), so a large file is not held twice meanwhile.
-            del data
-            found = await drive.upload_song_file(
-                tagged,
-                filename=processed_filename,
-                mime_type=mime_type,
-                season_year=season,
-                division=song.division or "",
-                app_properties={SONG_APP_PROPERTY: song.id},
-            )
-            uploaded = tagged
-        drive_file_id, drive_folder_id = found
-        async with maker() as db:
-            await _update_mine(
-                db,
-                song.id,
-                claim,
-                drive_file_id=drive_file_id,
-                drive_folder_id=drive_folder_id,
-            )
-            await db.commit()
-
-    await _share(song, user, partner, drive_file_id)
-    built = await _finish(
-        maker,
-        song.id,
-        claim,
-        announcement=_compose_announcement(song, user, partner, managed, uploader),
-        original_filename=original_filename,
-        processed_filename=processed_filename,
-        season=season,
-        drive_file_id=drive_file_id,
-        drive_folder_id=drive_folder_id,
-        duration_ms=duration_ms,
-    )
-    if built:
-        await _check_audio(maker, song.id, uploaded)
-    return built

@@ -300,18 +300,26 @@ def _no_sqs_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def builds_here(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The API's own build stands in for deejaytools-worker-cog: an upload's
-    wake-up starts ``song_builds.build_song`` in this process instead of
-    reaching the queue, so a test can follow an upload through its build.
-    Every other message is sent as usual."""
-    from api_deejaytools.services import song_builds, worker_queue
+def builds_by_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """deejaytools-worker-cog's song builds run in this process: an upload's
+    wake-up has the stand-in worker (tests/integration/stand_in_worker.py)
+    claim and run the build due first through ``/v1/worker/song-builds``,
+    so a test can follow an upload through its build. Every other message is
+    sent as usual. Drive is configured; the test's fake answers the rest."""
+    from api_deejaytools.config import get_settings
+    from api_deejaytools.services import drive, worker_queue
 
+    from . import stand_in_worker
+
+    monkeypatch.setattr(
+        get_settings(), "DEEJAYTOOLS_WORKER_COG_API_KEY", stand_in_worker.KEY
+    )
+    monkeypatch.setattr(drive, "drive_configured", lambda: True)
     send = worker_queue.send_in_background
 
     def wake(message: dict[str, Any], dedup_id: str) -> None:
         if message["type"] == worker_queue.SONG_BUILD:
-            song_builds.start_build(message["payload"]["song_id"])
+            stand_in_worker.start_build()
         else:
             send(message, dedup_id)
 
@@ -319,13 +327,15 @@ def builds_here(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-async def _finish_background_builds() -> AsyncIterator[None]:
-    """Let song builds a test started finish before the next test empties
-    the database under them."""
-    yield
-    from api_deejaytools.services import song_builds
+async def _stand_in_worker() -> AsyncIterator[None]:
+    """The stand-in worker starts with no Drive and its pass-through tagging,
+    and the builds a test started finish before the next test empties the
+    database under them."""
+    from . import stand_in_worker
 
-    await song_builds.wait_for_builds()
+    stand_in_worker.reset()
+    yield
+    await stand_in_worker.wait_for_builds()
 
 
 @pytest.fixture(autouse=True)
@@ -352,9 +362,9 @@ async def _no_discord_network(
     notifications.reset()
     discord.reset_cooldowns()
     yield
-    from api_deejaytools.services import song_builds
+    from . import stand_in_worker
 
-    await song_builds.wait_for_builds()
+    await stand_in_worker.wait_for_builds()
     await activity.wait_for_deliveries()
     assert leaked == [], "a test posted to Discord"
 

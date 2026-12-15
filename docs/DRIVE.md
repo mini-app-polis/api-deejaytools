@@ -13,9 +13,8 @@ The worker also reads each song's length from its file
 they are empty ([Event folder sweep](#event-folder-sweep)). The scheduler runs
 none of this work; it only wakes the worker.
 
-The build steps and the per-kind behaviour below are what the API records
-around the worker's Drive calls, and what the API's own build
-(`song_builds.build_song`) does; nothing schedules it.
+The build steps and the per-kind behaviour below are what the worker does
+and what the API records around its Drive calls.
 
 Source: [`services/drive.py`](../src/api_deejaytools/services/drive.py),
 [`services/drive_jobs/`](../src/api_deejaytools/services/drive_jobs/),
@@ -82,12 +81,10 @@ to one space, the result is trimmed, and an empty result becomes `unknown`.
 **Find-or-create:** a folder is looked up by exact name, parent, folder MIME type
 and `trashed=false` (single quotes and backslashes in the name are escaped for
 the Drive query); the first match wins, otherwise it is created. Resolved ids are
-cached process-locally for **1 hour** keyed by `(parentId, name)`. The whole
-cache is dropped whenever an event copy fails, so a folder deleted out from
-under the cache recovers on the next retry. Nothing else clears it: an upload or a
-`trash` job that hits a stale cached folder keeps failing until the hour is up.
-A folder the [event folder sweep](#event-folder-sweep) trashes is dropped from
-the cache at once.
+cached process-locally for **1 hour** keyed by `(parentId, name)`, in the API
+(a song's folder for a build's claim, `_deprecated`) and in
+deejaytools-worker-cog alike. In the API nothing else clears it: a lookup
+that hits a stale cached folder keeps failing until the hour is up.
 
 ### Season year
 
@@ -261,14 +258,10 @@ renewing; a build that lost its claim stops without writing anything.
     the first has recorded the copy. Best-effort: a failure logs
     `drive_copy_requeue_failed`, goes to Sentry (`stage: "requeue"`), and does
     **not** count as a failed build.
-11. **Audio check:** the song is checked against the music standard at once
-    ([AUDIO-CHECKS.md](./AUDIO-CHECKS.md) "When songs are checked"), from the
-    tagged bytes step 7 uploaded; a build that reused a file already in Drive
-    downloads it. The same check as the worker's, under the song's check
-    lock, so it is made once if the worker reaches the song too, and it
-    counts against nobody's daily checks. It never fails the build: a failure
-    logs `audio_check_after_build_failed`, goes to Sentry
-    (`subsystem: "audio_checks"`), and leaves the song for the worker.
+11. **Audio check:** the song is checked against the music standard by the
+    worker's audio check ([AUDIO-CHECKS.md](./AUDIO-CHECKS.md) "When songs
+    are checked"), which the tick wakes it for once the song has its file.
+    It never fails the build.
 
 **Failure:** a failure in steps 1–9 is handled by what references the song.
 A song nothing references yet (no submission, no check-in) is hard-deleted,
@@ -297,10 +290,10 @@ The build keeps its row, claim, lease and retries here (ADR-0001):
   (`POST …/drive-file`) as soon as the upload returns. It is recorded only
   over none, so a retry is handed that file and never uploads again; a
   second, different file posted is queued for trashing. The worker renews
-  the lease (`POST …/renew`) while it works, as the build renews its own.
+  the lease (`POST …/renew`) while it works.
 - The worker shares the file (step 8) and completes (`POST …/complete`, with
-  the length it read): steps 9–10 run here as for a build. Step 11 is left
-  to the worker's audio check, which the tick wakes it for. A failure
+  the length it read): steps 9–10 run here. Step 11 follows as the worker's
+  audio check. A failure
   (`POST …/fail`) is handled as above, the recorded file kept for the
   retry.
 
@@ -773,8 +766,7 @@ for its original and tagged file; a job still queued for it finds it removed.
    the staging, success.
 2. Upload the staged bytes, untouched, to `<root>/FX/_originals/` under the
    original filename, tagged with the appProperty `deejaytools_fx_song_id`;
-   a file already there with it (an earlier run's) is reused
-   (`drive.upload_fx_original`).
+   a file already there with it (an earlier run's) is reused.
 3. Record `drive_file_id` while still null, delete the staging, and queue
    `retag_fx_song`. A song removed from the pool during the upload gets its
    file trashed instead.
@@ -793,13 +785,12 @@ for its original and tagged file; a job still queued for it finds it removed.
 4. Upload it to `<root>/FX/` (`<root>/FX/_event_only/` for an event-only
    song) named `<title>.<ext>` (title cleaned as a folder
    name), tagged with the appProperty `deejaytools_fx_tagged` = the song id
-   and a digest of the tags; a file already there with it is reused
-   (`drive.upload_fx_tagged`).
+   and a digest of the tags; a file already there with it is reused.
 5. Record it and the tags, only over the tagged file this run started from;
    then queue a `trash` job for that one and `place_event_fx` for every
    event the song was added to that has no copy yet (added before it was
-   tagged). When the song moved on meanwhile, the new file is soft-deleted
-   instead.
+   tagged). When the song moved on meanwhile, the new file is queued for
+   trashing instead.
 
 **`place_event_fx`**
 
@@ -810,11 +801,10 @@ for its original and tagged file; a job still queued for it finds it removed.
 3. Copy the tagged file to
    `<root>/<event season>/Events/<event name>/FX/<category>[/<sub-category>]/<title>.<ext>`,
    tagged with the appProperty `deejaytools_event_fx_copy` = the row id and
-   the source file's id; a copy already there with it is reused
-   (`drive.copy_fx_to_event_folder`).
+   the source file's id; a copy already there with it is reused.
 4. Record the copy, its folder and its source while the row still has no
    copy. When the row moved on meanwhile (removed, or another run recorded
-   one), the new copy is soft-deleted instead.
+   one), the new copy is queued for trashing instead.
 
 The pool is not shared with anyone; the service account alone reads it.
 The event folder is shared with the event's DJs, Routines staff and event managers already,

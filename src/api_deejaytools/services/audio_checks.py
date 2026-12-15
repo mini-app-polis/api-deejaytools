@@ -32,8 +32,8 @@ song (:func:`claim_audio_check`, leased in ``song_leases``), downloads and
 measures it with the same FFmpeg passes, and the API records what it
 measured with :func:`record_worker_check`: under the check lock, only if the
 song is still due, and with SH Labs' AI detection and the write of
-:func:`record_check`. The API build's check (:func:`check_song_if_due`)
-takes the same lock and looks again whether the song is due.
+:func:`record_check`. :func:`check_song_if_due` takes the same lock and
+looks again whether the song is due.
 """
 
 from __future__ import annotations
