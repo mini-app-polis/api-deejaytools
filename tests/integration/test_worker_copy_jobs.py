@@ -41,10 +41,11 @@ def no_drive(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("the API called Drive for a worker kind")
 
     for name in (
-        "copy_song_to_event_folder",
-        "rename_file",
-        "move_event_copy",
+        "song_folder_id",
+        "find_song_file",
+        "download_file",
         "soft_delete",
+        "list_subfolders",
     ):
         monkeypatch.setattr(drive, name, refuse)
 

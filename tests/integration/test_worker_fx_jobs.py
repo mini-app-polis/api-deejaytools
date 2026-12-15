@@ -52,11 +52,11 @@ def no_drive(monkeypatch: pytest.MonkeyPatch) -> None:
         refuse()
 
     for name in (
-        "upload_fx_original",
-        "upload_fx_tagged",
+        "song_folder_id",
+        "find_song_file",
         "download_file",
-        "copy_fx_to_event_folder",
         "soft_delete",
+        "list_subfolders",
     ):
         monkeypatch.setattr(drive, name, refuse_async)
 

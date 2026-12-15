@@ -328,7 +328,7 @@ def builds_by_worker(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 async def _stand_in_worker() -> AsyncIterator[None]:
-    """The stand-in worker starts with no Drive and the API's own tagging,
+    """The stand-in worker starts with no Drive and its pass-through tagging,
     and the builds a test started finish before the next test empties the
     database under them."""
     from . import stand_in_worker

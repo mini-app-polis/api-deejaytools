@@ -2,13 +2,14 @@
 
 Drive is replaced at its edges: uploads, downloads and copies are recorded
 and answered with made-up file ids, and tagging is recorded rather than
-done (tests/unit/test_tagging.py tags real bytes).
+done (deejaytools-worker-cog's tests tag real bytes).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import asyncpg
@@ -16,7 +17,6 @@ import httpx
 import pytest
 
 from api_deejaytools.config import get_settings
-from api_deejaytools.services.drive import EventCopyResult
 from api_deejaytools.services.tagging import FX_GENRE
 
 from . import stand_in_worker
@@ -26,6 +26,15 @@ EVENT = {"name": "Swing Fling", "start_date": "2026-05-01", "end_date": "2026-05
 
 MP3 = b"ID3" + b"\x00" * 64
 """Enough bytes for the magic-byte check to call it an MP3."""
+
+
+@dataclass(frozen=True)
+class EventCopy:
+    """An event copy the worker's Drive made."""
+
+    file_id: str
+    folder_id: str
+    reused: bool
 
 
 @pytest.fixture(autouse=True)
@@ -58,14 +67,10 @@ def fake_drive(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             made["tagged"].append({"data": data, **kw})
             return f"tagged_{len(made['tagged'])}"
 
-        async def copy_fx_to_event_folder(
-            self, source: str, **kw: Any
-        ) -> EventCopyResult:
+        async def copy_fx_to_event_folder(self, source: str, **kw: Any) -> EventCopy:
             made["copies"].append({"source": source, **kw})
             n = len(made["copies"])
-            return EventCopyResult(
-                f"copy_{n}", f"folder_{kw['category']}", reused=False
-            )
+            return EventCopy(f"copy_{n}", f"folder_{kw['category']}", reused=False)
 
     def tag(data: bytes, **kw: Any) -> bytes:
         made["tags"].append({"data": data, **kw})
@@ -701,10 +706,10 @@ async def test_a_copy_made_for_a_removed_row_is_discarded(
         )
     ).json()["data"]["id"]
 
-    async def copy(_source: str, **_kw: Any) -> EventCopyResult:
+    async def copy(_source: str, **_kw: Any) -> EventCopy:
         # Removed from the event while the copy is being made.
         await db.execute("DELETE FROM event_fx_songs WHERE id = $1", added)
-        return EventCopyResult("late_copy", "folder", reused=False)
+        return EventCopy("late_copy", "folder", reused=False)
 
     monkeypatch.setattr(stand_in_worker._drive, "copy_fx_to_event_folder", copy)
     assert await _place(added) == "place_event_fx"

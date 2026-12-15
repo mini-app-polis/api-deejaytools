@@ -19,37 +19,39 @@ Folder layout, as docs/DRIVE.md "Folder layout"::
 Season year, division, event name and round subfolder go through
 ``sanitize_folder_name``; ``Events`` and ``_deprecated`` are literal.
 
+deejaytools-worker-cog makes every file (ADR-0020): song builds, event
+copies, the FX pool and its event copies, shares and folder trashing. What
+is left here is what the API itself does in Drive: the folder a song's file
+goes in and a file already uploaded for it (a build's claim), downloads,
+soft deletes, an event's FX subfolders, and the test-file cleanup.
+
 Credentials are the deejaytools service account's, from three
 environment variables, with the ``drive`` scope: the account sees and changes
 what is shared with it, the root folder and everything below it, whoever put
-a file there (a DJ's VirtualDJ writes its own files beside the songs, and an
-event folder holding one still has to be shared). If any of the three is missing or
-empty, every operation raises ``DriveNotConfiguredError`` with the message
+a file there. If any of the three is missing or empty, every operation raises
+``DriveNotConfiguredError`` with the message
 ``Google Drive environment variables are not configured`` before touching
 the network (nothing checks this at boot).
 
 **Folder cache.** Resolved folder ids are reused for at most an hour, keyed by
-``(parent, name)``, and the whole cache is dropped whenever an event copy fails
-so a folder deleted out from under it recovers on the next retry. The ids
-actually live in DriveFacade's process-wide ``FOLDER_CACHE``, which has no
-expiry of its own (its key is ``"<parent>/<name>"``, i.e. the same
-``(parent, name)``). The TTL is imposed from here as a cache *generation*: the
-first lookup after a clear starts the generation, and the first lookup an hour
-or more after that start empties ``FOLDER_CACHE`` (``clear_folder_cache()``)
-and starts a new one. Every cached id was resolved inside the current
-generation, so none is ever reused more than an hour after it was looked up;
-some are dropped earlier than an hour, which costs one extra lookup each.
-This module is the only user of ``ensure_folder`` in this process, so nothing
-else fills or relies on that cache.
-A folder this module trashes (``trash_folders``) is dropped from the cache
-at once.
+``(parent, name)``. The ids actually live in DriveFacade's process-wide
+``FOLDER_CACHE``, which has no expiry of its own (its key is
+``"<parent>/<name>"``, i.e. the same ``(parent, name)``). The TTL is imposed
+from here as a cache *generation*: the first lookup after a clear starts the
+generation, and the first lookup an hour or more after that start empties
+``FOLDER_CACHE`` (``clear_folder_cache()``) and starts a new one. Every
+cached id was resolved inside the current generation, so none is ever reused
+more than an hour after it was looked up; some are dropped earlier than an
+hour, which costs one extra lookup each. This module is the only user of
+``ensure_folder`` in this process, so nothing else fills or relies on that
+cache.
 
-**Test files.** Outside production every file this process creates is a test
-file (development is contract-suite runs and manual testing, not real users).
-Each upload and event copy it makes carries the appProperty
-``deejaytools_test_file=1``, and ``soft_delete`` puts the file in the Drive
-trash instead of ``_deprecated``. ``trash_test_files`` trashes every tagged
-file still in the tree, for the ones a test run never deleted
+**Test files.** Outside production every file made for this deployment is a
+test file (development is contract-suite runs and manual testing, not real
+users). Each carries the appProperty ``deejaytools_test_file=1``
+(``song_app_properties`` for songs), and ``soft_delete`` puts the file in
+the Drive trash instead of ``_deprecated``. ``trash_test_files`` trashes
+every tagged file still in the tree, for the ones a test run never deleted
 (``scripts/trash_test_drive_files.py``). Production tags nothing and keeps
 moving deleted files to ``_deprecated``.
 """
@@ -59,17 +61,12 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
-from mini_app_polis.google.drive import (
-    FOLDER_CACHE,
-    DriveFacade,
-    ShareResult,
-    clear_folder_cache,
-)
-from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
+from mini_app_polis.google.drive import DriveFacade, clear_folder_cache
+from mini_app_polis.logger import get_logger
 
 from ..config import get_settings
 from ..zod_coerce import js_words
@@ -79,71 +76,32 @@ logger = get_logger()
 __all__ = [
     "DRIVE_SCOPE",
     "DriveNotConfiguredError",
-    "EventCopyResult",
-    "EventFolder",
+    "FX_FOLDER",
     "NOT_CONFIGURED_MESSAGE",
-    "SUBMISSION_APP_PROPERTY",
-    "ShareResult",
+    "Subfolder",
     "TEST_FILE_APP_PROPERTY",
     "clear_drive_folder_cache",
-    "copy_fx_to_event_folder",
-    "copy_song_to_event_folder",
+    "download_file",
     "drive_configured",
-    "empty_folder_tree",
-    "ensure_event_folder",
+    "find_song_file",
     "is_test_address",
-    "list_event_folders",
-    "move_event_copy",
-    "remove_reader",
-    "rename_file",
+    "list_subfolders",
     "sanitize_folder_name",
-    "share_song_file",
-    "share_with_reader",
     "soft_delete",
-    "trash_folders",
+    "song_app_properties",
+    "song_folder_id",
     "trash_test_files",
-    "upload_fx_original",
-    "upload_fx_tagged",
-    "upload_song_file",
 ]
 
 NOT_CONFIGURED_MESSAGE = "Google Drive environment variables are not configured"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 _TOKEN_URI = "https://oauth2.googleapis.com/token"
 
-EVENTS_FOLDER = "Events"
 FX_FOLDER = "FX"
 """The FX pool's folder under the root, and the folder of an event's FX inside
 the event's folder (ADR-0015)."""
-FX_ORIGINALS_FOLDER = "_originals"
-"""Inside the pool's folder: each upload as it arrived, what every tagged file
-is written from."""
-FX_EVENT_ONLY_FOLDER = "_event_only"
-"""Inside the pool's folder: the tagged files of songs uploaded for one event,
-kept apart from the pool's own."""
+
 DEPRECATED_FOLDER = "_deprecated"
-FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
-
-SUBMISSION_APP_PROPERTY = "deejaytools_submission_id"
-"""Drive appProperty every event copy carries, valued with its submission id.
-
-It is how a copy job finds a copy an earlier run already made, so overlapping
-runs and a copy followed by a failed DB write do not duplicate it.
-"""
-
-FX_SONG_APP_PROPERTY = "deejaytools_fx_song_id"
-"""Drive appProperty every FX original carries, valued with its fx_songs id:
-how a build interrupted after its upload finds the file again."""
-
-FX_TAGGED_APP_PROPERTY = "deejaytools_fx_tagged"
-"""Drive appProperty every tagged FX pool file carries, valued with its
-fx_songs id and a digest of the tags written: how a re-tag finds a file an
-earlier run of it uploaded."""
-
-EVENT_FX_APP_PROPERTY = "deejaytools_event_fx_copy"
-"""Drive appProperty every event FX copy carries, valued with its
-event_fx_songs id and the tagged file it was copied from: how a place job
-finds a copy an earlier run made."""
 
 TEST_ADDRESS_MARKER = "+clerk_test@"
 """What marks a Clerk test address (``name+clerk_test@domain``): the e2e and
@@ -330,128 +288,16 @@ async def _song_folder(
 
 
 async def song_folder_id(*, season_year: str, division: str) -> str:
-    """The id of the folder a song's file goes in, as ``upload_song_file``
-    puts it there (deejaytools-worker-cog uploads into it, ADR-0020)."""
+    """The id of the folder a song's file goes in, created on demand
+    (deejaytools-worker-cog uploads into it, ADR-0020)."""
     facade, root = _drive()
     return await _song_folder(facade, root, season_year, division)
 
 
 def song_app_properties(app_properties: dict[str, str]) -> dict[str, str]:
-    """The appProperties ``upload_song_file`` stores on a song's file: these,
-    with the test-file tag where files are marked as tests."""
+    """The appProperties a song's file is stored with: these, with the
+    test-file tag where files are marked as tests."""
     return _with_test_tag(app_properties) or {}
-
-
-async def upload_song_file(
-    data: bytes,
-    *,
-    filename: str,
-    mime_type: str,
-    season_year: str,
-    division: str,
-    app_properties: dict[str, str] | None = None,
-) -> tuple[str, str]:
-    """Upload a song's bytes to ``<root>/<season_year>/<division>/<filename>``.
-
-    Year and division folders are created on demand; an empty division gives
-    the ``unknown`` folder. ``app_properties`` are stored on the file as Drive
-    appProperties, so the upload pipeline can tag a file with its song and
-    find it again after a partial failure.
-
-    Returns ``(file_id, division_folder_id)``.
-    """
-    facade, root = _drive()
-    division_id = await _song_folder(facade, root, season_year, division)
-    file_id = await asyncio.to_thread(
-        facade.upload_bytes,
-        parent_id=division_id,
-        filename=filename,
-        content=data,
-        mime_type=mime_type,
-        app_properties=_with_test_tag(app_properties),
-        # Songs run to ~110 MiB; the single-request upload is for <= 5 MB.
-        resumable=True,
-    )
-    if not file_id:
-        raise RuntimeError("Drive upload did not return a file id")
-    return file_id, division_id
-
-
-async def upload_fx_original(
-    data: bytes, *, filename: str, mime_type: str, fx_song_id: str
-) -> str:
-    """The original of FX song ``fx_song_id``, as uploaded:
-    ``<root>/FX/_originals/<filename>``, found by its tag or else uploaded;
-    its id.
-
-    Kept untouched, so every tagged file is written from it and its comment
-    records the tags the upload arrived with, never deejaytools' own earlier
-    ones (docs/AUDIO-TAGGING.md, "FX").
-    """
-    facade, root = _drive()
-    fx_id = await _ensure_folder(facade, root, FX_FOLDER)
-    originals_id = await _ensure_folder(facade, fx_id, FX_ORIGINALS_FOLDER)
-    return await _find_or_upload(
-        facade,
-        originals_id,
-        key=FX_SONG_APP_PROPERTY,
-        value=fx_song_id,
-        data=data,
-        filename=filename,
-        mime_type=mime_type,
-    )
-
-
-async def upload_fx_tagged(
-    data: bytes, *, tag: str, filename: str, mime_type: str, event_only: bool = False
-) -> str:
-    """A tagged FX file, ``<root>/FX/<filename>`` (in ``_event_only/`` for a
-    song uploaded for one event), carrying the appProperty
-    ``deejaytools_fx_tagged=<tag>``: found by it, or else uploaded; its id."""
-    facade, root = _drive()
-    fx_id = await _ensure_folder(facade, root, FX_FOLDER)
-    if event_only:
-        fx_id = await _ensure_folder(facade, fx_id, FX_EVENT_ONLY_FOLDER)
-    return await _find_or_upload(
-        facade,
-        fx_id,
-        key=FX_TAGGED_APP_PROPERTY,
-        value=tag,
-        data=data,
-        filename=filename,
-        mime_type=mime_type,
-    )
-
-
-async def _find_or_upload(
-    facade: DriveFacade,
-    parent_id: str,
-    *,
-    key: str,
-    value: str,
-    data: bytes,
-    filename: str,
-    mime_type: str,
-) -> str:
-    """The file in ``parent_id`` tagged ``key=value``, or a new upload of
-    ``data`` so tagged: a retry after an upload never makes a second one."""
-    found = await asyncio.to_thread(
-        facade.find_files_by_app_property, parent_id, key=key, value=value
-    )
-    if found:
-        return str(found[0])
-    file_id = await asyncio.to_thread(
-        facade.upload_bytes,
-        parent_id=parent_id,
-        filename=filename,
-        content=data,
-        mime_type=mime_type,
-        app_properties=_with_test_tag({key: value}),
-        resumable=True,
-    )
-    if not file_id:
-        raise RuntimeError("Drive upload did not return a file id")
-    return str(file_id)
 
 
 async def find_song_file(
@@ -486,24 +332,6 @@ def is_test_address(email: str | None) -> bool:
     return TEST_ADDRESS_MARKER in (email or "").lower()
 
 
-async def share_song_file(file_id: str, emails: Iterable[str | None]) -> ShareResult:
-    """Grant ``reader`` on a file to each address, with no notification email.
-
-    Addresses are trimmed, lowercased, de-duplicated and checked against
-    ``^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$`` by the facade. Clerk test addresses
-    (``is_test_address``) are left out: Drive would only refuse them.
-    Per-address failures come back in ``ShareResult.failed`` and are never
-    raised; the caller logs them (``song_drive_share_partial_failure``).
-    """
-    facade, _root = _drive()
-    # Materialized here: a generator consumed in the worker thread would run
-    # caller code off the event loop.
-    addresses = [email for email in emails if not is_test_address(email)]
-    if not addresses:
-        return ShareResult(shared=[], failed=[])
-    return await asyncio.to_thread(facade.share_with_readers, file_id, addresses)
-
-
 async def soft_delete(file_id: str) -> None:
     """Move a file into ``<root>/_deprecated``, removing all its current parents.
 
@@ -522,219 +350,6 @@ async def soft_delete(file_id: str) -> None:
         file_id,
         new_parent_id=deprecated_id,
         remove_from_parents=True,
-    )
-
-
-async def rename_file(file_id: str, name: str) -> bool:
-    """Rename a file if its current name differs; True when a change was made.
-
-    Reading first makes a repeated rename sweep cost one metadata read per
-    already-correct file and no writes.
-    """
-    facade, _root = _drive()
-    current = await asyncio.to_thread(facade.get_file_name, file_id)
-    if current == name:
-        return False
-    await asyncio.to_thread(facade.rename_file, file_id, name)
-    return True
-
-
-@dataclass(frozen=True)
-class EventCopyResult:
-    """An event copy: its id, the folder it is in, and whether it already existed."""
-
-    file_id: str
-    folder_id: str
-    reused: bool
-
-
-async def copy_song_to_event_folder(
-    source_file_id: str,
-    *,
-    submission_id: str,
-    filename: str,
-    season_year: str,
-    event_name: str,
-    division: str,
-    subfolder: str | None = None,
-    nested: str | None = None,
-    tag_key: str = SUBMISSION_APP_PROPERTY,
-) -> EventCopyResult:
-    """Copy a song file into
-    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>[/<nested>]]/<filename>``.
-
-    The copy is tagged ``deejaytools_submission_id=<submission_id>`` (or
-    ``tag_key``, for an event FX copy). Before
-    copying, the destination folder is searched for a file with that tag and,
-    if one exists, it is returned (``reused=True``) instead of a second copy.
-
-    On any error in folder resolution, the lookup or the copy, the whole
-    folder cache is dropped before re-raising: a cached id for a folder since
-    deleted would otherwise fail every retry for the rest of the hour.
-    """
-    facade, root = _drive()
-    try:
-        year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
-        events_id = await _ensure_folder(facade, year_id, EVENTS_FOLDER)
-        event_id = await _ensure_folder(
-            facade, events_id, sanitize_folder_name(event_name)
-        )
-        destination_id = await _ensure_folder(
-            facade, event_id, sanitize_folder_name(division)
-        )
-        if subfolder:
-            destination_id = await _ensure_folder(
-                facade, destination_id, sanitize_folder_name(subfolder)
-            )
-            if nested:
-                destination_id = await _ensure_folder(
-                    facade, destination_id, sanitize_folder_name(nested)
-                )
-
-        # A copy this submission already has is found by its tag and reused,
-        # so overlapping copy runs after a lease reclaim, and a copy followed
-        # by a failed DB write, never make a second copy.
-        existing = await asyncio.to_thread(
-            facade.find_files_by_app_property,
-            destination_id,
-            key=tag_key,
-            value=submission_id,
-        )
-        if existing:
-            if len(existing) > 1:
-                logger.warning(
-                    with_log_prefix(
-                        LOG_WARNING,
-                        f"drive_copy_duplicates_found submission={submission_id} "
-                        f"folder={destination_id} file_ids={existing}",
-                    )
-                )
-            return EventCopyResult(existing[0], destination_id, reused=True)
-
-        file_id = await asyncio.to_thread(
-            facade.copy_file,
-            source_file_id,
-            parent_folder_id=destination_id,
-            name=filename,
-            app_properties=_with_test_tag({tag_key: submission_id}),
-        )
-    except Exception:
-        clear_drive_folder_cache()
-        raise
-    if not file_id:
-        raise RuntimeError("Drive copy did not return a file id")
-    return EventCopyResult(file_id, destination_id, reused=False)
-
-
-async def copy_fx_to_event_folder(
-    source_file_id: str,
-    *,
-    tag: str,
-    filename: str,
-    season_year: str,
-    event_name: str,
-    category: str,
-    subcategory: str | None = None,
-) -> EventCopyResult:
-    """Copy a tagged FX pool file into
-    ``<root>/<season_year>/Events/<event_name>/FX/<category>[/<subcategory>]/<filename>``,
-    tagged ``deejaytools_event_fx_copy=<tag>``; a copy already there with the
-    tag is reused, as for a submission's copy."""
-    return await copy_song_to_event_folder(
-        source_file_id,
-        submission_id=tag,
-        filename=filename,
-        season_year=season_year,
-        event_name=event_name,
-        division=FX_FOLDER,
-        subfolder=category,
-        nested=subcategory,
-        tag_key=EVENT_FX_APP_PROPERTY,
-    )
-
-
-async def move_event_copy(
-    file_id: str,
-    *,
-    filename: str,
-    season_year: str,
-    event_name: str,
-    division: str,
-    subfolder: str | None = None,
-) -> str:
-    """Move an event copy into
-    ``<root>/<season_year>/Events/<event_name>/<division>[/<subfolder>]/``,
-    out of every folder it was in, and rename it ``filename``; the
-    destination folder's id.
-
-    Safe to repeat: the move only adds the destination and removes the other
-    parents, and the rename is skipped when the name is already right. On
-    any error in folder resolution or the move, the whole folder cache is
-    dropped before re-raising, as for a copy.
-    """
-    facade, root = _drive()
-    try:
-        year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
-        events_id = await _ensure_folder(facade, year_id, EVENTS_FOLDER)
-        event_id = await _ensure_folder(
-            facade, events_id, sanitize_folder_name(event_name)
-        )
-        destination_id = await _ensure_folder(
-            facade, event_id, sanitize_folder_name(division)
-        )
-        if subfolder:
-            destination_id = await _ensure_folder(
-                facade, destination_id, sanitize_folder_name(subfolder)
-            )
-        await asyncio.to_thread(
-            facade.move_file,
-            file_id,
-            new_parent_id=destination_id,
-            remove_from_parents=True,
-        )
-    except Exception:
-        clear_drive_folder_cache()
-        raise
-    await rename_file(file_id, filename)
-    return destination_id
-
-
-async def ensure_event_folder(*, season_year: str, event_name: str) -> str:
-    """The event's folder, ``<root>/<season_year>/Events/<event_name>/``.
-
-    Created if it does not exist yet, as an event copy creates it. On any
-    error the whole folder cache is dropped before re-raising, as for a copy.
-    """
-    facade, root = _drive()
-    try:
-        year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
-        events_id = await _ensure_folder(facade, year_id, EVENTS_FOLDER)
-        return await _ensure_folder(facade, events_id, sanitize_folder_name(event_name))
-    except Exception:
-        clear_drive_folder_cache()
-        raise
-
-
-async def share_with_reader(file_id: str, email: str) -> ShareResult:
-    """Grant ``reader`` on a file or folder to one address, with no
-    notification email, as ``share_song_file`` does. A failure comes back in
-    ``ShareResult.failed``; an address the facade drops as invalid comes
-    back in neither list."""
-    return await share_song_file(file_id, [email])
-
-
-async def remove_reader(file_id: str, email: str) -> int:
-    """Remove every ``reader`` permission ``email`` holds directly on a file
-    or folder; returns how many were removed. Safe to repeat.
-
-    The facade's ``remove_permission``, on the worker thread's own facade.
-    The address is compared trimmed and lowercased, as shares are made.
-    Other roles and other people's permissions are left alone. Drive errors
-    propagate (a Drive job retries them).
-    """
-    facade, _root = _drive()
-    return await asyncio.to_thread(
-        facade.remove_permission, file_id, email, role="reader"
     )
 
 
@@ -757,71 +372,6 @@ async def list_subfolders(folder_id: str) -> list[Subfolder]:
     return sorted(
         (Subfolder(c.id, c.name) for c in children), key=lambda f: f.name.casefold()
     )
-
-
-@dataclass(frozen=True)
-class EventFolder:
-    """A folder ``<root>/<season>/Events/<name>/``, with the names Drive has."""
-
-    folder_id: str
-    season: str
-    name: str
-
-
-async def list_event_folders() -> list[EventFolder]:
-    """Every untrashed event folder, ``<root>/<season>/Events/<name>/``.
-
-    Only lists: unlike the find-or-create lookups, nothing is created. The
-    upload folders ``<root>/<season>/<division>/`` and ``_deprecated`` are
-    not event folders and never returned.
-    """
-    facade, root = _drive()
-    found: list[EventFolder] = []
-    for season in await asyncio.to_thread(facade.get_all_subfolders, root):
-        for child in await asyncio.to_thread(facade.get_all_subfolders, season.id):
-            if child.name != EVENTS_FOLDER:
-                continue
-            for event in await asyncio.to_thread(facade.get_all_subfolders, child.id):
-                found.append(EventFolder(event.id, season.name, event.name))
-    return found
-
-
-async def empty_folder_tree(folder_id: str) -> list[str] | None:
-    """The folder and every folder below it, deepest first, when none of them
-    holds an untrashed file; None as soon as one does.
-
-    Anything that is not a folder counts as a file, whoever put it there (a
-    DJ's VirtualDJ files included), so such a folder is kept.
-    """
-    facade, _root = _drive()
-    folders: list[str] = []
-
-    async def walk(current: str) -> bool:
-        children = await asyncio.to_thread(facade.get_files_in_folder, current)
-        for child in children:
-            if child.mime_type != FOLDER_MIME_TYPE or not await walk(child.id):
-                return False
-        folders.append(current)
-        return True
-
-    return folders if await walk(folder_id) else None
-
-
-async def trash_folders(folder_ids: list[str]) -> None:
-    """Move folders to the Drive trash, in order (recoverable; nothing is
-    permanently deleted), and drop every one trashed from the folder cache,
-    so a later find-or-create looks the name up again instead of reusing a
-    trashed id."""
-    facade, _root = _drive()
-    trashed: set[str] = set()
-    try:
-        for folder_id in folder_ids:
-            await asyncio.to_thread(facade.trash_file, folder_id)
-            trashed.add(folder_id)
-    finally:
-        for key, cached in list(FOLDER_CACHE.items()):
-            if cached in trashed:
-                FOLDER_CACHE.pop(key, None)
 
 
 async def trash_test_files(*, dry_run: bool = False) -> list[str]:

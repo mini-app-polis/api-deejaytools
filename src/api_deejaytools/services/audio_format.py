@@ -2,7 +2,8 @@
 
 The client's declared MIME type is unreliable (iOS Safari sends
 ``application/octet-stream`` for valid MP3s), so the bytes decide. The formats
-recognised are exactly the ones :func:`~.tagging.tag_song_bytes` can tag.
+recognised are exactly the ones deejaytools-worker-cog can tag
+(docs/AUDIO-TAGGING.md).
 """
 
 from __future__ import annotations

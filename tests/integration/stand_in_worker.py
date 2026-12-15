@@ -5,8 +5,9 @@ through to its Drive file (ADR-0020).
 
 The stand-in does what the worker does with a claim and nothing more: the
 API decides what is built, named, tagged and recorded. Its Drive is the
-test's :class:`WorkerDrive` (``use_drive``); the tagging is the API's own
-``tag_song_bytes`` unless a test replaces ``tag``.
+test's :class:`WorkerDrive` (``use_drive``); its tagging (``tag``) keeps
+the bytes as they are unless a test replaces it (the worker's own tagging
+is tested in deejaytools-worker-cog).
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from typing import Any, Protocol
 import httpx
 
 from api_deejaytools.services.song_lengths import read_duration_ms
-from api_deejaytools.services.tagging import tag_song_bytes
 
 KEY = "stand-in-worker-key"
 HEADERS = {"Authorization": f"Bearer {KEY}"}
@@ -46,8 +46,13 @@ class _NoDrive:
         raise AssertionError(f"the stand-in worker called Drive ({name}) unset")
 
 
+def keep_bytes(data: bytes, **_tags: Any) -> bytes:
+    """The stand-in's tagging: the bytes, unchanged."""
+    return data
+
+
 _drive: Any = _NoDrive()
-tag = tag_song_bytes
+tag = keep_bytes
 _in_flight: set[asyncio.Task[bool]] = set()
 
 
@@ -60,7 +65,7 @@ def use_drive(drive: Any) -> None:
 def reset() -> None:
     global _drive, tag
     _drive = _NoDrive()
-    tag = tag_song_bytes
+    tag = keep_bytes
 
 
 def _client() -> httpx.AsyncClient:

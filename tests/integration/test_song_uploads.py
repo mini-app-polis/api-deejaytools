@@ -185,7 +185,7 @@ async def test_chunks_assemble_out_of_order_and_build(
     assert upload["folder_id"] == "division-folder"
     assert fake_drive.folders == [(season, "Classic")]
     assert upload["app_properties"] == {"deejaytools_song_id": song["id"]}
-    assert AUDIO in upload["data"]  # tagged, audio intact
+    assert AUDIO in upload["data"]  # the staged bytes, as uploaded
     row = await db.fetchrow("SELECT * FROM songs WHERE id = $1", song["id"])
     assert (
         row["processed_filename"],

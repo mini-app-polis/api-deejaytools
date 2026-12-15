@@ -81,12 +81,10 @@ to one space, the result is trimmed, and an empty result becomes `unknown`.
 **Find-or-create:** a folder is looked up by exact name, parent, folder MIME type
 and `trashed=false` (single quotes and backslashes in the name are escaped for
 the Drive query); the first match wins, otherwise it is created. Resolved ids are
-cached process-locally for **1 hour** keyed by `(parentId, name)`. The whole
-cache is dropped whenever an event copy fails, so a folder deleted out from
-under the cache recovers on the next retry. Nothing else clears it: an upload or a
-`trash` job that hits a stale cached folder keeps failing until the hour is up.
-A folder the [event folder sweep](#event-folder-sweep) trashes is dropped from
-the cache at once.
+cached process-locally for **1 hour** keyed by `(parentId, name)`, in the API
+(a song's folder for a build's claim, `_deprecated`) and in
+deejaytools-worker-cog alike. In the API nothing else clears it: a lookup
+that hits a stale cached folder keeps failing until the hour is up.
 
 ### Season year
 
@@ -768,8 +766,7 @@ for its original and tagged file; a job still queued for it finds it removed.
    the staging, success.
 2. Upload the staged bytes, untouched, to `<root>/FX/_originals/` under the
    original filename, tagged with the appProperty `deejaytools_fx_song_id`;
-   a file already there with it (an earlier run's) is reused
-   (`drive.upload_fx_original`).
+   a file already there with it (an earlier run's) is reused.
 3. Record `drive_file_id` while still null, delete the staging, and queue
    `retag_fx_song`. A song removed from the pool during the upload gets its
    file trashed instead.
@@ -788,13 +785,12 @@ for its original and tagged file; a job still queued for it finds it removed.
 4. Upload it to `<root>/FX/` (`<root>/FX/_event_only/` for an event-only
    song) named `<title>.<ext>` (title cleaned as a folder
    name), tagged with the appProperty `deejaytools_fx_tagged` = the song id
-   and a digest of the tags; a file already there with it is reused
-   (`drive.upload_fx_tagged`).
+   and a digest of the tags; a file already there with it is reused.
 5. Record it and the tags, only over the tagged file this run started from;
    then queue a `trash` job for that one and `place_event_fx` for every
    event the song was added to that has no copy yet (added before it was
-   tagged). When the song moved on meanwhile, the new file is soft-deleted
-   instead.
+   tagged). When the song moved on meanwhile, the new file is queued for
+   trashing instead.
 
 **`place_event_fx`**
 
@@ -805,11 +801,10 @@ for its original and tagged file; a job still queued for it finds it removed.
 3. Copy the tagged file to
    `<root>/<event season>/Events/<event name>/FX/<category>[/<sub-category>]/<title>.<ext>`,
    tagged with the appProperty `deejaytools_event_fx_copy` = the row id and
-   the source file's id; a copy already there with it is reused
-   (`drive.copy_fx_to_event_folder`).
+   the source file's id; a copy already there with it is reused.
 4. Record the copy, its folder and its source while the row still has no
    copy. When the row moved on meanwhile (removed, or another run recorded
-   one), the new copy is soft-deleted instead.
+   one), the new copy is queued for trashing instead.
 
 The pool is not shared with anyone; the service account alone reads it.
 The event folder is shared with the event's DJs, Routines staff and event managers already,
