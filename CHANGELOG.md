@@ -1,3 +1,10 @@
+## [1.82.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.82.0...v1.82.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* keep the worker's routes out of the change feed, and run the build and FX tests through the worker routes so the API's own song build and FX runners can go ([eb996b7](https://github.com/mini-app-polis/api-deejaytools/commit/eb996b75d52aa9729830f78999c23d25ba86f949))
+
 # [1.82.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.81.0...v1.82.0) (2026-12-15)
 
 
