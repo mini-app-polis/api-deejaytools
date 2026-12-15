@@ -284,10 +284,11 @@ class Settings(BaseSettings):
         description="Previous worker key, accepted during a rotation overlap.",
     )
     # The worker's SQS FIFO queue. A message only wakes the worker: the row
-    # is the job. Unset, nothing is sent (logged once) and the worker finds
-    # its work on its own next claim.
+    # is the job. Unset, production and development resolve their own queue
+    # (worker_queue.queue_url); anywhere else nothing is sent (logged once).
     DEEJAYTOOLS_WORKER_QUEUE_URL: str | None = Field(
-        default=None, description="URL of the deejaytools-worker-jobs.fifo queue."
+        default=None,
+        description="URL of the worker's SQS FIFO queue, when not the environment's own.",
     )
     TICK_INTERVAL_MS: int = Field(
         default=30000, description="Milliseconds between scheduler passes."
