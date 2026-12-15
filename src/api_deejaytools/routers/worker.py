@@ -11,13 +11,17 @@ reach the worker for the ``build_fx_song`` job it holds, and only then
 backfill have no row either: each is claimed one song at a time, with a
 lease per song in ``worker_leases`` (``services/song_leases.py``), and
 completed with what the worker computed, which the API records as the
-scheduler's step records its own.
+scheduler's step records its own. A song build is claimed with the build's
+own claim and lease on its ``song_uploads`` row (ADR-0001), its filename
+reserved by the claim; the worker fetches its staged bytes, records the
+Drive file id as soon as its upload returns, and completes or fails it
+(``services/song_builds/worker.py``).
 
 Gate: the machine's named key (``require_machine_scope``,
 ``deejaytools.worker.run``); anything else is a 401. Then the job type's
 switch: with ``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``,
-``WORKER_SONG_LENGTHS``, ``WORKER_AUDIO_CHECKS`` or ``WORKER_WAVEFORMS``
-off, the scheduler runs that type here as before, and its routes answer
+``WORKER_SONG_LENGTHS``, ``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS`` or
+``WORKER_SONG_BUILDS`` off, the scheduler runs that type here as before, and its routes answer
 ``409 NOT_HANDED_TO_WORKER``. A claim whose lease ran out, with the job or
 sweep claimed again since, is ``409 LEASE_LOST``.
 
@@ -48,6 +52,7 @@ from ..services import (
 from ..services.audio_checks import AudioMeasurement, Waveform
 from ..services.drive_jobs import BUILD_FX_SONG, processor, sweep
 from ..services.drive_jobs.fx_jobs import staged_fx_bytes
+from ..services.song_builds import worker as song_build_worker
 
 router = APIRouter(prefix="/v1/worker", tags=["worker"], include_in_schema=False)
 
@@ -701,4 +706,168 @@ async def fail_waveform(
         raise _lease_lost()
     song_waveforms.log_failure(song_id, body.error)
     await song_waveforms.record_waveform(session, song_id, None)
+    return success({"claim_id": claim_id, "song_id": song_id})
+
+
+# --- song builds -------------------------------------------------------------
+
+
+class SongBuildFileBody(BaseModel):
+    """The file the worker uploaded for a song build."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(
+        ..., min_length=1, max_length=200, description="The uploaded file's Drive id."
+    )
+
+
+class SongBuildDoneBody(BaseModel):
+    """What the worker reports when a song build succeeded."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    duration_ms: int | None = Field(
+        default=None,
+        gt=0,
+        description="How long the file plays, read from the bytes; null when "
+        "not read (the song-length step reads it later).",
+    )
+
+
+def _builds_handed() -> None:
+    _song_step_handed(get_settings().WORKER_SONG_BUILDS, "Song builds")
+
+
+@router.post(
+    "/song-builds/claim",
+    response_model=WorkerResponse,
+    summary="Claim the next song build",
+    description=(
+        "The build due first, claimed with the build's own claim and lease (ADR-0001): its filename reserved, the folder to upload into, the tags to write, the appProperties to store, the addresses to share with, and the Drive file already recorded for it (null: upload one); null when none is due and free. 409 NOT_HANDED_TO_WORKER while the song builds switch is off."
+    ),
+)
+async def claim_song_build(
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Any:
+    """Claim the next due song build for the worker, or none."""
+    _builds_handed()
+    return _claimed(await song_build_worker.claim_build())
+
+
+@router.post(
+    "/song-builds/{claim_id}/renew",
+    response_model=WorkerResponse,
+    summary="Renew a song build's lease",
+    description=(
+        "Renews the lease while the worker works, as the build's heartbeat does. 409 LEASE_LOST when the claim no longer holds the build."
+    ),
+)
+async def renew_song_build(
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Any:
+    """Renew the build's lease."""
+    _builds_handed()
+    renewed = await song_build_worker.renew(claim_id)
+    if renewed is None:
+        raise _lease_lost()
+    song_id, lease_expires_at = renewed
+    return success(
+        {"claim_id": claim_id, "song_id": song_id, "lease_expires_at": lease_expires_at}
+    )
+
+
+@router.get(
+    "/song-builds/{claim_id}/staged",
+    response_class=Response,
+    response_model=None,
+    summary="Fetch the staged bytes of a song build the worker holds",
+    description=(
+        "The upload's bytes, as staged, as application/octet-stream. 409 LEASE_LOST when the claim no longer holds the build."
+    ),
+)
+async def get_song_build_bytes(
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Response:
+    """Serve the staged bytes of the build the worker holds."""
+    _builds_handed()
+    data = await song_build_worker.staged_bytes(claim_id)
+    if data is None:
+        raise _lease_lost()
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post(
+    "/song-builds/{claim_id}/drive-file",
+    response_model=WorkerResponse,
+    summary="Record the file a song build uploaded",
+    description=(
+        "Records the Drive file id as soon as the upload returns, only over none, and renews the lease, so a retry finds it and never uploads again. recorded false when the build had a file already: that one is kept, and a different one posted is queued for trashing. 409 LEASE_LOST when the claim no longer holds the build."
+    ),
+)
+async def record_song_build_file(
+    body: SongBuildFileBody,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Any:
+    """Record the uploaded file on the build, only over none."""
+    _builds_handed()
+    recorded = await song_build_worker.record_file(claim_id, body.file_id)
+    if recorded is None:
+        raise _lease_lost()
+    return success({"claim_id": claim_id, **recorded})
+
+
+@router.post(
+    "/song-builds/{claim_id}/complete",
+    response_model=WorkerResponse,
+    summary="Record that a song build finished",
+    description=(
+        'Records the song with its file as the build does: "song added", the event copies re-queued, the staged bytes dropped (a song deleted meanwhile has its file deprecated: built false). 400 before its file is recorded. 409 LEASE_LOST when the claim no longer holds the build.'
+    ),
+)
+async def complete_song_build(
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    body: SongBuildDoneBody | None = None,
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Any:
+    """Record the built song and release the build."""
+    _builds_handed()
+    try:
+        done = await song_build_worker.complete_build(
+            claim_id, body.duration_ms if body else None
+        )
+    except song_build_worker.NoFileRecorded:
+        raise bad_request(
+            "A song build is completed after its Drive file is recorded"
+        ) from None
+    if done is None:
+        raise _lease_lost()
+    return success({"claim_id": claim_id, **done})
+
+
+@router.post(
+    "/song-builds/{claim_id}/fail",
+    response_model=WorkerResponse,
+    summary="Record that a song build failed",
+    description=(
+        "Failed as the build fails: a song nothing references is deleted (any file recorded for it deprecated), and any other retried with the build's backoff up to its attempt limit, keeping the file recorded. 409 LEASE_LOST when the claim no longer holds the build."
+    ),
+)
+async def fail_song_build(
+    body: SongFailBody,
+    claim_id: Annotated[str, Path(description="The claim id.")],
+    _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
+) -> Any:
+    """Fail the build: delete an unreferenced song, or retry it."""
+    _builds_handed()
+    song_id = await song_build_worker.fail_build(claim_id, body.error)
+    if song_id is None:
+        raise _lease_lost()
     return success({"claim_id": claim_id, "song_id": song_id})

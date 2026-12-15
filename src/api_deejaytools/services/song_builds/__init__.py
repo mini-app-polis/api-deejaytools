@@ -6,8 +6,10 @@ rule, the tag contents, the sharing, the re-queued event copies and the
 audio check. The modules: ``naming`` (the filename and title), ``claims``
 (a build's claim and lease on its upload row), ``pipeline`` (the build),
 ``completion`` (recording a built song and checking its audio),
-``failure`` (deleting or retrying a failed one) and ``scheduling``
-(starting builds in the background). The build is durable:
+``failure`` (deleting or retrying a failed one), ``scheduling``
+(starting builds in the background) and ``worker`` (the build handed to
+deejaytools-worker-cog while ``WORKER_SONG_BUILDS`` is on, ADR-0020). The
+build is durable:
 
 - **A restart mid-build** does not leave a song with no file and nothing
   to sweep it. The bytes wait in ``song_uploads`` (migration 003), and the
@@ -44,7 +46,12 @@ from .naming import (
     versioned_filename,
 )
 from .pipeline import SONG_APP_PROPERTY, build_song
-from .scheduling import process_song_uploads, start_build, wait_for_builds
+from .scheduling import (
+    next_due_song,
+    process_song_uploads,
+    start_build,
+    wait_for_builds,
+)
 
 __all__ = [
     "SONG_APP_PROPERTY",
@@ -52,6 +59,7 @@ __all__ = [
     "build_song",
     "entity_names",
     "file_extension",
+    "next_due_song",
     "process_song_uploads",
     "processed_stem",
     "sanitize_segment",

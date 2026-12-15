@@ -126,7 +126,22 @@ completion records, each in its own change:
    Labs' AI detection added here; the build's check and a recheck stay in
    the API.
 
-Song builds follow under ecosystem-standards ADR-0020, with their own switch.
+5. Song builds (done: on their own switch, `WORKER_SONG_BUILDS`): the build
+   keeps its `song_uploads` row, claim, lease and retries here (ADR-0001).
+   The claim (`/v1/worker/song-builds/claim`) takes the row with the build's
+   own claim and lease, reserves the filename under the slot's lock, records
+   a file already uploaded for the song (found by its appProperty), and hands
+   the worker the filename, folder, tags, appProperties, addresses to share
+   with and the recorded file. The worker fetches the staged bytes
+   (`/{claim_id}/staged`), tags and uploads them, records the file id the
+   moment the upload returns (`/{claim_id}/drive-file`, only over none: a
+   retry is handed it and never uploads again), renews the lease while it
+   works (`/{claim_id}/renew`), and completes or fails
+   (`/{claim_id}/complete`, `/{claim_id}/fail`), recorded by the build's own
+   code. With the switch on, an upload and a due build send
+   `{type: "deejaytools.song-build", version: 1, payload: {job_type, song_id}}`,
+   deduplicated on the song, and the tick starts no builds; the audio check
+   after a build is left to the scheduler's step.
 
 ## Consequences
 
@@ -143,6 +158,12 @@ Song builds follow under ecosystem-standards ADR-0020, with their own switch.
   song leases, so it runs the step at once; a late completion of a song the
   tick recorded meanwhile stores the same file's length again, and leaves a
   waveform or an audio check the tick stored as it is.
+- One more for song builds, `WORKER_SONG_BUILDS`, declared there too.
+  Rolling it back leaves held builds running until their lease runs out; the
+  tick then takes each over, reusing any file the worker recorded. A worker
+  that stops renewing mid-upload past the lease can leave a second copy in
+  Drive if the build is taken over before its upload lands; the renewals
+  are what keep that from happening.
 - An audio check completed by the worker makes its SH Labs call inside the
   completion request, as the tick makes it inside its pass.
 - The worker's sweep reads the events before listing Drive, the other way

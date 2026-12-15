@@ -45,18 +45,9 @@ async def wait_for_builds() -> None:
         _in_flight.difference_update(builds)
 
 
-async def process_song_uploads(db: AsyncSession) -> int:
-    """Start builds that are due or whose lease ran out, in the background.
-    Returns how many were started. Called by the scheduler each tick.
-
-    Not awaited: a build can take minutes (a large file, a slow Drive), and
-    the tick (and ``/internal/tick``) must not wait on it. At most
-    ``MAX_IN_FLIGHT`` builds run in this process at once, uploads included;
-    the rest wait for a later tick.
-    """
-    room = MAX_IN_FLIGHT - len(_in_flight)
-    if room <= 0:
-        return 0
+async def due_builds(db: AsyncSession, limit: int) -> list[str]:
+    """Up to ``limit`` songs whose build is due or whose lease ran out,
+    oldest due first. Ends its read."""
     now = now_ms()
     ids = list(
         (
@@ -73,11 +64,34 @@ async def process_song_uploads(db: AsyncSession) -> int:
                     )
                 )
                 .order_by(SongUpload.next_attempt_at)
-                .limit(min(room, SWEEP_LIMIT))
+                .limit(limit)
             )
         ).scalars()
     )
     await db.rollback()
+    return ids
+
+
+async def next_due_song(db: AsyncSession) -> str | None:
+    """The song whose build is due first, or None: what the scheduler wakes
+    deejaytools-worker-cog for while ``WORKER_SONG_BUILDS`` is on."""
+    ids = await due_builds(db, 1)
+    return ids[0] if ids else None
+
+
+async def process_song_uploads(db: AsyncSession) -> int:
+    """Start builds that are due or whose lease ran out, in the background.
+    Returns how many were started. Called by the scheduler each tick.
+
+    Not awaited: a build can take minutes (a large file, a slow Drive), and
+    the tick (and ``/internal/tick``) must not wait on it. At most
+    ``MAX_IN_FLIGHT`` builds run in this process at once, uploads included;
+    the rest wait for a later tick.
+    """
+    room = MAX_IN_FLIGHT - len(_in_flight)
+    if room <= 0:
+        return 0
+    ids = await due_builds(db, min(room, SWEEP_LIMIT))
     for song_id in ids:
         start_build(song_id)
     return len(ids)

@@ -147,6 +147,7 @@ export default defineRailway((ctx) => {
       WORKER_SONG_LENGTHS: preserve(),
       WORKER_AUDIO_CHECKS: preserve(),
       WORKER_WAVEFORMS: preserve(),
+      WORKER_SONG_BUILDS: preserve(),
       // Unset in production, where the service never sleeps (idle.py).
       SLEEP_WHEN_IDLE: preserve(),
     },

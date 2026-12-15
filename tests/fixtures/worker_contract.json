@@ -1,5 +1,5 @@
 {
-  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. A build_fx_song job's claim names the FX song (fx_song_id) and the filename and mime_type to store it under, in FX/_originals, tagged with fx_song_id; the worker fetches the bytes staged for it from GET /v1/worker/drive-jobs/{job_id}/staged (application/octet-stream; 404 when nothing is staged any more: fail the job) and completes with the original_file_id it stored. A retag_fx_song job's claim names the original to tag (source_file_id), the tags to write (title, artist, genre; the tags the original carries go in the comment), its mime_type, and the tagged file's filename and tag, in FX (FX/_event_only when event_only); it completes with the tagged file's file_id and the claim's tagged_with and replaces (\"\" for none). A place_event_fx job's claim names the tagged file to copy (source_file_id), tagged with tag and named filename, in <season_year>/Events/<event_name>/FX/<category>[/<subcategory>] (subcategory \"\" is the category folder itself); it completes with the copy's file_id, its folder_id and the claim's source_file_id. A file the API cannot record is queued for trashing. Song lengths, audio checks and waveforms are claimed one song at a time, each song leased to the claim: the claim names the song_id and the drive_file_id to download; an audio check's claim adds the extension the song's names give (null: read it from the bytes, as the upload does) and peaks, the waveform's number of points; a waveform's adds the suffix to decode the file under and peaks. A song length is completed with duration_ms, read from the file's headers (mutagen); an audio check with what ffprobe and the ebur128 pass measured, each value null when not measured and error set when the file could not be measured (the API adds SH Labs' AI detection; recorded false when the song's build or a recheck checked it meanwhile); a waveform with waveform_peaks and waveform_rms, as many of each, from 0 to 1 (recorded false when a check wrote its own meanwhile). A song step that failed is tried again a day later, as the scheduler tries again a file it cannot read. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
+  "about": "What deejaytools-worker-cog relies on from api-deejaytools (ADR-0020): the messages that wake it and the /v1/worker routes it calls. The worker's own suite checks its client against this file; this repo's tests check the API answers it (tests/unit/test_worker_contract.py for the messages, tests/integration/test_worker_contract.py for the routes). A change here is a change to the worker's contract: make it in both repositories. A copy, rename or move job's claim carries a context, what the worker needs to do it: a copy is made of source_file_id, tagged with submission_id and named filename, in <season_year>/Events/<event_name>/<division>[/<subfolder>] (subfolder \"\" is the division folder itself); a rename names file_id filename; a move puts file_id there, named filename. A copy job is completed with its copy (result), which the API records or, when the submission is gone or holds another copy, queues for trashing. A share_event_folder job's claim names the person's email and the event's folder, <season_year>/Events/<event_name> (created if missing); the worker gives email reader access to it and completes with the folder_id. An unshare_event_folder job's claim names the folder_ids to remove email's reader permissions from; a share_song job's, the file_id to give the partner's email reader access to (best effort: a refused address still completes); a move_user_shares job's, the folder_ids to remove previous_email from and the song_file_ids to share with email and remove previous_email from, and it completes with each moved share (result.moved: kind \"folder\" or \"song_file\", file_id, removed permissions and, for a song file, shared). Drive's refusals (invalidSharingRequest, appNotAuthorizedToChild, an address it cannot share with) are reported with refused true. A build_fx_song job's claim names the FX song (fx_song_id) and the filename and mime_type to store it under, in FX/_originals, tagged with fx_song_id; the worker fetches the bytes staged for it from GET /v1/worker/drive-jobs/{job_id}/staged (application/octet-stream; 404 when nothing is staged any more: fail the job) and completes with the original_file_id it stored. A retag_fx_song job's claim names the original to tag (source_file_id), the tags to write (title, artist, genre; the tags the original carries go in the comment), its mime_type, and the tagged file's filename and tag, in FX (FX/_event_only when event_only); it completes with the tagged file's file_id and the claim's tagged_with and replaces (\"\" for none). A place_event_fx job's claim names the tagged file to copy (source_file_id), tagged with tag and named filename, in <season_year>/Events/<event_name>/FX/<category>[/<subcategory>] (subcategory \"\" is the category folder itself); it completes with the copy's file_id, its folder_id and the claim's source_file_id. A file the API cannot record is queued for trashing. Song lengths, audio checks and waveforms are claimed one song at a time, each song leased to the claim: the claim names the song_id and the drive_file_id to download; an audio check's claim adds the extension the song's names give (null: read it from the bytes, as the upload does) and peaks, the waveform's number of points; a waveform's adds the suffix to decode the file under and peaks. A song length is completed with duration_ms, read from the file's headers (mutagen); an audio check with what ffprobe and the ebur128 pass measured, each value null when not measured and error set when the file could not be measured (the API adds SH Labs' AI detection; recorded false when the song's build or a recheck checked it meanwhile); a waveform with waveform_peaks and waveform_rms, as many of each, from 0 to 1 (recorded false when a check wrote its own meanwhile). A song step that failed is tried again a day later, as the scheduler tries again a file it cannot read. A song build is claimed with the build's own lease (lease_expires_at; renew it through /renew while working, as the build renews its own every minute): the claim names the reserved filename and mime_type, the folder_id to upload into, the tags to write (title, artist, year, genre), the app_properties to store on the file as given (every key: outside production they include the test-file tag), the addresses to share it with (share_with, best effort, as a share_song job) and drive_file_id, the file already uploaded for the song (null: none yet). With drive_file_id null the worker fetches the staged bytes from GET /v1/worker/song-builds/{claim_id}/staged (application/octet-stream), tags them, uploads them into folder_id and posts the file id to /drive-file as soon as the upload returns, before anything else; with drive_file_id set it never uploads again. A build is completed with duration_ms, the length read from the bytes (null when not read), once its file is recorded (400 before); a failed build is retried by the API with backoff, its recorded file kept. Shapes: \"string\", \"integer\" and \"boolean\" are types; null is null; an object lists exactly its keys; a one-element list is a list of that shape.",
   "consumer": "deejaytools-worker-cog",
   "provider": "api-deejaytools",
   "auth": {
@@ -46,6 +46,11 @@
       },
       "waveform": {
         "type": "deejaytools.waveform",
+        "version": 1,
+        "payload": {"job_type": "string", "song_id": "string"}
+      },
+      "song_build": {
+        "type": "deejaytools.song-build",
         "version": 1,
         "payload": {"job_type": "string", "song_id": "string"}
       }
@@ -743,6 +748,154 @@
       "given": "switches off",
       "method": "POST",
       "path": "/v1/worker/waveforms/claim",
+      "status": 409,
+      "error": "NOT_HANDED_TO_WORKER"
+    },
+    {
+      "name": "claim a song build",
+      "given": "a song to build",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+            "claim_id": "string",
+            "lease_expires_at": "integer",
+            "song_id": "string",
+            "attempts": "integer",
+            "filename": "string",
+            "mime_type": "string",
+            "folder_id": "string",
+            "drive_file_id": null,
+            "app_properties": {"deejaytools_song_id": "string"},
+            "tags": {
+              "title": "string",
+              "artist": "string",
+              "year": "string",
+              "genre": "string"
+            },
+            "share_with": ["string"]
+          }
+      }
+    },
+    {
+      "name": "claim a song build whose file is in Drive already",
+      "given": "a song to build with its file in Drive",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/claim",
+      "status": 200,
+      "data": {
+        "claim": {
+            "claim_id": "string",
+            "lease_expires_at": "integer",
+            "song_id": "string",
+            "attempts": "integer",
+            "filename": "string",
+            "mime_type": "string",
+            "folder_id": "string",
+            "drive_file_id": "string",
+            "app_properties": {"deejaytools_song_id": "string"},
+            "tags": {
+              "title": "string",
+              "artist": "string",
+              "year": "string",
+              "genre": "string"
+            },
+            "share_with": ["string"]
+          }
+      }
+    },
+    {
+      "name": "no song build is due",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/claim",
+      "status": 200,
+      "data": {"claim": null}
+    },
+    {
+      "name": "renew a song build's lease",
+      "given": "a claimed song build",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/renew",
+      "status": 200,
+      "data": {
+        "claim_id": "string",
+        "song_id": "string",
+        "lease_expires_at": "integer"
+      }
+    },
+    {
+      "name": "fetch a song build's staged bytes",
+      "given": "a claimed song build",
+      "method": "GET",
+      "path": "/v1/worker/song-builds/{claim_id}/staged",
+      "status": 200,
+      "content_type": "application/octet-stream"
+    },
+    {
+      "name": "staged bytes of a song build whose lease was lost",
+      "given": "nothing due",
+      "method": "GET",
+      "path": "/v1/worker/song-builds/{claim_id}/staged",
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "record a song build's Drive file",
+      "given": "a claimed song build",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/drive-file",
+      "body": {"file_id": "uploaded-file-1"},
+      "status": 200,
+      "data": {
+        "claim_id": "string",
+        "song_id": "string",
+        "drive_file_id": "string",
+        "recorded": "boolean"
+      }
+    },
+    {
+      "name": "complete a song build",
+      "given": "a claimed song build with its file",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/complete",
+      "body": {"duration_ms": 180000},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string", "built": "boolean"}
+    },
+    {
+      "name": "complete a song build before its file is recorded",
+      "given": "a claimed song build",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/complete",
+      "body": {"duration_ms": 180000},
+      "status": 400,
+      "error": "BAD_REQUEST"
+    },
+    {
+      "name": "fail a song build",
+      "given": "a claimed song build",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/fail",
+      "body": {"error": "drive answered 503"},
+      "status": 200,
+      "data": {"claim_id": "string", "song_id": "string"}
+    },
+    {
+      "name": "a song build whose lease was lost",
+      "given": "nothing due",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/{claim_id}/drive-file",
+      "body": {"file_id": "uploaded-file-1"},
+      "status": 409,
+      "error": "LEASE_LOST"
+    },
+    {
+      "name": "song builds not handed to the worker",
+      "given": "switches off",
+      "method": "POST",
+      "path": "/v1/worker/song-builds/claim",
       "status": 409,
       "error": "NOT_HANDED_TO_WORKER"
     },

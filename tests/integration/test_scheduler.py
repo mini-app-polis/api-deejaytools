@@ -464,6 +464,7 @@ SONG_STEPS = [
     ("WORKER_SONG_LENGTHS", song_lengths, "lengths", worker_queue.SONG_LENGTH),
     ("WORKER_AUDIO_CHECKS", audio_checks, "audio", worker_queue.AUDIO_CHECK),
     ("WORKER_WAVEFORMS", song_waveforms, "waveforms", worker_queue.WAVEFORM),
+    ("WORKER_SONG_BUILDS", song_builds, "builds", worker_queue.SONG_BUILD),
 ]
 
 

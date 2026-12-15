@@ -36,6 +36,7 @@ from starlette.datastructures import UploadFile
 
 from ..auth import Caller, authorize_delegation, require_scope
 from ..clock import now_ms
+from ..config import get_settings
 from ..database import get_db_session
 from ..domain import DIVISIONS, OTHER_DIVISION, song_entity_key
 from ..errors import (
@@ -52,7 +53,7 @@ from ..event_divisions import (
     typed_other_division,
 )
 from ..models import Event, EventSongSubmission, Partner, Song, SongUpload, Team, User
-from ..services import song_builds
+from ..services import song_builds, worker_queue
 from ..services.audio_format import detect_audio_format
 from ..services.drive_jobs import enqueue_trash_jobs
 from ..song_records import (
@@ -792,7 +793,15 @@ async def _upload_chunk(
         },
     )
 
-    song_builds.start_build(song.id)
+    if get_settings().WORKER_SONG_BUILDS:
+        # Handed to deejaytools-worker-cog (ADR-0020): the staged row is the
+        # build, and the message only wakes the worker to claim it.
+        worker_queue.send_in_background(
+            worker_queue.song_message(worker_queue.SONG_BUILD, song.id),
+            f"song-build-{song.id}",
+        )
+    else:
+        song_builds.start_build(song.id)
     # Partner names are null in this answer whatever the partner.
     answer: dict[str, Any] = {
         "received": True,

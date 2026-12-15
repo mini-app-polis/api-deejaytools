@@ -320,6 +320,28 @@ async def _ensure_folder(facade: DriveFacade, parent_id: str, name: str) -> str:
 # --- operations ---------------------------------------------------------------
 
 
+async def _song_folder(
+    facade: DriveFacade, root: str, season_year: str, division: str
+) -> str:
+    """``<root>/<season_year>/<division>/``, created on demand; an empty
+    division gives the ``unknown`` folder."""
+    year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
+    return await _ensure_folder(facade, year_id, sanitize_folder_name(division))
+
+
+async def song_folder_id(*, season_year: str, division: str) -> str:
+    """The id of the folder a song's file goes in, as ``upload_song_file``
+    puts it there (deejaytools-worker-cog uploads into it, ADR-0020)."""
+    facade, root = _drive()
+    return await _song_folder(facade, root, season_year, division)
+
+
+def song_app_properties(app_properties: dict[str, str]) -> dict[str, str]:
+    """The appProperties ``upload_song_file`` stores on a song's file: these,
+    with the test-file tag where files are marked as tests."""
+    return _with_test_tag(app_properties) or {}
+
+
 async def upload_song_file(
     data: bytes,
     *,
@@ -339,8 +361,7 @@ async def upload_song_file(
     Returns ``(file_id, division_folder_id)``.
     """
     facade, root = _drive()
-    year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
-    division_id = await _ensure_folder(facade, year_id, sanitize_folder_name(division))
+    division_id = await _song_folder(facade, root, season_year, division)
     file_id = await asyncio.to_thread(
         facade.upload_bytes,
         parent_id=division_id,
@@ -443,8 +464,7 @@ async def find_song_file(
     id find that file again instead of uploading a second copy.
     """
     facade, root = _drive()
-    year_id = await _ensure_folder(facade, root, sanitize_folder_name(season_year))
-    division_id = await _ensure_folder(facade, year_id, sanitize_folder_name(division))
+    division_id = await _song_folder(facade, root, season_year, division)
     ids = await asyncio.to_thread(
         facade.find_files_by_app_property, division_id, key=key, value=value
     )

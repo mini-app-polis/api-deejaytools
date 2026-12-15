@@ -275,6 +275,37 @@ retried with the drive-job backoff and marked `failed` after 10 attempts
 (`song_build_exhausted`, reported to Sentry); [OPERATIONS.md](./OPERATIONS.md)
 says how to put it back in the queue.
 
+**Handed to the worker.** With `WORKER_SONG_BUILDS` on
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)), an upload
+starts no build here: it wakes deejaytools-worker-cog
+(`deejaytools.song-build`), and the tick starts none either, waking the
+worker when a build is due instead
+([`services/song_builds/worker.py`](../src/api_deejaytools/services/song_builds/worker.py)).
+The build keeps its row, claim, lease and retries here (ADR-0001):
+
+- The worker's claim (`POST /v1/worker/song-builds/claim`) takes the row
+  with the build's own claim and lease, runs steps 1–5 here (the filename
+  reserved under the slot's lock), looks for a file already uploaded for the
+  song by its appProperty and records it, and hands the worker the filename,
+  MIME type, division folder id, tags, appProperties, the addresses to share
+  with (step 8) and the file already recorded, if any. A build whose context
+  cannot be read is failed as above, and the next is claimed.
+- With no file recorded, the worker fetches the staged bytes
+  (`GET …/staged`), tags and uploads them (steps 6–7), and posts the file id
+  (`POST …/drive-file`) as soon as the upload returns. It is recorded only
+  over none, so a retry is handed that file and never uploads again; a
+  second, different file posted is queued for trashing. The worker renews
+  the lease (`POST …/renew`) while it works, as the build renews its own.
+- The worker shares the file (step 8) and completes (`POST …/complete`, with
+  the length it read): steps 9–10 run here as for a build. Step 11 is left
+  to the scheduler's audio check step, which reaches the song on its next
+  tick. A failure (`POST …/fail`) is handled as above, the recorded file
+  kept for the retry.
+
+Off (the default), builds run here as above. Turning it off with builds
+held by the worker: each is taken over by the tick when its lease runs out,
+reusing any file the worker recorded.
+
 ---
 
 ## Song deletion

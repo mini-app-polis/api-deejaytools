@@ -8,7 +8,7 @@ claim, never lost.
 
 Which work is the worker's is decided per job type by a switch, off unless
 set (``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``, ``WORKER_SONG_LENGTHS``,
-``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS``). ``WORKER_KINDS`` are
+``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS``, ``WORKER_SONG_BUILDS``). ``WORKER_KINDS`` are
 the Drive job kinds ``WORKER_DRIVE_JOBS`` hands over; a kind joins it once
 its runner is split into what the worker does and what the API records.
 
@@ -58,6 +58,7 @@ FOLDER_SWEEP = "deejaytools.folder-sweep"
 SONG_LENGTH = "deejaytools.song-length"
 AUDIO_CHECK = "deejaytools.audio-check"
 WAVEFORM = "deejaytools.waveform"
+SONG_BUILD = "deejaytools.song-build"
 
 #: The fleet's AWS account and the worker's queue, which infra declares. In
 #: production an unset ``DEEJAYTOOLS_WORKER_QUEUE_URL`` resolves to this
@@ -97,7 +98,7 @@ def folder_sweep_message() -> dict[str, Any]:
 
 def song_message(type_: str, song_id: str) -> dict[str, Any]:
     """The message that wakes the worker for a song step (``SONG_LENGTH``,
-    ``AUDIO_CHECK`` or ``WAVEFORM``) with ``song_id`` due."""
+    ``AUDIO_CHECK``, ``WAVEFORM`` or ``SONG_BUILD``) with ``song_id`` due."""
     return {
         "type": type_,
         "version": MESSAGE_VERSION,
@@ -198,11 +199,17 @@ def send_after_commit(
     ``wait_for_sends`` awaits the ones in flight."""
 
     def _after_commit(_session: Any) -> None:
-        task = asyncio.get_running_loop().create_task(send_async(message, dedup_id))
-        _pending.add(task)
-        task.add_done_callback(_pending.discard)
+        send_in_background(message, dedup_id)
 
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+
+
+def send_in_background(message: dict[str, Any], dedup_id: str) -> None:
+    """Send ``message`` without waiting for it, for a row already committed;
+    ``wait_for_sends`` awaits the ones in flight."""
+    task = asyncio.get_running_loop().create_task(send_async(message, dedup_id))
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
 
 
 async def wait_for_sends() -> None:
