@@ -303,27 +303,3 @@ async def test_an_unreadable_file_waits_a_day_behind_every_untried_song(
     assert await song_waveforms.backfill_waveforms(session) == 1
     assert (await _row(db, "untried"))["waveform_peaks"] is not None
     assert (await _row(db, "bad"))["waveform_checked_at"] < tried["waveform_checked_at"]
-
-
-async def test_the_scheduler_fills_one_in_each_tick(
-    db: asyncpg.Connection,
-    person: Callable,
-    files: dict[str, bytes],
-    tone: bytes,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from api_deejaytools.services import audio_checks, scheduler
-
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: True)
-
-    async def no_checks(db: AsyncSession, **kwargs: Any) -> int:
-        return 0
-
-    monkeypatch.setattr(audio_checks, "check_songs", no_checks)
-    alice = await person("alice")
-    files["f1"] = tone
-    await _measured(db, alice.id, "s1", file_id="f1")
-
-    await scheduler.run_tick()
-
-    assert (await _row(db, "s1"))["waveform_peaks"] is not None

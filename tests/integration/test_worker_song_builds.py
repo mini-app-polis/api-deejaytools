@@ -80,7 +80,6 @@ def headers(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The worker's key configured, the song builds switch on; its header."""
     settings = get_settings()
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    monkeypatch.setattr(settings, "WORKER_SONG_BUILDS", True)
     return bearer(KEY)
 
 
@@ -135,46 +134,10 @@ async def _upload_row(db: asyncpg.Connection, song_id: str) -> Any:
     return await db.fetchrow("SELECT * FROM song_uploads WHERE song_id = $1", song_id)
 
 
-# --- the switch -----------------------------------------------------------------
+# --- an upload -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("method", "path", "body"),
-    [
-        ("POST", "claim", None),
-        ("POST", "c1/renew", None),
-        ("GET", "c1/staged", None),
-        ("POST", "c1/drive-file", {"file_id": "f1"}),
-        ("POST", "c1/complete", {}),
-        ("POST", "c1/fail", {"error": "boom"}),
-    ],
-)
-async def test_song_builds_are_not_handed_over_while_the_switch_is_off(
-    client: httpx.AsyncClient,
-    headers: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    method: str,
-    path: str,
-    body: dict[str, Any] | None,
-) -> None:
-    monkeypatch.setattr(get_settings(), "WORKER_SONG_BUILDS", False)
-    res = await client.request(
-        method, f"/v1/worker/song-builds/{path}", headers=headers, json=body
-    )
-    assert res.status_code == 409
-    assert res.json()["error"]["code"] == "NOT_HANDED_TO_WORKER"
-
-
-def test_the_switch_is_off_by_default() -> None:
-    from api_deejaytools.config import Settings
-
-    assert Settings.model_fields["WORKER_SONG_BUILDS"].default is False
-
-
-# --- an upload with the switch on -------------------------------------------------
-
-
-async def test_an_upload_wakes_the_worker_instead_of_building_here(
+async def test_an_upload_wakes_the_worker(
     client: httpx.AsyncClient,
     person: Callable,
     db: asyncpg.Connection,
@@ -195,24 +158,6 @@ async def test_an_upload_wakes_the_worker_instead_of_building_here(
             f"song-build-{song['id']}",
         )
     ]
-
-
-async def test_an_upload_with_the_switch_off_builds_here(
-    client: httpx.AsyncClient,
-    person: Callable,
-    db: asyncpg.Connection,
-    fake_drive: FakeDrive,
-    sent: list[tuple[dict[str, Any], str]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(drive, "share_song_file", _no_share)
-    alice = await person("alice")
-    song = await _upload(client, alice)
-    await song_builds.wait_for_builds()
-    await worker_queue.wait_for_sends()
-    assert sent == []
-    assert len(fake_drive.uploads) == 1
-    assert await _upload_row(db, song["id"]) is None
 
 
 async def _no_share(file_id: str, emails: Any) -> Any:

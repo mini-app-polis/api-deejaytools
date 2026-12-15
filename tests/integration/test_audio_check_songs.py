@@ -397,26 +397,6 @@ async def test_deleting_a_song_deletes_its_check(
     assert await db.fetchval("SELECT count(*) FROM song_audio_checks") == 0
 
 
-async def test_the_scheduler_checks_a_song_each_tick(
-    db: asyncpg.Connection,
-    person: Callable,
-    files: dict[str, bytes],
-    sh_labs: list[str],
-    tone: bytes,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from api_deejaytools.services import scheduler
-
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: True)
-    alice = await person("alice")
-    files["f1"] = tone
-    await _song(db, alice.id, "s1", file_id="f1")
-
-    await scheduler.run_tick()
-
-    assert await _row(db, "s1") is not None
-
-
 def test_a_files_extension_is_its_stored_names() -> None:
     from api_deejaytools.models import Song
 

@@ -283,35 +283,6 @@ class Settings(BaseSettings):
         default=None,
         description="Previous worker key, accepted during a rotation overlap.",
     )
-    # Per job type: on, the worker runs it (the scheduler leaves it alone and
-    # the /v1/worker routes serve it); off, the scheduler runs it as before
-    # and the routes answer 409 NOT_HANDED_TO_WORKER. Off unless set; a
-    # switch is flipped only when no event is running, and flipping it back
-    # is the rollback.
-    WORKER_DRIVE_JOBS: bool = Field(
-        default=False,
-        description="Hand the worker's Drive job kinds to deejaytools-worker-cog.",
-    )
-    WORKER_FOLDER_SWEEP: bool = Field(
-        default=False,
-        description="Hand the deleted-event folder sweep to deejaytools-worker-cog.",
-    )
-    WORKER_SONG_LENGTHS: bool = Field(
-        default=False,
-        description="Hand the song length step to deejaytools-worker-cog.",
-    )
-    WORKER_AUDIO_CHECKS: bool = Field(
-        default=False,
-        description="Hand the scheduler's audio checks to deejaytools-worker-cog.",
-    )
-    WORKER_WAVEFORMS: bool = Field(
-        default=False,
-        description="Hand the waveform backfill to deejaytools-worker-cog.",
-    )
-    WORKER_SONG_BUILDS: bool = Field(
-        default=False,
-        description="Hand uploaded songs' builds to deejaytools-worker-cog.",
-    )
     # The worker's SQS FIFO queue. A message only wakes the worker: the row
     # is the job. Unset, nothing is sent (logged once) and the worker finds
     # its work on its own next claim.

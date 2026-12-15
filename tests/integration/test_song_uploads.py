@@ -21,6 +21,9 @@ from api_deejaytools.services.song_builds import claims, completion, scheduling
 
 from .queue_helpers import insert_partner
 
+# An upload is built here, by the API's own build (conftest.builds_here).
+pytestmark = pytest.mark.usefixtures("builds_here")
+
 AUDIO = b"audio-frames-" + b"x" * 3000 + b"-end"
 MP3 = bytes([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]) + AUDIO
 UPLOAD_URL = "/v1/songs/upload/chunk"

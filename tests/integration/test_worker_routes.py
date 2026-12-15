@@ -25,8 +25,8 @@ KEY = "worker-key-current"
 OLD_KEY = "worker-key-previous"
 UNAUTHORIZED = {"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}}
 NOT_HANDED = "not_handed"
-"""A kind the worker is not handed: every Drive job kind is handed over now,
-so a row of a kind outside ``WORKER_KINDS`` stands for one."""
+"""A kind outside ``WORKER_KINDS``, which the worker's claim leaves out:
+every Drive job kind is in it, so a row of another kind stands for one."""
 
 
 def now_ms() -> int:
@@ -35,12 +35,10 @@ def now_ms() -> int:
 
 @pytest.fixture
 def worker_key(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The worker's key configured, both switches on; its header."""
+    """The worker's key configured; its header."""
     settings = get_settings()
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY_PREVIOUS", None)
-    monkeypatch.setattr(settings, "WORKER_DRIVE_JOBS", True)
-    monkeypatch.setattr(settings, "WORKER_FOLDER_SWEEP", True)
     return bearer(KEY)
 
 
@@ -167,36 +165,6 @@ async def test_the_key_opens_no_other_route(
 ) -> None:
     res = await client.get("/v1/admin/drive-jobs", headers=worker_key)
     assert res.status_code == 401
-
-
-# --- the switches ---------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("switch", "path", "body"),
-    [
-        ("WORKER_DRIVE_JOBS", "/v1/worker/drive-jobs/claim", None),
-        ("WORKER_DRIVE_JOBS", "/v1/worker/drive-jobs/j1/complete", None),
-        ("WORKER_DRIVE_JOBS", "/v1/worker/drive-jobs/j1/fail", {"error": "x"}),
-        ("WORKER_FOLDER_SWEEP", "/v1/worker/folder-sweep/claim", None),
-        ("WORKER_FOLDER_SWEEP", "/v1/worker/folder-sweep/c1/complete", {"trashed": 0}),
-    ],
-)
-async def test_a_type_switched_off_is_not_handed_to_the_worker(
-    client: httpx.AsyncClient,
-    db: asyncpg.Connection,
-    worker_key: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    switch: str,
-    path: str,
-    body: dict[str, Any] | None,
-) -> None:
-    await insert_job(db, "j1")
-    monkeypatch.setattr(get_settings(), switch, False)
-    res = await client.post(path, headers=worker_key, json=body)
-    assert res.status_code == 409
-    assert res.json()["error"]["code"] == "NOT_HANDED_TO_WORKER"
-    assert (await job_row(db, "j1"))["status"] == "pending"
 
 
 # --- Drive jobs -----------------------------------------------------------------
@@ -327,30 +295,25 @@ async def test_fail_needs_an_error(
     assert (await job_row(db, "t1"))["status"] == "running"
 
 
-async def test_the_scheduler_leaves_the_workers_kinds_alone(
-    db: asyncpg.Connection,
-    session: AsyncSession,
-    worker_key: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
+async def test_the_job_due_first_is_the_one_the_scheduler_wakes_the_worker_for(
+    db: asyncpg.Connection, session: AsyncSession
 ) -> None:
-    ran: list[str] = []
-
-    async def fake_run(_db: AsyncSession, job: Any) -> None:
-        ran.append(job.kind)
-
-    monkeypatch.setattr(processor, "_run_job", fake_run)
-    await insert_job(db, "other-1", NOT_HANDED)
-    for kind in sorted(worker_queue.WORKER_KINDS):
-        await insert_job(db, f"{kind}-1", kind)
-    result = await processor.process_drive_jobs(session)
-    assert ran == [NOT_HANDED] and result["claimed"] == 1
-    for kind in worker_queue.WORKER_KINDS:
-        assert (await job_row(db, f"{kind}-1"))["status"] == "pending"
-
-    # Switched off, the scheduler runs every kind, as before.
-    monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", False)
-    await processor.process_drive_jobs(session, limit=len(worker_queue.WORKER_KINDS))
-    assert sorted(ran) == sorted({NOT_HANDED, *worker_queue.WORKER_KINDS})
+    assert await processor.next_due_job(session) is None
+    await insert_job(db, "done-1", status="done")
+    await insert_job(db, "held-1", status="running")
+    await db.execute(
+        "UPDATE drive_jobs SET next_attempt_at = $1 WHERE id = 'held-1'",
+        now_ms() - 5000,
+    )
+    assert await processor.next_due_job(session) is None
+    await insert_job(db, "retry-1", attempts=2)
+    assert await processor.next_due_job(session) == ("trash", "retry-1", 2)
+    # A lease that ran out is due again, ahead of the retry.
+    await db.execute(
+        "UPDATE drive_jobs SET updated_at = $1 WHERE id = 'held-1'",
+        now_ms() - processor.LEASE_TIMEOUT_MS - 1,
+    )
+    assert await processor.next_due_job(session) == ("trash", "held-1", 0)
 
 
 # --- enqueueing -----------------------------------------------------------------
@@ -388,18 +351,6 @@ async def test_a_rolled_back_job_wakes_nobody(
 ) -> None:
     add_drive_job(session, "trash", file_id="f1")
     await session.rollback()
-    await worker_queue.wait_for_sends()
-    assert sent == []
-
-
-async def test_nothing_is_sent_while_the_switch_is_off(
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-    sent: list[tuple[dict[str, Any], str]],
-) -> None:
-    monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", False)
-    add_drive_job(session, "trash", file_id="f1")
-    await session.commit()
     await worker_queue.wait_for_sends()
     assert sent == []
 

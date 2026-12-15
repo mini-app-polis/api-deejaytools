@@ -63,43 +63,14 @@ def sqs(monkeypatch: pytest.MonkeyPatch) -> FakeSqs:
     return fake
 
 
-def test_no_kind_is_the_workers_while_the_switch_is_off() -> None:
-    settings = Settings.model_construct(WORKER_DRIVE_JOBS=False)
-    assert worker_queue.worker_kinds(settings) == frozenset()
-
-
-def test_the_switch_hands_over_the_worker_kinds() -> None:
-    settings = Settings.model_construct(WORKER_DRIVE_JOBS=True)
-    assert worker_queue.worker_kinds(settings) == frozenset(
-        {
-            "trash",
-            "copy",
-            "rename",
-            "move",
-            "share_event_folder",
-            "unshare_event_folder",
-            "share_song",
-            "move_user_shares",
-            "build_fx_song",
-            "retag_fx_song",
-            "place_event_fx",
-        }
-    )
-
-
 def test_every_drive_job_kind_is_handed_over() -> None:
     assert worker_queue.WORKER_KINDS == frozenset(get_args(DriveJobKind))
 
 
-def test_the_switches_are_off_by_default() -> None:
+def test_the_queue_url_is_unset_by_default() -> None:
     fields = Settings.model_fields
-    assert fields["WORKER_DRIVE_JOBS"].default is False
-    assert fields["WORKER_FOLDER_SWEEP"].default is False
-    assert fields["WORKER_SONG_LENGTHS"].default is False
-    assert fields["WORKER_AUDIO_CHECKS"].default is False
-    assert fields["WORKER_WAVEFORMS"].default is False
-    assert fields["WORKER_SONG_BUILDS"].default is False
     assert fields["DEEJAYTOOLS_WORKER_QUEUE_URL"].default is None
+    assert not any(name.startswith("WORKER_") for name in fields)
 
 
 def test_a_send_goes_to_the_fifo_queue_in_one_group(sqs: FakeSqs) -> None:

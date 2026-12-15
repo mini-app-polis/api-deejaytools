@@ -286,6 +286,39 @@ async def _fresh_rate_limit_window(database: str) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_sqs_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's queue is never reached: a wake-up a test does not capture
+    itself is sent to a client that drops it."""
+    from api_deejaytools.services import worker_queue
+
+    class Dropped:
+        def send_message(self, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    worker_queue.reset()
+    monkeypatch.setattr(worker_queue, "client_factory", lambda _settings: Dropped())
+
+
+@pytest.fixture
+def builds_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The API's own build stands in for deejaytools-worker-cog: an upload's
+    wake-up starts ``song_builds.build_song`` in this process instead of
+    reaching the queue, so a test can follow an upload through its build.
+    Every other message is sent as usual."""
+    from api_deejaytools.services import song_builds, worker_queue
+
+    send = worker_queue.send_in_background
+
+    def wake(message: dict[str, Any], dedup_id: str) -> None:
+        if message["type"] == worker_queue.SONG_BUILD:
+            song_builds.start_build(message["payload"]["song_id"])
+        else:
+            send(message, dedup_id)
+
+    monkeypatch.setattr(worker_queue, "send_in_background", wake)
+
+
+@pytest.fixture(autouse=True)
 async def _finish_background_builds() -> AsyncIterator[None]:
     """Let song builds a test started finish before the next test empties
     the database under them."""

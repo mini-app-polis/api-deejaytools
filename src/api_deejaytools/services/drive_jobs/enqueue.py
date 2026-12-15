@@ -64,12 +64,11 @@ def add_drive_job(
     """Add one pending job, due now, to the session's transaction. Does not
     commit: the caller's commit makes it durable with the change it is for.
 
-    A job of a kind the worker runs (``worker_queue.worker_kinds``: none
-    while ``WORKER_DRIVE_JOBS`` is off) also wakes the worker once that
-    commit lands."""
+    A job of a kind the worker runs (``worker_queue.WORKER_KINDS``) also
+    wakes the worker once that commit lands."""
     now = now_ms()
     job_id = str(uuid.uuid4())
-    if kind in worker_queue.worker_kinds():
+    if kind in worker_queue.WORKER_KINDS:
         worker_queue.send_after_commit(
             session, worker_queue.drive_job_message(kind, job_id), job_id
         )

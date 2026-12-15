@@ -1,5 +1,4 @@
-"""Song builds handed to deejaytools-worker-cog (ADR-0020), behind
-``WORKER_SONG_BUILDS``.
+"""Song builds, run by deejaytools-worker-cog (ADR-0020).
 
 The build stays durable as ADR-0001 makes it: the worker holds the upload
 row with the build's own claim and lease (``claims``), renewed through the

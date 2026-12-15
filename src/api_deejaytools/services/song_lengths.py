@@ -2,9 +2,9 @@
 
 Staff see it next to each submission, to check a routine's music against its
 division's time limit. A song's build reads it from the uploaded bytes
-(``read_duration_ms``, called from ``song_builds``). The scheduler measures
-the rest a few a tick (``measure_song_lengths``): every song with a Drive file
-and no length yet, those never tried first. That is the songs uploaded before
+(``read_duration_ms``, called from ``song_builds``). The rest are measured
+one at a time: every song with a Drive file and no length yet, those never
+tried first. That is the songs uploaded before
 lengths were kept, as a backlog, and the few builds that never read their
 bytes (one that found its file already in Drive) or could not read a length
 from them. A file that cannot be read (Drive refuses it, or mutagen cannot
@@ -13,10 +13,11 @@ parse it) is tried again a day later, behind every song not tried yet.
 The length comes from the file's own headers (mutagen), not from decoding
 it: the same formats the upload accepts (``audio_format``).
 
-With ``WORKER_SONG_LENGTHS`` on, deejaytools-worker-cog measures them
-instead (ADR-0020): it claims a due song (``claim_song_length``, leased in
-``song_leases``), downloads and reads it itself, and the API records what it
-read with ``record_length``, as the tick does.
+deejaytools-worker-cog measures them (ADR-0020), woken by the scheduler
+when a song is due (``next_due_song``). It claims a due song
+(``claim_song_length``, leased in ``song_leases``), downloads and reads it
+itself, and the API records what it read with ``record_length``.
+``measure_song_lengths`` is the API's own pass, which nothing schedules.
 """
 
 from __future__ import annotations

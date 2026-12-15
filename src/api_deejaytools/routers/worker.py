@@ -2,28 +2,23 @@
 
 The worker reaches the jobs handed to it only here: it claims one, does the
 Drive work itself, and reports the outcome. Claims, leases and retries stay
-in the API, next to the rows: a Drive job is claimed with the scheduler's
-own claim (``FOR UPDATE SKIP LOCKED``, the same lease, the same backoff and
-attempt limit), and the deleted-event folder sweep, which has no row, with
+in the API, next to the rows: a Drive job is claimed with the queue's own
+claim (``FOR UPDATE SKIP LOCKED``, its lease, its backoff and attempt
+limit), and the deleted-event folder sweep, which has no row, with
 a lease in ``worker_leases``. The bytes an FX upload staged in the database
 reach the worker for the ``build_fx_song`` job it holds, and only then
 (``/drive-jobs/{id}/staged``). Song lengths, audio checks and the waveform
 backfill have no row either: each is claimed one song at a time, with a
 lease per song in ``worker_leases`` (``services/song_leases.py``), and
-completed with what the worker computed, which the API records as the
-scheduler's step records its own. A song build is claimed with the build's
+completed with what the worker computed, which the API records. A song build is claimed with the build's
 own claim and lease on its ``song_uploads`` row (ADR-0001), its filename
 reserved by the claim; the worker fetches its staged bytes, records the
 Drive file id as soon as its upload returns, and completes or fails it
 (``services/song_builds/worker.py``).
 
 Gate: the machine's named key (``require_machine_scope``,
-``deejaytools.worker.run``); anything else is a 401. Then the job type's
-switch: with ``WORKER_DRIVE_JOBS``, ``WORKER_FOLDER_SWEEP``,
-``WORKER_SONG_LENGTHS``, ``WORKER_AUDIO_CHECKS``, ``WORKER_WAVEFORMS`` or
-``WORKER_SONG_BUILDS`` off, the scheduler runs that type here as before, and its routes answer
-``409 NOT_HANDED_TO_WORKER``. A claim whose lease ran out, with the job or
-sweep claimed again since, is ``409 LEASE_LOST``.
+``deejaytools.worker.run``); anything else is a 401. A claim whose lease ran
+out, with the job or sweep claimed again since, is ``409 LEASE_LOST``.
 
 Not in the OpenAPI document: no browser calls these, and the worker's side
 of the contract is pinned by tests/fixtures/worker_contract.json.
@@ -38,7 +33,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller, require_machine_scope
-from ..config import get_settings
 from ..database import get_db_session
 from ..errors import ApiError, Envelope, api_error, bad_request, not_found, success
 from ..services import (
@@ -56,7 +50,6 @@ from ..services.song_builds import worker as song_build_worker
 
 router = APIRouter(prefix="/v1/worker", tags=["worker"], include_in_schema=False)
 
-NOT_HANDED = "NOT_HANDED_TO_WORKER"
 LEASE_LOST = "LEASE_LOST"
 
 #: Every worker route answers the standard envelope. Its ``data`` is pinned by
@@ -231,24 +224,8 @@ class SweepDoneBody(BaseModel):
     trashed: int = Field(..., ge=0, description="Event folders it trashed.")
 
 
-def _not_handed(what: str) -> ApiError:
-    return api_error(409, NOT_HANDED, f"{what} are not handed to the worker")
-
-
 def _lease_lost() -> ApiError:
     return api_error(409, LEASE_LOST, "This claim no longer holds the lease")
-
-
-def _drive_kinds() -> frozenset[str]:
-    kinds = worker_queue.worker_kinds()
-    if not kinds:
-        raise _not_handed("Drive jobs")
-    return kinds
-
-
-def _sweep_handed() -> None:
-    if not get_settings().WORKER_FOLDER_SWEEP:
-        raise _not_handed("Folder sweeps")
 
 
 @router.post(
@@ -256,7 +233,7 @@ def _sweep_handed() -> None:
     response_model=WorkerResponse,
     summary="Claim the next Drive job handed to the worker",
     description=(
-        "The oldest due Drive job of a kind handed to the worker, claimed with the scheduler's lease; null when none is due. A job of a kind with a claim context (copy, rename, move, the share kinds and the FX kinds) carries what its runner reads. 409 NOT_HANDED_TO_WORKER while the Drive jobs switch is off."
+        "The oldest due Drive job of a kind handed to the worker, claimed with the queue's lease; null when none is due. A job of a kind with a claim context (copy, rename, move, the share kinds and the FX kinds) carries what its runner reads."
     ),
 )
 async def claim_drive_job(
@@ -264,7 +241,7 @@ async def claim_drive_job(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Claim the oldest due Drive job handed to the worker, or none."""
-    claimed = await processor.claim_worker_job(session, _drive_kinds())
+    claimed = await processor.claim_worker_job(session, worker_queue.WORKER_KINDS)
     if claimed is None:
         return success({"job": None})
     job, lease_expires_at, context = claimed
@@ -285,7 +262,7 @@ async def claim_drive_job(
     response_model=WorkerResponse,
     summary="Record that the worker did a Drive job",
     description=(
-        "Marks the job done; a copy, share_event_folder, move_user_shares or FX completion carries its result (400 without it), recorded as the scheduler's run records it. 409 LEASE_LOST when the worker no longer holds the job."
+        "Marks the job done; a copy, share_event_folder, move_user_shares or FX completion carries its result (400 without it), recorded as the kind's runner records it. 409 LEASE_LOST when the worker no longer holds the job."
     ),
 )
 async def complete_drive_job(
@@ -295,8 +272,8 @@ async def complete_drive_job(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Record that the worker did the job: the kind's result (``RESULTS``)
-    is recorded as the scheduler's run records it."""
-    job = await processor.running_worker_job(session, id, _drive_kinds())
+    is recorded as the kind's runner records it."""
+    job = await processor.running_worker_job(session, id, worker_queue.WORKER_KINDS)
     if job is None:
         raise _lease_lost()
     result = body.result if body else None
@@ -326,7 +303,7 @@ async def get_staged_bytes(
     session: AsyncSession = Depends(get_db_session),
 ) -> Response:
     """Serve the staged bytes of the build the worker holds."""
-    job = await processor.running_worker_job(session, id, _drive_kinds())
+    job = await processor.running_worker_job(session, id, worker_queue.WORKER_KINDS)
     if job is None:
         raise _lease_lost()
     if job.kind != BUILD_FX_SONG or not job.fx_song_id:
@@ -346,7 +323,7 @@ async def get_staged_bytes(
     response_model=WorkerResponse,
     summary="Record that a Drive job failed",
     description=(
-        "Retried with the scheduler's backoff up to its attempt limit, or failed at once when refused. 409 LEASE_LOST when the worker no longer holds the job."
+        "Retried with the queue's backoff up to its attempt limit, or failed at once when refused. 409 LEASE_LOST when the worker no longer holds the job."
     ),
 )
 async def fail_drive_job(
@@ -356,7 +333,7 @@ async def fail_drive_job(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Record that the job failed: retried with backoff, or failed for good."""
-    job = await processor.running_worker_job(session, id, _drive_kinds())
+    job = await processor.running_worker_job(session, id, worker_queue.WORKER_KINDS)
     if job is None:
         raise _lease_lost()
     await processor.fail_worker_job(session, job, body.error, refused=body.refused)
@@ -368,7 +345,7 @@ async def fail_drive_job(
     response_model=WorkerResponse,
     summary="Claim the deleted-event folder sweep",
     description=(
-        "The sweep's lease, its limit, and the event folders it must keep; null when another claim holds it. 409 NOT_HANDED_TO_WORKER while the folder sweep switch is off."
+        "The sweep's lease, its limit, and the event folders it must keep; null when another claim holds it."
     ),
 )
 async def claim_folder_sweep(
@@ -376,7 +353,6 @@ async def claim_folder_sweep(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Claim the deleted-event folder sweep, with the folders it must keep."""
-    _sweep_handed()
     claimed = await sweep.claim_sweep(session)
     if claimed is None:
         return success({"claim": None})
@@ -412,7 +388,6 @@ async def complete_folder_sweep(
 ) -> Any:
     """Release the sweep's lease; a sweep stopped at its limit is due again
     soon."""
-    _sweep_handed()
     if not await sweep.release_sweep(session, claim_id):
         raise _lease_lost()
     if body.trashed >= scheduler.EVENT_FOLDER_SWEEP_LIMIT:
@@ -467,9 +442,9 @@ class WaveformResult(BaseModel):
 
 class AudioCheckResult(BaseModel):
     """What the worker measured of a song's file (ffprobe and the ebur128
-    pass): an audio check's measurements as the scheduler's check stores
-    them; None where a value was not measured, ``error`` when the file could
-    not be measured."""
+    pass): an audio check's measurements as a check stores them; None
+    where a value was not measured, ``error`` when the file could not be
+    measured."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -496,17 +471,12 @@ class AudioCheckResult(BaseModel):
     )
 
     def measurement(self) -> AudioMeasurement:
-        """These values as the scheduler's check holds them."""
+        """These values as a check holds them."""
         values = self.model_dump(exclude={"extension"})
         for key in ("waveform_peaks", "waveform_rms"):
             if values[key] is not None:
                 values[key] = tuple(values[key])
         return AudioMeasurement(**values)
-
-
-def _song_step_handed(enabled: bool, what: str) -> None:
-    if not enabled:
-        raise _not_handed(what)
 
 
 def _claimed(claim: dict[str, object] | None) -> Any:
@@ -518,7 +488,7 @@ def _claimed(claim: dict[str, object] | None) -> Any:
     response_model=WorkerResponse,
     summary="Claim the next song to measure the length of",
     description=(
-        "The next song without a length, as the scheduler's step picks it, leased to the worker: its claim, lease and Drive file; null when none is due. 409 NOT_HANDED_TO_WORKER while the song lengths switch is off."
+        "The next song without a length, those never tried first, leased to the worker: its claim, lease and Drive file; null when none is due."
     ),
 )
 async def claim_song_length(
@@ -526,7 +496,6 @@ async def claim_song_length(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Lease the next song to measure to the worker, or none."""
-    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
     return _claimed(await song_lengths.claim_song_length(session))
 
 
@@ -535,7 +504,7 @@ async def claim_song_length(
     response_model=WorkerResponse,
     summary="Record the length the worker read",
     description=(
-        "Stores the song's length as the scheduler's step does and releases its lease. 409 LEASE_LOST when the claim no longer holds it."
+        "Stores the song's length and releases its lease. 409 LEASE_LOST when the claim no longer holds it."
     ),
 )
 async def complete_song_length(
@@ -545,7 +514,6 @@ async def complete_song_length(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Record the song's length and release its lease."""
-    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
     song_id = await song_leases.release_song(session, song_leases.SONG_LENGTH, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -558,7 +526,7 @@ async def complete_song_length(
     response_model=WorkerResponse,
     summary="Record that a song's length could not be read",
     description=(
-        "Stamps the song as tried, as the scheduler's step does a file it cannot download or read: it is tried again a day later. 409 LEASE_LOST when the claim no longer holds its lease."
+        "Stamps the song as tried: it is tried again a day later. 409 LEASE_LOST when the claim no longer holds its lease."
     ),
 )
 async def fail_song_length(
@@ -568,7 +536,6 @@ async def fail_song_length(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Stamp the song as tried and release its lease."""
-    _song_step_handed(get_settings().WORKER_SONG_LENGTHS, "Song lengths")
     song_id = await song_leases.release_song(session, song_leases.SONG_LENGTH, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -582,7 +549,7 @@ async def fail_song_length(
     response_model=WorkerResponse,
     summary="Claim the next song to check the audio of",
     description=(
-        "The next song due for its audio check, as the scheduler's step picks it, leased to the worker: its claim, lease, Drive file, the extension its names give (null: read it from the bytes) and the waveform's number of peaks; null when none is due. 409 NOT_HANDED_TO_WORKER while the audio checks switch is off."
+        "The next song due for its audio check, leased to the worker: its claim, lease, Drive file, the extension its names give (null: read it from the bytes) and the waveform's number of peaks; null when none is due."
     ),
 )
 async def claim_audio_check(
@@ -590,7 +557,6 @@ async def claim_audio_check(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Lease the next song to check to the worker, or none."""
-    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
     return _claimed(await audio_checks.claim_audio_check(session))
 
 
@@ -599,7 +565,7 @@ async def claim_audio_check(
     response_model=WorkerResponse,
     summary="Record the audio check the worker measured",
     description=(
-        "Stores the measurements, with SH Labs' AI detection, as the scheduler's check does, under the song's check lock and only while it is still due (recorded false when its build or a recheck checked it meanwhile), and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
+        "Stores the measurements, with SH Labs' AI detection, under the song's check lock and only while it is still due (recorded false when its build or a recheck checked it meanwhile), and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
     ),
 )
 async def complete_audio_check(
@@ -609,7 +575,6 @@ async def complete_audio_check(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Record the song's check and release its lease."""
-    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
     song_id = await song_leases.release_song(session, song_leases.AUDIO_CHECK, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -624,7 +589,7 @@ async def complete_audio_check(
     response_model=WorkerResponse,
     summary="Record that a song's audio could not be checked",
     description=(
-        "Stores the check with the worker's error, as the scheduler's check stores a file it cannot download, so it is tried again a day later, and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
+        "Stores the check with the worker's error, so it is tried again a day later, and releases the lease. 409 LEASE_LOST when the claim no longer holds it."
     ),
 )
 async def fail_audio_check(
@@ -634,7 +599,6 @@ async def fail_audio_check(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Store the failed check and release its lease."""
-    _song_step_handed(get_settings().WORKER_AUDIO_CHECKS, "Audio checks")
     song_id = await song_leases.release_song(session, song_leases.AUDIO_CHECK, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -649,7 +613,7 @@ async def fail_audio_check(
     response_model=WorkerResponse,
     summary="Claim the next song to draw the waveform of",
     description=(
-        "The next measured song without its waveform, as the backfill picks it, leased to the worker: its claim, lease, Drive file, the suffix to decode it under and the number of peaks; null when none is due. 409 NOT_HANDED_TO_WORKER while the waveforms switch is off."
+        "The next measured song without its waveform, as the backfill picks it, leased to the worker: its claim, lease, Drive file, the suffix to decode it under and the number of peaks; null when none is due."
     ),
 )
 async def claim_waveform(
@@ -657,7 +621,6 @@ async def claim_waveform(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Lease the next song to draw to the worker, or none."""
-    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
     return _claimed(await song_waveforms.claim_waveform(session))
 
 
@@ -676,7 +639,6 @@ async def complete_waveform(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Record the song's waveform and release its lease."""
-    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
     song_id = await song_leases.release_song(session, song_leases.WAVEFORM, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -700,7 +662,6 @@ async def fail_waveform(
     session: AsyncSession = Depends(get_db_session),
 ) -> Any:
     """Stamp the try and release the song's lease."""
-    _song_step_handed(get_settings().WORKER_WAVEFORMS, "Waveforms")
     song_id = await song_leases.release_song(session, song_leases.WAVEFORM, claim_id)
     if song_id is None:
         raise _lease_lost()
@@ -735,23 +696,18 @@ class SongBuildDoneBody(BaseModel):
     )
 
 
-def _builds_handed() -> None:
-    _song_step_handed(get_settings().WORKER_SONG_BUILDS, "Song builds")
-
-
 @router.post(
     "/song-builds/claim",
     response_model=WorkerResponse,
     summary="Claim the next song build",
     description=(
-        "The build due first, claimed with the build's own claim and lease (ADR-0001): its filename reserved, the folder to upload into, the tags to write, the appProperties to store, the addresses to share with, and the Drive file already recorded for it (null: upload one); null when none is due and free. 409 NOT_HANDED_TO_WORKER while the song builds switch is off."
+        "The build due first, claimed with the build's own claim and lease (ADR-0001): its filename reserved, the folder to upload into, the tags to write, the appProperties to store, the addresses to share with, and the Drive file already recorded for it (null: upload one); null when none is due and free."
     ),
 )
 async def claim_song_build(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Any:
     """Claim the next due song build for the worker, or none."""
-    _builds_handed()
     return _claimed(await song_build_worker.claim_build())
 
 
@@ -768,7 +724,6 @@ async def renew_song_build(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Any:
     """Renew the build's lease."""
-    _builds_handed()
     renewed = await song_build_worker.renew(claim_id)
     if renewed is None:
         raise _lease_lost()
@@ -792,7 +747,6 @@ async def get_song_build_bytes(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Response:
     """Serve the staged bytes of the build the worker holds."""
-    _builds_handed()
     data = await song_build_worker.staged_bytes(claim_id)
     if data is None:
         raise _lease_lost()
@@ -817,7 +771,6 @@ async def record_song_build_file(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Any:
     """Record the uploaded file on the build, only over none."""
-    _builds_handed()
     recorded = await song_build_worker.record_file(claim_id, body.file_id)
     if recorded is None:
         raise _lease_lost()
@@ -838,7 +791,6 @@ async def complete_song_build(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Any:
     """Record the built song and release the build."""
-    _builds_handed()
     try:
         done = await song_build_worker.complete_build(
             claim_id, body.duration_ms if body else None
@@ -866,7 +818,6 @@ async def fail_song_build(
     _caller: Caller = Depends(require_machine_scope("deejaytools.worker.run")),
 ) -> Any:
     """Fail the build: delete an unreferenced song, or retry it."""
-    _builds_handed()
     song_id = await song_build_worker.fail_build(claim_id, body.error)
     if song_id is None:
         raise _lease_lost()

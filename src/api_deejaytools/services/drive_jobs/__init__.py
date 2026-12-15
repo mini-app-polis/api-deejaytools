@@ -2,10 +2,11 @@
 
 Enqueueing (``enqueue``: best-effort, after the request's own commit, or in
 the transaction of the change that calls for the job) and processing
-(``processor``): the batch the scheduler runs once per tick
-(``process_drive_jobs``), with the per-kind work in ``copy_jobs`` (``copy``,
-``rename``, ``move``, ``trash``) and ``share_jobs`` (``share_event_folder``,
-``unshare_event_folder``, ``share_song``).
+(``processor``): deejaytools-worker-cog runs every kind (ADR-0020), claiming
+and completing it through ``processor``, with each kind's claim context and
+recorded outcome in ``copy_jobs`` (``copy``, ``rename``, ``move``,
+``trash``), ``share_jobs`` and ``fx_jobs``. The scheduler wakes the worker
+when a job is due (``next_due_job``).
 
 ``share_song`` gives a song's partner reader access to the song's Drive
 file when the partner is set after the file was built (an upload's build
@@ -28,10 +29,10 @@ file into each event the song was added to, ``<event>/FX/<category>/``,
 replacing the copy when the tagged file changes. Each is added in the
 transaction of the change that calls for it.
 
-``sweep_event_folders`` (``sweep``) trashes the folders of deleted events
-once nothing live is left in them. It is not a job: the scheduler runs it
-now and then (``services.scheduler``), since a deleted event leaves no row
-to queue it on.
+The deleted-event folder sweep (``sweep``) trashes the folders of deleted
+events once nothing live is left in them. It is not a job: the scheduler
+wakes the worker for it now and then (``services.scheduler``), since a
+deleted event leaves no row to queue it on.
 
 Processing guards against three failure modes (ADR-0007 point 4):
 
@@ -70,6 +71,7 @@ from .processor import (
     LEASE_TIMEOUT_MS,
     MAX_ATTEMPTS,
     backoff_ms,
+    next_due_job,
     process_drive_jobs,
 )
 from .sweep import TrashedEventFolder, sweep_event_folders
@@ -96,6 +98,7 @@ __all__ = [
     "enqueue_drive_job",
     "enqueue_trash_jobs",
     "event_folder_path",
+    "next_due_job",
     "process_drive_jobs",
     "sweep_event_folders",
 ]

@@ -4,15 +4,12 @@ import { actor, request, type Actor } from "../harness/harness.js";
 
 /**
  * The chunked song upload through the API: multipart parsing, chunks written
- * to disk and reassembled, format checks, the song row, and cleanup when the
- * background Drive upload fails.
+ * to disk and reassembled, format checks and the song row.
  *
- * Copied from deejaytools-api and adapted for HTTP only: the two tests that
- * swap the Drive calls for in-process stand-ins (the success path, and the
- * event copy queued after an in-flight upload lands) cannot reach another
- * process and are not here. The service's own pytest suite covers that path
- * against a fake Drive. The rest hold because the target runs without Drive
- * credentials, so every Drive call fails for real.
+ * Copied from deejaytools-api and adapted for HTTP only. The build after the
+ * upload, and its cleanup when the Drive upload fails, run in
+ * deejaytools-worker-cog (ADR-0020), which this suite does not run; the
+ * service's own pytest suite covers them through the worker routes.
  */
 
 /** A small file that passes the MP3 check: an empty ID3v2.4 header, then a
@@ -42,31 +39,7 @@ async function partnerOf(who: Actor): Promise<Record<string, string>> {
   return { partner_id: partner.body.data.id as string };
 }
 
-/** The background upload runs after the response; wait for its outcome. */
-async function eventually<T>(read: () => Promise<T>, done: (v: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const v = await read();
-    if (done(v) || Date.now() > deadline) return v;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
 describe("song upload (integration)", () => {
-  it("removes the song again when the Drive upload fails, so no broken entry is left behind", async () => {
-    const alice = await actor("alice");
-    const uploadId = randomUUID();
-    const last = await sendChunk(alice, { uploadId, index: 0, total: 1, bytes: MP3, extra: await partnerOf(alice) });
-    expect(last.status).toBe(200);
-    const songId = last.body.data.song.id as string;
-
-    const gone = await eventually(
-      () => alice.get(`/v1/songs/${songId}`),
-      (r) => r.status === 404
-    );
-    expect(gone.status).toBe(404);
-  });
-
   it("refuses an upload with a missing chunk, a non-audio file, or a malformed upload id", async () => {
     const alice = await actor("alice");
     const extra = await partnerOf(alice);

@@ -105,8 +105,11 @@ per signed-in user or anonymous client address on `/v1/*` (docs/OPERATIONS.md, "
 
 The full contract is checked by the conformance suite
 ([docs/CONFORMANCE.md](docs/CONFORMANCE.md)). Background work (session
-statuses, queue fill, song builds, Drive jobs) runs on the in-process
-scheduler every `TICK_INTERVAL_MS`, or once per `GET /internal/tick`.
+statuses, queue fill, feedback email, the change feed, event purchases) runs
+on the in-process scheduler every `TICK_INTERVAL_MS`, or once per
+`GET /internal/tick`. Song builds, Drive jobs, song lengths, audio checks,
+waveforms and the folder sweep run in deejaytools-worker-cog, which the
+scheduler wakes (docs/OPERATIONS.md, "deejaytools-worker-cog").
 
 ## Running locally
 
@@ -116,8 +119,7 @@ from this repo's own Doppler `dev` config — nothing reads a `.env` file, and l
 runs never use `prd`. `DEEJAYTOOLS_DATABASE_URL` is not in Doppler: set it in
 the shell for your local database. `doppler run` passes it through because
 Doppler holds no value for that name (if it did, Doppler's would win). The
-same goes for `DISABLE_SCHEDULER=1`, which keeps the scheduler — and its Drive
-uploads to the real folder — off locally.
+same goes for `DISABLE_SCHEDULER=1`, which keeps the scheduler off locally.
 
 ```bash
 brew install gnupg dopplerhq/cli/doppler && doppler login   # once per machine
@@ -205,7 +207,7 @@ UPDATE_PERMISSIONS=1 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:
   hold on that event still carries it.
 - `migrations/015_song_duration.sql` adds `songs.duration_ms` and
   `songs.duration_checked_at`: each song's length, read from the upload when
-  it is built, or by the scheduler from its Drive file.
+  it is built, or by deejaytools-worker-cog from its Drive file.
 - `migrations/016_activity_feed.sql` adds `activity_feed`: the Discord change
   feed's outbox, one row per change, written in the change's own
   transaction and posted by the scheduler, one message per person.

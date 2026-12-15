@@ -140,14 +140,6 @@ export default defineRailway((ctx) => {
       // The scheduler's pace, and its off switch.
       TICK_INTERVAL_MS: preserve(),
       DISABLE_SCHEDULER: preserve(),
-      // Which job types deejaytools-worker-cog runs; off unless set
-      // (docs/OPERATIONS.md, "deejaytools-worker-cog").
-      WORKER_DRIVE_JOBS: preserve(),
-      WORKER_FOLDER_SWEEP: preserve(),
-      WORKER_SONG_LENGTHS: preserve(),
-      WORKER_AUDIO_CHECKS: preserve(),
-      WORKER_WAVEFORMS: preserve(),
-      WORKER_SONG_BUILDS: preserve(),
       // Unset in production, where the service never sleeps (idle.py).
       SLEEP_WHEN_IDLE: preserve(),
     },

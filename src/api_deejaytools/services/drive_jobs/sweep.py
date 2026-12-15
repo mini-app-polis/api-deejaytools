@@ -1,12 +1,13 @@
 """The event folder sweep: trashing the Drive folders of deleted events once
 nothing live is left in them.
 
-It is not a job: the scheduler runs it now and then (``services.scheduler``),
-since a deleted event leaves no row to queue it on. With
-``WORKER_FOLDER_SWEEP`` on, deejaytools-worker-cog runs it instead
-(ADR-0020): it claims the sweep's lease (``claim_sweep``, kept in
-``worker_leases``), is given the folders to keep (``mapped_event_folders``),
-does the Drive work itself, and releases the lease (``release_sweep``).
+It is not a job: the scheduler wakes deejaytools-worker-cog for it now and
+then (``services.scheduler``), since a deleted event leaves no row to queue
+it on. The worker (ADR-0020) claims the sweep's lease (``claim_sweep``, kept
+in ``worker_leases``), is given the folders to keep
+(``mapped_event_folders``), does the Drive work itself, and releases the
+lease (``release_sweep``). ``sweep_event_folders`` is the API's own sweep,
+which nothing schedules.
 """
 
 from __future__ import annotations

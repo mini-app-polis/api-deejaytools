@@ -39,7 +39,6 @@ def worker_key(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The worker's key configured and Drive jobs handed over; its header."""
     settings = get_settings()
     monkeypatch.setattr(settings, "DEEJAYTOOLS_WORKER_COG_API_KEY", KEY)
-    monkeypatch.setattr(settings, "WORKER_DRIVE_JOBS", True)
     return bearer(KEY)
 
 
@@ -344,16 +343,7 @@ async def test_staged_bytes_go_only_to_the_build_the_worker_holds(
     await add_fx_job(db, "trash", job_id="job_2", status="running")
     res = await staged(client, worker_key, "job_2")
     assert (res.status_code, res.json()["error"]["code"]) == (404, "NOT_FOUND")
-    # Switched off: not the worker's.
-    monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", False)
-    await db.execute("UPDATE drive_jobs SET status = 'running' WHERE id = 'job_1'")
-    res = await staged(client, worker_key)
-    assert (res.status_code, res.json()["error"]["code"]) == (
-        409,
-        "NOT_HANDED_TO_WORKER",
-    )
     # Any other caller is refused.
-    monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", True)
     assert (await staged(client, bearer("wrong"))).status_code == 401
 
 
@@ -610,13 +600,11 @@ async def test_an_fx_completion_without_its_result_is_refused(
 
 
 @pytest.mark.parametrize("kind", ["build_fx_song", "retag_fx_song", "place_event_fx"])
-async def test_with_the_switch_off_the_scheduler_runs_fx_jobs_as_before(
+async def test_the_apis_own_runners_run_fx_jobs(
     db: asyncpg.Connection,
     monkeypatch: pytest.MonkeyPatch,
-    sent: list[dict[str, Any]],
     kind: str,
 ) -> None:
-    monkeypatch.setattr(get_settings(), "WORKER_DRIVE_JOBS", False)
     calls: list[str] = []
 
     async def upload_original(_data: bytes, **_kw: Any) -> str:
@@ -657,8 +645,6 @@ async def test_with_the_switch_off_the_scheduler_runs_fx_jobs_as_before(
         }[kind]
     )
     assert (await job(db))["status"] == "done"
-    await worker_queue.wait_for_sends()
-    assert sent == []
 
 
 async def test_the_claim_hands_the_worker_what_the_runner_passes_to_drive(

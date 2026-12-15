@@ -89,23 +89,39 @@ class Sentry:
         self.captured.append((exc, dict(self.tags)))
 
 
+WAKE_STEPS = ["builds", "drive", "lengths", "audio", "waveforms"]
+"""The wake-ups, in the order a pass sends them."""
+
+EVERY_STEP = [
+    "statuses",
+    "fill",
+    "feedback",
+    "feed",
+    "purchases",
+    "receipts",
+    *WAKE_STEPS,
+]
+
+
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Replace the ten steps with recorders; each can be told to raise. The
-    event folder sweep is due on the first pass."""
-    state: dict[str, Any] = {"calls": [], "raise": set(), "maker": FakeMaker()}
-
-    state["swept"] = []
+    """Replace the steps, and what each wake-up asks for its due work, with
+    recorders; each can be told to raise, and a wake-up what is due. Sent
+    messages are kept. The event folder sweep is due on the first pass."""
+    state: dict[str, Any] = {
+        "calls": [],
+        "raise": set(),
+        "due": {},
+        "sent": [],
+        "maker": FakeMaker(),
+    }
 
     def step(name: str) -> Any:
         async def run(db: FakeSession, **kwargs: Any) -> Any:
             state["calls"].append((name, db.n))
             if name in state["raise"]:
                 raise RuntimeError(f"{name} broke")
-            if name == "sweep":
-                state["sweep_kwargs"] = kwargs
-                return state["swept"]
-            return 0
+            return state["due"].get(name)
 
         return run
 
@@ -113,21 +129,24 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         async with maker() as db:
             return await step("feed")(db)
 
+    async def send(message: dict[str, Any], dedup_id: str) -> bool:
+        state["sent"].append((message, dedup_id))
+        return True
+
     monkeypatch.setattr(activity_feed, "post_due", feed)
     monkeypatch.setattr(session_tick, "tick_session_statuses", step("statuses"))
     monkeypatch.setattr(session_tick, "fill_running_sessions", step("fill"))
     monkeypatch.setattr(feedback_delivery, "process_pending_feedback", step("feedback"))
     monkeypatch.setattr(event_purchases, "check_pending", step("purchases"))
     monkeypatch.setattr(event_purchases, "send_confirmations", step("receipts"))
-    monkeypatch.setattr(song_builds, "process_song_uploads", step("builds"))
-    monkeypatch.setattr(drive_jobs, "process_drive_jobs", step("drive"))
-    monkeypatch.setattr(drive_jobs, "sweep_event_folders", step("sweep"))
-    monkeypatch.setattr(song_lengths, "measure_song_lengths", step("lengths"))
-    monkeypatch.setattr(audio_checks, "check_songs", step("audio"))
-    monkeypatch.setattr(song_waveforms, "backfill_waveforms", step("waveforms"))
+    monkeypatch.setattr(song_builds, "next_due_song", step("builds"))
+    monkeypatch.setattr(drive_jobs, "next_due_job", step("drive"))
+    monkeypatch.setattr(song_lengths, "next_due_song", step("lengths"))
+    monkeypatch.setattr(audio_checks, "next_due_song", step("audio"))
+    monkeypatch.setattr(song_waveforms, "next_due_song", step("waveforms"))
+    monkeypatch.setattr(worker_queue, "send_async", send)
     monkeypatch.setattr(scheduler, "_event_folder_sweep_at", None)
     monkeypatch.setattr(scheduler, "_session_factory", lambda: state["maker"])
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: True)
     state["logs"] = Logs()
     state["sentry"] = Sentry()
     monkeypatch.setattr(scheduler, "logger", state["logs"])
@@ -135,266 +154,110 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
+def _sweeps(steps: dict[str, Any]) -> int:
+    return sum(
+        message["type"] == worker_queue.FOLDER_SWEEP for message, _ in steps["sent"]
+    )
+
+
 # --- run_tick -------------------------------------------------------------------
 
 
-async def test_tick_runs_sessions_then_drive_each_in_its_own_session(
+async def test_tick_runs_each_step_in_its_own_session(
     steps: dict[str, Any],
 ) -> None:
     await scheduler.run_tick()
-    assert steps["calls"] == [
-        ("statuses", 0),
-        ("fill", 1),
-        ("feedback", 2),
-        ("feed", 3),
-        ("purchases", 4),
-        ("receipts", 5),
-        ("builds", 6),
-        ("drive", 7),
-        ("lengths", 8),
-        ("audio", 9),
-        ("waveforms", 10),
-        ("sweep", 11),
-    ]
+    assert steps["calls"] == [(name, n) for n, name in enumerate(EVERY_STEP)]
     assert all(s.closed for s in steps["maker"].made)
+    # Nothing due: only the sweep, due on the first pass, wakes the worker.
+    ((message, dedup_id),) = steps["sent"]
+    assert message == worker_queue.folder_sweep_message()
+    assert dedup_id.startswith("folder-sweep-")
 
 
-async def test_session_failure_does_not_stop_drive_work(steps: dict[str, Any]) -> None:
+async def test_session_failure_does_not_stop_the_other_steps(
+    steps: dict[str, Any],
+) -> None:
     steps["raise"].add("statuses")
     await scheduler.run_tick()
     # The session steps share one try block.
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
+    assert [c[0] for c in steps["calls"]] == [n for n in EVERY_STEP if n != "fill"]
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
     assert len(errors) == 1 and "tick_failed" in errors[0]
-    assert "drive_jobs_tick_failed" not in errors[0]
     # Reported like the other steps, so its Discord fault has a Sentry id.
     ((exc, tags),) = steps["sentry"].captured
     assert str(exc) == "statuses broke"
     assert tags == {"level": "error", "subsystem": "sessions"}
 
 
-async def test_drive_failure_is_logged_and_reported(steps: dict[str, Any]) -> None:
-    steps["raise"].add("drive")
-    await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "drive_jobs_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "drive broke"
-    assert tags == {"level": "error", "subsystem": "drive_jobs"}
-
-
-async def test_build_failure_is_isolated_and_reported(steps: dict[str, Any]) -> None:
-    steps["raise"].add("builds")
-    await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "song_builds_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "builds broke"
-    assert tags == {"level": "error", "subsystem": "song_builds"}
-
-
-async def test_song_length_failure_is_isolated_and_reported(
-    steps: dict[str, Any],
+@pytest.mark.parametrize(
+    ("step", "subsystem"),
+    [
+        ("feedback", "feedback"),
+        ("feed", "activity_feed"),
+        ("builds", "song_builds"),
+        ("drive", "drive_jobs"),
+        ("lengths", "song_lengths"),
+        ("audio", "audio_checks"),
+        ("waveforms", "song_waveforms"),
+    ],
+)
+async def test_a_failing_step_is_isolated_and_reported(
+    steps: dict[str, Any], step: str, subsystem: str
 ) -> None:
-    steps["raise"].add("lengths")
+    steps["raise"].add(step)
     await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
+    assert [c[0] for c in steps["calls"]] == EVERY_STEP
     errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "song_lengths_tick_failed" in errors[0]
+    assert len(errors) == 1 and f"{subsystem}_tick_failed" in errors[0]
     ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "lengths broke"
-    assert tags == {"level": "error", "subsystem": "song_lengths"}
+    assert str(exc) == f"{step} broke"
+    assert tags == {"level": "error", "subsystem": subsystem}
 
 
-async def test_audio_check_failure_is_isolated_and_reported(
-    steps: dict[str, Any],
+async def test_every_step_failing_never_raises(steps: dict[str, Any]) -> None:
+    steps["raise"].update(set(EVERY_STEP) - {"statuses", "purchases", "receipts"})
+    await scheduler.run_tick()
+    assert [c[0] for c in steps["calls"]] == EVERY_STEP
+
+
+SONG_STEPS = [
+    ("builds", worker_queue.SONG_BUILD),
+    ("lengths", worker_queue.SONG_LENGTH),
+    ("audio", worker_queue.AUDIO_CHECK),
+    ("waveforms", worker_queue.WAVEFORM),
+]
+
+
+@pytest.mark.parametrize(
+    ("step", "message_type"), SONG_STEPS, ids=[s[0] for s in SONG_STEPS]
+)
+async def test_a_song_due_for_a_step_wakes_the_worker(
+    steps: dict[str, Any], step: str, message_type: str
 ) -> None:
-    steps["raise"].add("audio")
+    steps["due"][step] = "song-1"
     await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
+    songs = [s for s in steps["sent"] if s[0]["type"] != worker_queue.FOLDER_SWEEP]
+    assert songs == [
+        (
+            worker_queue.song_message(message_type, "song-1"),
+            f"{message_type.removeprefix('deejaytools.')}-song-1",
+        )
     ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "audio_checks_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "audio broke"
-    assert tags == {"level": "error", "subsystem": "audio_checks"}
 
 
-async def test_waveform_backfill_failure_is_isolated_and_reported(
-    steps: dict[str, Any],
+@pytest.mark.parametrize(("attempts", "dedup_id"), [(0, "job-1"), (2, "job-1-2")])
+async def test_a_due_drive_job_wakes_the_worker(
+    steps: dict[str, Any], attempts: int, dedup_id: str
 ) -> None:
-    steps["raise"].add("waveforms")
+    # Not tried yet, it is deduplicated with its enqueue's own message.
+    steps["due"]["drive"] = ("copy", "job-1", attempts)
     await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "song_waveforms_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "waveforms broke"
-    assert tags == {"level": "error", "subsystem": "song_waveforms"}
+    jobs = [s for s in steps["sent"] if s[0]["type"] == worker_queue.DRIVE_JOB]
+    assert jobs == [(worker_queue.drive_job_message("copy", "job-1"), dedup_id)]
 
 
-async def test_feedback_failure_is_isolated_and_reported(
-    steps: dict[str, Any],
-) -> None:
-    steps["raise"].add("feedback")
-    await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "feedback_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "feedback broke"
-    assert tags == {"level": "error", "subsystem": "feedback"}
-
-
-async def test_activity_feed_failure_is_isolated_and_reported(
-    steps: dict[str, Any],
-) -> None:
-    steps["raise"].add("feed")
-    await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "activity_feed_tick_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "feed broke"
-    assert tags == {"level": "error", "subsystem": "activity_feed"}
-
-
-async def test_both_halves_failing_never_raises(steps: dict[str, Any]) -> None:
-    steps["raise"].update(
-        {
-            "fill",
-            "feedback",
-            "feed",
-            "builds",
-            "drive",
-            "lengths",
-            "audio",
-            "waveforms",
-            "sweep",
-        }
-    )
-    await scheduler.run_tick()
-    assert [c[0] for c in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "builds",
-        "drive",
-        "lengths",
-        "audio",
-        "waveforms",
-        "sweep",
-    ]
-
-
-async def test_event_folder_sweep_runs_at_most_once_an_interval(
+async def test_the_folder_sweep_wakes_the_worker_at_most_once_an_interval(
     steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [1000.0]
@@ -404,8 +267,7 @@ async def test_event_folder_sweep_runs_at_most_once_an_interval(
     await scheduler.run_tick()
     now[0] += 1
     await scheduler.run_tick()
-    sweeps = [c for c in steps["calls"] if c[0] == "sweep"]
-    assert len(sweeps) == 2
+    assert _sweeps(steps) == 2
     assert [c[0] for c in steps["calls"]].count("drive") == 3
 
 
@@ -414,113 +276,17 @@ async def test_a_sweep_at_its_limit_is_due_again_soon(
 ) -> None:
     now = [1000.0]
     monkeypatch.setattr(scheduler, "_clock", lambda: now[0])
-    # A backlog: the sweep trashes as many as it may.
-    steps["swept"] = ["folder"] * scheduler.EVENT_FOLDER_SWEEP_LIMIT
     await scheduler.run_tick()
-    assert steps["sweep_kwargs"] == {"limit": scheduler.EVENT_FOLDER_SWEEP_LIMIT}
+    # The worker's sweep trashed as many as it may (routers/worker.py).
+    scheduler.note_event_folder_sweep_backlog()
     now[0] += scheduler.EVENT_FOLDER_SWEEP_BACKLOG_SECONDS - 1
     await scheduler.run_tick()
     now[0] += 1
     await scheduler.run_tick()
     # The backlog is cleared: back to the full interval.
-    steps["swept"] = []
     now[0] += scheduler.EVENT_FOLDER_SWEEP_BACKLOG_SECONDS
     await scheduler.run_tick()
-    sweeps = [c for c in steps["calls"] if c[0] == "sweep"]
-    assert len(sweeps) == 3
-
-
-async def test_event_folder_sweep_failure_is_logged_and_reported(
-    steps: dict[str, Any],
-) -> None:
-    steps["raise"].add("sweep")
-    await scheduler.run_tick()
-    errors = [m for lvl, m in steps["logs"].lines if lvl == "error"]
-    assert len(errors) == 1 and "event_folder_sweep_failed" in errors[0]
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "sweep broke"
-    assert tags == {"level": "error", "subsystem": "drive_folders"}
-
-
-async def test_a_sweep_handed_to_the_worker_wakes_it_instead(
-    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sent: list[tuple[dict[str, Any], str]] = []
-
-    async def fake_send(message: dict[str, Any], dedup_id: str) -> bool:
-        sent.append((message, dedup_id))
-        return True
-
-    monkeypatch.setattr(worker_queue, "send_async", fake_send)
-    monkeypatch.setattr(get_settings(), "WORKER_FOLDER_SWEEP", True)
-    await scheduler.run_tick()
-    assert "sweep" not in [c[0] for c in steps["calls"]]
-    ((message, dedup_id),) = sent
-    assert message == worker_queue.folder_sweep_message()
-    assert dedup_id.startswith("folder-sweep-")
-
-
-SONG_STEPS = [
-    ("WORKER_SONG_LENGTHS", song_lengths, "lengths", worker_queue.SONG_LENGTH),
-    ("WORKER_AUDIO_CHECKS", audio_checks, "audio", worker_queue.AUDIO_CHECK),
-    ("WORKER_WAVEFORMS", song_waveforms, "waveforms", worker_queue.WAVEFORM),
-    ("WORKER_SONG_BUILDS", song_builds, "builds", worker_queue.SONG_BUILD),
-]
-
-
-@pytest.mark.parametrize(
-    ("switch", "module", "step", "message_type"),
-    SONG_STEPS,
-    ids=[s[2] for s in SONG_STEPS],
-)
-@pytest.mark.parametrize("due", ["song-1", None])
-async def test_a_song_step_handed_to_the_worker_wakes_it_when_a_song_is_due(
-    steps: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    switch: str,
-    module: Any,
-    step: str,
-    message_type: str,
-    due: str | None,
-) -> None:
-    sent: list[tuple[dict[str, Any], str]] = []
-
-    async def fake_send(message: dict[str, Any], dedup_id: str) -> bool:
-        sent.append((message, dedup_id))
-        return True
-
-    async def next_due(db: Any) -> str | None:
-        steps["calls"].append((f"{step}-due", db.n))
-        return due
-
-    monkeypatch.setattr(worker_queue, "send_async", fake_send)
-    monkeypatch.setattr(module, "next_due_song", next_due)
-    monkeypatch.setattr(get_settings(), switch, True)
-    await scheduler.run_tick()
-    names = [c[0] for c in steps["calls"]]
-    # The step does not run here; the other song steps still do.
-    assert step not in names and f"{step}-due" in names
-    assert {"lengths", "audio", "waveforms"} - {step} <= set(names)
-    if due is None:
-        assert sent == []
-    else:
-        ((message, dedup_id),) = sent
-        assert message == worker_queue.song_message(message_type, "song-1")
-        assert dedup_id == f"{message_type.removeprefix('deejaytools.')}-song-1"
-
-
-async def test_a_failed_wake_up_is_reported_as_the_steps_failure(
-    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def next_due(db: Any) -> str | None:
-        raise RuntimeError("lengths broke")
-
-    monkeypatch.setattr(song_lengths, "next_due_song", next_due)
-    monkeypatch.setattr(get_settings(), "WORKER_SONG_LENGTHS", True)
-    await scheduler.run_tick()
-    ((exc, tags),) = steps["sentry"].captured
-    assert str(exc) == "lengths broke"
-    assert tags["subsystem"] == "song_lengths"
+    assert _sweeps(steps) == 2
 
 
 def test_the_worker_backlog_brings_the_next_sweep_forward(
@@ -535,33 +301,6 @@ def test_the_worker_backlog_brings_the_next_sweep_forward(
 
 
 # --- the loop -------------------------------------------------------------------
-
-
-async def test_drive_work_waits_when_drive_is_not_configured(
-    steps: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Failing them would burn their retries before Drive is configured.
-    monkeypatch.setattr(scheduler.drive, "drive_configured", lambda: False)
-    monkeypatch.setattr(scheduler, "_drive_skip_logged", False)
-    await scheduler.run_tick()
-    await scheduler.run_tick()
-    # Feedback email and the change feed do not need Drive, so they still run.
-    assert [name for name, _ in steps["calls"]] == [
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-        "statuses",
-        "fill",
-        "feedback",
-        "feed",
-        "purchases",
-        "receipts",
-    ]
-    warnings = [m for level, m in steps["logs"].lines if level == "warning"]
-    assert len(warnings) == 1 and "drive_work_skipped" in warnings[0]  # once
 
 
 async def test_overlap_guard_skips_a_tick_while_one_runs() -> None:

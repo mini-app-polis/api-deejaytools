@@ -83,9 +83,9 @@ A waveform that cannot be read never makes the check an error; the
 measurements stand without it.
 
 Songs measured before waveforms were kept, or before their RMS was, get
-both from the scheduler's waveform backfill
-(`song_waveforms.backfill_waveforms`), one song a tick after the audio
-check: it downloads the stored file and runs only the waveform's decode,
+both from the waveform backfill, which deejaytools-worker-cog runs one song
+at a time ("Handed to deejaytools-worker-cog"): it downloads the stored file
+and runs only the waveform's decode,
 replacing any peaks the song had with peaks at the current count. It is not a check: it never calls SH Labs, never changes
 the measurements, the AI result or `checked_at` (so `recheck_after` stays),
 and never counts against anyone's checks. A song whose check failed is left
@@ -104,32 +104,22 @@ again.
 
 ## When songs are checked
 
-An uploaded song is checked as soon as its build records it
-(`audio_checks.check_song_if_due`, docs/DRIVE.md "Background build"), in
-the same background job, so its result is there moments after the upload
-rather than at the scheduler's turn. Every upload goes through that build:
-a user's own, a team or managed partnership song, and one uploaded for its
-owner. The build measures the bytes it has just uploaded to Drive, so the
-file is not downloaded again; a build that reused a file already in Drive
-(after a restart) downloads it.
+deejaytools-worker-cog checks every song due for a check ("Handed to
+deejaytools-worker-cog"): songs never checked come first, newest upload
+first, then the backlog of older songs, so a new upload is checked soon
+after its build records it. Every upload goes through that build: a user's
+own, a team or managed partnership song, and one uploaded for its owner. A
+file that cannot be downloaded or measured is stored with its error, and
+checked again a day later; so is one whose AI result failed or was not
+configured. The measurements are stored in `song_audio_checks`
+(docs/SCHEMA.md).
 
-The scheduler checks one song a tick (`audio_checks.check_songs`): songs
-never checked come first, newest upload first, then the backlog of older
-songs. It downloads the file from Drive to a temporary file, measures it,
-and stores the measurements in `song_audio_checks` (docs/SCHEMA.md). A file
-that cannot be downloaded or measured is stored with its error, and checked
-again a day later; so is one whose AI result failed or was not configured.
-
-Both are the same check: the same AI detection choice, the same retries,
-and neither counts against anyone's daily checks or holds the song for a
-re-check (only `recheck_after` follows, from `checked_at`). A song is
-checked once even when the build and the scheduler reach it together: each
-takes the song's check lock (a Postgres advisory lock, shared by every
-replica) and looks again whether the song is still due once it holds it,
-so the other finds it held, or already checked, and leaves it. A check
-after a build that fails, for any reason, never fails the build: it is
-logged (`audio_check_after_build_failed`), reported as the scheduler's step
-is (docs/OPERATIONS.md), and the song is left unchecked for the scheduler.
+The check uses the song's stored AI detection choice, with the same
+retries, and counts against nobody's daily checks or holds the song for a
+re-check (only `recheck_after` follows, from `checked_at`). It is stored
+under the song's check lock (a Postgres advisory lock, shared by every
+replica), only while the song is still due, so a song a re-check checked
+meanwhile keeps that check.
 
 The AI detection choice is made per upload (`ai_detection_opt_out` on
 `POST /v1/songs/upload/chunk`), and again on a re-check, which replaces it.
@@ -138,28 +128,25 @@ re-checked; its AI result is "not asked".
 
 ## Handed to deejaytools-worker-cog
 
-The scheduler's three song steps, its song lengths (docs/DRIVE.md "Song
-lengths"), its audio check and its waveform backfill, move to
-deejaytools-worker-cog ([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)),
-each on its own switch (`WORKER_SONG_LENGTHS`, `WORKER_AUDIO_CHECKS`,
-`WORKER_WAVEFORMS`, docs/OPERATIONS.md), off unless set. Off, the tick runs
-the step as above. On, the tick does not run it: when a song is due it sends
-the worker one message (`deejaytools.song-length`, `deejaytools.audio-check`
-or `deejaytools.waveform`, naming the song), and the worker claims the song
-through `/v1/worker/...` (docs/API.md).
+Song lengths (docs/DRIVE.md "Song lengths"), audio checks and the waveform
+backfill are deejaytools-worker-cog's
+([ADR-0020](decisions/ADR-0020-deejaytools-worker-hand-off.md)). The
+scheduler does not run them: on each tick, when a song is due for one, it
+sends the worker one message (`deejaytools.song-length`,
+`deejaytools.audio-check` or `deejaytools.waveform`, naming the song), and
+the worker claims the song through `/v1/worker/...` (docs/API.md).
 
 Each step is split in two. The worker computes: it downloads the stored file
 and reads its length from the headers, or measures it with the same ffprobe
 and ebur128 passes, or draws its waveform with the same decode. The API
-records, with the step's own code: the claim picks the song the tick would
-pick and hands over what the computation needs (the Drive file, the
-extension the song's names give, the waveform's number of points; the
-standard is not among them, since a check is judged when it is read), and
-the completion is stored as the tick stores its own. For an audio check the
-API adds SH Labs' AI detection and stores the check under the song's check
-lock, only while the song is still due, so a song its build or a recheck
-checked meanwhile keeps that check. A failure the worker reports is stored
-as the tick stores a file it cannot download: tried again a day later.
+records, with the step's own code: the claim picks the song due first and
+hands over what the computation needs (the Drive file, the extension the
+song's names give, the waveform's number of points; the standard is not
+among them, since a check is judged when it is read), and stores the
+completion. For an audio check the API adds SH Labs' AI detection and
+stores the check under the song's check lock, only while the song is still
+due. A failure the worker reports is stored as a file that cannot be
+downloaded: tried again a day later.
 
 The steps have no job rows, so a claimed song is leased to its claim in
 `worker_leases` (`services/song_leases.py`), one row per step and song,
@@ -168,11 +155,7 @@ whose lease ran out is claimed afresh. Completing or failing deletes the
 lease; leases of claims that never came back are cleared a day after they
 ran out.
 
-A song's build still checks it right after recording it, and a recheck
-still runs here: only the scheduler's step moves. A build the worker ran
-(`WORKER_SONG_BUILDS`, docs/DRIVE.md "Background build") is not checked
-right after: the scheduler's step (or the worker's, with
-`WORKER_AUDIO_CHECKS` on) checks it on its next tick.
+A recheck runs here, in the API.
 
 ## Checking a song before uploading it
 
@@ -201,7 +184,7 @@ song's stored choice, and the new check replaces the song's check.
 
 A re-check counts against the caller's day with the Check a song page's
 checks. A song can be checked again `DEEJAYTOOLS_AUDIO_RECHECK_WAIT_HOURS`
-after its last check, by the scheduler or by a re-check, admins included;
+after its last check, by the worker or by a re-check, admins included;
 until then the dialog says when (`recheck_after` on song reads). A song is
 checked once at a time. Both limits are served publicly
 (`GET /v1/audio-checks/limits`), so the web app never writes a number of its

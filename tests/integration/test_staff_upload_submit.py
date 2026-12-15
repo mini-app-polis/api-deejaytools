@@ -24,6 +24,9 @@ from .content_helpers import insert_song, new_id, record_trash_contexts
 from .queue_helpers import insert_partner
 from .test_song_uploads import MP3, FakeDrive, fake_drive  # noqa: F401 - fixture
 
+# An upload is built here, by the API's own build (conftest.builds_here).
+pytestmark = pytest.mark.usefixtures("builds_here")
+
 UPLOAD_URL = "/v1/songs/upload/chunk"
 
 
