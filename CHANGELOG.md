@@ -1,3 +1,10 @@
+# [1.82.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.81.0...v1.82.0) (2026-12-15)
+
+
+### Features
+
+* **worker:** hand song builds to the worker behind a switch, with routes to claim, fetch the staged bytes, record the Drive file, renew, complete and fail ([d42e2e0](https://github.com/mini-app-polis/api-deejaytools/commit/d42e2e00948ed4491e0522758dd2b61cf48989b4))
+
 # [1.81.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.80.0...v1.81.0) (2026-12-14)
 
 
