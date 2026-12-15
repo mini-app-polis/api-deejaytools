@@ -1,32 +1,25 @@
-"""The ``copy``, ``rename``, ``move`` and ``trash`` job runners, and the
-claim context and completion of ``copy``, ``rename`` and ``move`` when the
-worker runs them (``worker_context``, ``record_worker_copy``; ADR-0020).
+"""The claim context and completion of the ``copy``, ``rename`` and
+``move`` jobs deejaytools-worker-cog runs (``worker_context``,
+``record_worker_copy``; ADR-0020).
 
 A copy is recorded only into a still-empty ``drive_copy_file_id`` and is
 otherwise discarded (``_store_copy``), so a copy that finishes after its
 submission was deleted, or after another run recorded a different copy, is
-not orphaned: the runner soft-deletes it (``_record_copy``), the worker's
-completion queues a ``trash`` job for it (``record_worker_copy``).
+not orphaned: the worker's completion queues a ``trash`` job for it
+(``record_worker_copy``).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from mini_app_polis.logger import (
-    LOG_FAILURE,
-    LOG_SUCCESS,
-    LOG_WARNING,
-    get_logger,
-    with_log_prefix,
-)
+from mini_app_polis.logger import LOG_SUCCESS, LOG_WARNING, get_logger, with_log_prefix
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...domain import division_label, season_year_from_date_string
 from ...models import Event, EventSongSubmission, Song
 from ...zod_coerce import js_trim
-from .. import drive
 from .enqueue import enqueue_trash_jobs
 from .job import _Job, _missing_field
 
@@ -105,40 +98,6 @@ def _event_copy_destination(row: Any) -> tuple[str, str, str | None]:
     return season, division, subfolder
 
 
-async def _run_copy_job(db: AsyncSession, job: _Job) -> None:
-    if not job.submission_id:
-        raise _missing_field(job, "submission_id")
-    submission_id = job.submission_id
-
-    row = await _fetch_submission_context(db, submission_id)
-    if row is None:
-        return  # submission deleted since: nothing to copy
-    if row.already_copied:
-        return  # a copy is recorded: a retry must not make another
-    if not row.drive_file_id:
-        # The upload's background build re-queues the copy once the file exists.
-        logger.warning(
-            with_log_prefix(
-                LOG_WARNING,
-                f"drive_copy_skipped_no_source submission={submission_id} "
-                f"song={row.song_id}",
-            )
-        )
-        return
-
-    season, division, subfolder = _event_copy_destination(row)
-    copy = await drive.copy_song_to_event_folder(
-        row.drive_file_id,
-        submission_id=submission_id,
-        filename=_submission_filename(row),
-        season_year=season,
-        event_name=row.event_name,
-        division=division,
-        subfolder=subfolder,
-    )
-    await _record_copy(db, submission_id, copy.file_id, reused=copy.reused)
-
-
 async def _store_copy(
     db: AsyncSession, submission_id: str, file_id: str, *, reused: bool
 ) -> str | None:
@@ -193,37 +152,11 @@ async def _store_copy(
     return reason
 
 
-async def _record_copy(
-    db: AsyncSession, submission_id: str, file_id: str, *, reused: bool
-) -> None:
-    """Store a copy's id on its submission (``_store_copy``), or soft-delete
-    the copy if it lost."""
-    if await _store_copy(db, submission_id, file_id, reused=reused) is None:
-        return
-    try:
-        await drive.soft_delete(file_id)
-    except Exception as exc:  # noqa: BLE001 - fall back to the durable queue
-        # The job itself must not fail: its retry would find the submission
-        # gone (or copied) and stop, leaving this copy orphaned for good.
-        logger.error(
-            with_log_prefix(
-                LOG_FAILURE,
-                f"drive_copy_discard_failed drive_file_id={file_id}: {exc!r}",
-            )
-        )
-        await enqueue_trash_jobs(
-            db,
-            [file_id],
-            source="drive_copy_discard",
-            context={"submission_id": submission_id},
-        )
-
-
 async def record_worker_copy(
     db: AsyncSession, submission_id: str, file_id: str, *, reused: bool
 ) -> None:
-    """Record the copy the worker made, as ``_record_copy`` does; a copy that
-    lost is discarded through a ``trash`` job, not a Drive call here."""
+    """Record the copy the worker made (``_store_copy``); a copy that lost
+    is discarded through a ``trash`` job, not a Drive call here."""
     if await _store_copy(db, submission_id, file_id, reused=reused) is None:
         return
     await enqueue_trash_jobs(
@@ -236,9 +169,9 @@ async def record_worker_copy(
 
 async def worker_context(db: AsyncSession, job: _Job) -> dict[str, str] | None:
     """What the worker needs to run a ``copy``, ``rename`` or ``move`` job:
-    the fields its runner reads, resolved as the runner resolves them. None
-    when the runner would do nothing (the submission is gone, a copy is
-    already recorded or not made yet, the song has no file yet).
+    the submission's file, filename and destination. None when there is
+    nothing to do (the submission is gone, a copy is already recorded or not
+    made yet, the song has no file yet).
 
     ``subfolder`` is ``""`` when the copy sits in the division folder itself.
     """
@@ -277,64 +210,3 @@ async def worker_context(db: AsyncSession, job: _Job) -> dict[str, str] | None:
     if job.kind == "copy":
         return context | {"source_file_id": row.drive_file_id} | destination
     return context | {"file_id": row.already_copied} | destination
-
-
-async def _run_rename_job(db: AsyncSession, job: _Job) -> None:
-    """Re-apply the current naming rule to an existing copy; safe to repeat."""
-    if not job.submission_id:
-        raise _missing_field(job, "submission_id")
-    row = await _fetch_submission_context(db, job.submission_id)
-    # Gone, or no copy yet (a pending copy job applies the current rule).
-    if row is None or not row.already_copied:
-        return
-    filename = _submission_filename(row)
-    changed = await drive.rename_file(row.already_copied, filename)
-    event = "drive_rename_succeeded" if changed else "drive_rename_noop"
-    logger.info(
-        with_log_prefix(
-            LOG_SUCCESS,
-            f"{event} submission={job.submission_id} "
-            f"drive_file_id={row.already_copied} filename={filename}",
-        )
-    )
-
-
-async def _run_move_job(db: AsyncSession, job: _Job) -> None:
-    """Put an existing copy where its submission's division and round now
-    say, under the current naming rule, out of the folder it was in; safe
-    to repeat."""
-    if not job.submission_id:
-        raise _missing_field(job, "submission_id")
-    row = await _fetch_submission_context(db, job.submission_id)
-    # Gone, or no copy yet (a pending copy job reads the new division itself).
-    if row is None or not row.already_copied:
-        return
-    season, division, subfolder = _event_copy_destination(row)
-    filename = _submission_filename(row)
-    folder_id = await drive.move_event_copy(
-        row.already_copied,
-        filename=filename,
-        season_year=season,
-        event_name=row.event_name,
-        division=division,
-        subfolder=subfolder,
-    )
-    logger.info(
-        with_log_prefix(
-            LOG_SUCCESS,
-            f"drive_move_succeeded submission={job.submission_id} "
-            f"drive_file_id={row.already_copied} folder={folder_id} "
-            f"filename={filename}",
-        )
-    )
-
-
-async def _run_trash_job(job: _Job) -> None:
-    if not job.file_id:
-        raise _missing_field(job, "file_id")
-    await drive.soft_delete(job.file_id)
-    logger.info(
-        with_log_prefix(
-            LOG_SUCCESS, f"drive_trash_succeeded drive_file_id={job.file_id}"
-        )
-    )

@@ -18,7 +18,7 @@ from api_deejaytools.services import drive
 from ..worker_contract import CONTRACT, mismatches
 from .conftest import bearer
 from .content_helpers import insert_event, insert_song
-from .test_drive_jobs_processor import add_job, seed_submission
+from .drive_job_helpers import add_job, seed_submission
 from .test_worker_fx_jobs import seed_fx_job
 from .test_worker_share_jobs import seed_share_job
 from .test_worker_song_builds import seed_song_build

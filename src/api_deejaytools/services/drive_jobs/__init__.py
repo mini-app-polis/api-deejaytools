@@ -4,8 +4,8 @@ Enqueueing (``enqueue``: best-effort, after the request's own commit, or in
 the transaction of the change that calls for the job) and processing
 (``processor``): deejaytools-worker-cog runs every kind (ADR-0020), claiming
 and completing it through ``processor``, with each kind's claim context and
-recorded outcome in ``copy_jobs`` (``copy``, ``rename``, ``move``,
-``trash``), ``share_jobs`` and ``fx_jobs``. The scheduler wakes the worker
+recorded outcome in ``copy_jobs`` (``copy``, ``rename``, ``move``),
+``share_jobs`` and ``fx_jobs``; ``trash`` needs neither. The scheduler wakes the worker
 when a job is due (``next_due_job``).
 
 ``share_song`` gives a song's partner reader access to the song's Drive
@@ -38,12 +38,12 @@ Processing guards against three failure modes (ADR-0007 point 4):
 
 - overlapping copy runs, and a copy followed by a failed DB write, do not
   leave a duplicate copy: copies are tagged with their submission id and an
-  existing one is reused (``services.drive.copy_song_to_event_folder``);
+  existing one is reused;
 - a copy that finishes after its submission was deleted, or after another run
   recorded a different copy, is recorded only into a still-empty
-  ``drive_copy_file_id`` and otherwise soft-deleted (``copy_jobs._record_copy``);
-- a DB error while recording a job's outcome does not strand the rest of
-  the batch in ``running``: each status update is guarded on its own.
+  ``drive_copy_file_id`` and otherwise trashed (``copy_jobs.record_worker_copy``);
+- a DB error while recording a job's failure leaves the job ``running``
+  until its lease reclaims it: each status update is guarded on its own.
 """
 
 from __future__ import annotations
@@ -67,18 +67,14 @@ from .enqueue import (
 )
 from .job import DriveJobRefused
 from .processor import (
-    DEFAULT_BATCH_SIZE,
     LEASE_TIMEOUT_MS,
     MAX_ATTEMPTS,
     backoff_ms,
     next_due_job,
-    process_drive_jobs,
 )
-from .sweep import TrashedEventFolder, sweep_event_folders
 
 __all__ = [
     "BUILD_FX_SONG",
-    "DEFAULT_BATCH_SIZE",
     "DRIVE_FOLDER_ROLES",
     "LEASE_TIMEOUT_MS",
     "MAX_ATTEMPTS",
@@ -91,7 +87,6 @@ __all__ = [
     "UNSHARE_EVENT_FOLDER",
     "DriveJobKind",
     "DriveJobRefused",
-    "TrashedEventFolder",
     "add_drive_job",
     "backoff_ms",
     "enqueue_copy_job",
@@ -99,6 +94,4 @@ __all__ = [
     "enqueue_trash_jobs",
     "event_folder_path",
     "next_due_job",
-    "process_drive_jobs",
-    "sweep_event_folders",
 ]

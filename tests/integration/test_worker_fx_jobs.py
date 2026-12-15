@@ -599,54 +599,6 @@ async def test_an_fx_completion_without_its_result_is_refused(
     assert (await job(db))["status"] == "running"
 
 
-@pytest.mark.parametrize("kind", ["build_fx_song", "retag_fx_song", "place_event_fx"])
-async def test_the_apis_own_runners_run_fx_jobs(
-    db: asyncpg.Connection,
-    monkeypatch: pytest.MonkeyPatch,
-    kind: str,
-) -> None:
-    calls: list[str] = []
-
-    async def upload_original(_data: bytes, **_kw: Any) -> str:
-        calls.append("upload_fx_original")
-        return "pool_file_9"
-
-    async def download(_file_id: str) -> bytes:
-        calls.append("download_file")
-        return b"original"
-
-    def tag(data: bytes, **_kw: Any) -> bytes:
-        calls.append("tag_song_bytes")
-        return data
-
-    async def upload_tagged(_data: bytes, **_kw: Any) -> str:
-        calls.append("upload_fx_tagged")
-        return "tagged_9"
-
-    async def copy(_source: str, **_kw: Any) -> EventCopyResult:
-        calls.append("copy_fx_to_event_folder")
-        return EventCopyResult("copy_9", "folder_9", reused=False)
-
-    monkeypatch.setattr(drive, "upload_fx_original", upload_original)
-    monkeypatch.setattr(drive, "download_file", download)
-    monkeypatch.setattr(fx_jobs, "tag_song_bytes", tag)
-    monkeypatch.setattr(drive, "upload_fx_tagged", upload_tagged)
-    monkeypatch.setattr(drive, "copy_fx_to_event_folder", copy)
-    await seed_fx_job(db, kind)
-    async with _get_sessionmaker(TEST_DATABASE_URL)() as session:
-        result = await processor.process_drive_jobs(session)
-    assert result == {"claimed": 1, "succeeded": 1, "failed": 0}
-    assert (
-        calls
-        == {
-            "build_fx_song": ["upload_fx_original"],
-            "retag_fx_song": ["download_file", "tag_song_bytes", "upload_fx_tagged"],
-            "place_event_fx": ["copy_fx_to_event_folder"],
-        }[kind]
-    )
-    assert (await job(db))["status"] == "done"
-
-
 async def test_the_claim_hands_the_worker_what_the_runner_passes_to_drive(
     client: httpx.AsyncClient,
     db: asyncpg.Connection,

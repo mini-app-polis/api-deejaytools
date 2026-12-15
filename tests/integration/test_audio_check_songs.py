@@ -1,7 +1,7 @@
-"""The scheduler's audio check step (services/audio_checks.py, check_songs):
-which songs are checked and in what order, what is stored, how the AI
-detection choice is honoured, and when a failed check is tried again
-(ADR-0019, migration 035)."""
+"""Audio checks (services/audio_checks.py): which song the worker is given
+next (next_due_song) and in what order, what a check stores
+(check_song_if_due), how the AI detection choice is honoured, and when a
+failed check is tried again (ADR-0019, migration 035)."""
 
 from __future__ import annotations
 
@@ -119,6 +119,14 @@ async def _song(
     )
 
 
+async def _check_next(session: AsyncSession) -> int:
+    """Check the song the worker would be given next; how many were checked."""
+    song_id = await audio_checks.next_due_song(session)
+    if song_id is None:
+        return 0
+    return int(await audio_checks.check_song_if_due(session, song_id))
+
+
 async def _row(db: asyncpg.Connection, song_id: str) -> dict[str, Any] | None:
     row = await db.fetchrow(
         "SELECT * FROM song_audio_checks WHERE song_id = $1", song_id
@@ -138,7 +146,7 @@ async def test_a_song_is_measured_and_its_ai_result_kept(
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1")
 
-    assert await audio_checks.check_songs(session) == 1
+    assert await _check_next(session) == 1
 
     row = await _row(db, "s1")
     assert row is not None
@@ -180,7 +188,7 @@ async def test_the_same_pass_stores_the_songs_waveform(
 
     monkeypatch.setattr(audio_checks, "_run", counted)
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     row = await _row(db, "s1")
     assert row is not None
@@ -220,7 +228,7 @@ async def test_new_uploads_come_first_one_a_tick_then_the_backlog(
             r["song_id"]
             for r in await db.fetch("SELECT song_id FROM song_audio_checks")
         }
-        await audio_checks.check_songs(session)
+        await _check_next(session)
         after = {
             r["song_id"]
             for r in await db.fetch("SELECT song_id FROM song_audio_checks")
@@ -248,7 +256,7 @@ async def test_a_song_not_to_send_is_measured_and_never_sent(
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1", opt_out=opt_out)
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     row = await _row(db, "s1")
     assert row is not None
@@ -271,7 +279,7 @@ async def test_without_sh_labs_settings_the_ai_result_is_not_configured(
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1")
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     row = await _row(db, "s1")
     assert row is not None and row["ai_status"] == "not_configured"
@@ -288,7 +296,7 @@ async def test_a_file_that_cannot_be_downloaded_is_stored_with_its_error(
     alice = await person("alice")
     await _song(db, alice.id, "s1", file_id="missing")
 
-    assert await audio_checks.check_songs(session) == 1
+    assert await _check_next(session) == 1
 
     row = await _row(db, "s1")
     assert row is not None
@@ -307,7 +315,7 @@ async def test_a_file_that_is_not_audio_is_stored_with_its_error(
     files["f1"] = b"not audio" * 100
     await _song(db, alice.id, "s1", file_id="f1", filename=None)
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     row = await _row(db, "s1")
     assert row is not None and row["error"] is not None
@@ -338,17 +346,17 @@ async def test_a_failed_check_is_tried_again_a_day_later(
     alice = await person("alice")
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1")
-    await audio_checks.check_songs(session)
+    await _check_next(session)
     await db.execute(
         f"UPDATE song_audio_checks SET {change}, checked_at = $1", now_ms()
     )
 
-    assert await audio_checks.check_songs(session) == 0
+    assert await _check_next(session) == 0
 
     await db.execute(
         "UPDATE song_audio_checks SET checked_at = $1", now_ms() - DAY_MS - 1
     )
-    assert await audio_checks.check_songs(session) == (1 if retried else 0)
+    assert await _check_next(session) == (1 if retried else 0)
     if retried:
         row = await _row(db, "s1")
         assert row is not None
@@ -366,13 +374,13 @@ async def test_a_retry_waits_behind_every_song_never_checked(
     alice = await person("alice")
     files["f1"] = tone
     await _song(db, alice.id, "old", file_id="missing", created_at=5)
-    await audio_checks.check_songs(session)
+    await _check_next(session)
     await db.execute(
         "UPDATE song_audio_checks SET checked_at = $1", now_ms() - DAY_MS - 1
     )
     await _song(db, alice.id, "new", file_id="f1", created_at=1)
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     assert await _row(db, "new") is not None
     old = await _row(db, "old")
@@ -390,7 +398,7 @@ async def test_deleting_a_song_deletes_its_check(
     alice = await person("alice")
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1")
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     await db.execute("DELETE FROM songs WHERE id = 's1'")
 
@@ -435,7 +443,7 @@ async def test_a_temporary_file_is_gone_after_the_check(
     files["f1"] = tone
     await _song(db, alice.id, "s1", file_id="f1")
 
-    await audio_checks.check_songs(session)
+    await _check_next(session)
 
     assert len(seen) == 1 and not seen[0].exists()
     assert seen[0].suffix == ".wav"
