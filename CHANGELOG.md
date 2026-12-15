@@ -1,3 +1,10 @@
+# [1.83.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.82.1...v1.83.0) (2026-12-15)
+
+
+### Features
+
+* **worker:** send development's wake-ups to the development worker's queue ([fcf568d](https://github.com/mini-app-polis/api-deejaytools/commit/fcf568d0f6a76f742da39816d508fbc3593ef22a))
+
 ## [1.82.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.82.0...v1.82.1) (2026-12-15)
 
 
