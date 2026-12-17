@@ -1,3 +1,10 @@
+## [1.83.3](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.2...v1.83.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** bump miniapppolis-common-utils to 9.25.0 ([9aec19f](https://github.com/mini-app-polis/api-deejaytools/commit/9aec19fa7a60ed5e795a4f932a5e70ba76ff4b6d))
+
 ## [1.83.2](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.1...v1.83.2) (2026-12-16)
 
 
