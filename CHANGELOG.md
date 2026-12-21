@@ -1,3 +1,10 @@
+## [1.83.8](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.7...v1.83.8) (2026-12-21)
+
+
+### Bug Fixes
+
+* **registrations:** treat another name for a listed division as the same entry on append ([3ba1a23](https://github.com/mini-app-polis/api-deejaytools/commit/3ba1a238806c01fb19ec915d6869805e0455db62))
+
 ## [1.83.7](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.6...v1.83.7) (2026-12-21)
 
 
