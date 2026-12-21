@@ -49,9 +49,13 @@ from ..errors import (
     success,
     success_list,
 )
+from ..event_divisions import load_event_divisions
 from ..models import Event, EventRegistration, EventSongSubmission
 from ..reconcile import Incoming, Stored, is_stale, plan
-from ..registration_names import registration_rename_score
+from ..registration_names import (
+    division_for_registration,
+    registration_rename_score,
+)
 from ..services import change_feed
 from ..validation import ZodModel
 from ..zod_coerce import js_trim
@@ -104,21 +108,36 @@ def item_key(item: RegistrationItem) -> tuple[str | None, str]:
     return dancer_2, entry_key(item.division, item.dancer_1, dancer_2)
 
 
+def same_entry_key(
+    division: str, dancer_1: str, dancer_2: str | None, divisions: Sequence[str]
+) -> str:
+    """``entry_key`` with the division read as the event's division it stands
+    for, so "NextGen" and "Novice/Intermediate Routines" are one entry."""
+    mapped = division_for_registration(division, divisions) or division
+    return entry_key(mapped, dancer_1, dancer_2)
+
+
 def entries_to_add(
-    existing_keys: Iterable[str], items: Sequence[RegistrationItem]
+    existing: Iterable[tuple[str, str, str | None]],
+    items: Sequence[RegistrationItem],
+    divisions: Sequence[str] = (),
 ) -> tuple[list[tuple[RegistrationItem, str | None, str]], int]:
     """The ``items`` an add-only import appends, in order, and how many it skips.
 
-    An item is skipped when its key is already on the list or earlier in
-    ``items``. Each one added comes with its stored ``dancer_2`` and its key.
+    ``existing`` is the list's ``(division, dancer_1, dancer_2)`` entries.
+    An item is skipped when it is already on the list or earlier in
+    ``items``: the same dancers in the same division, the division read as
+    the one of the event's ``divisions`` it stands for. Each one added comes
+    with its stored ``dancer_2`` and its ``entry_key``.
     """
-    seen = set(existing_keys)
+    seen = {same_entry_key(d, d1, d2, divisions) for d, d1, d2 in existing}
     added: list[tuple[RegistrationItem, str | None, str]] = []
     for item in items:
         dancer_2, key = item_key(item)
-        if key in seen:
+        same = same_entry_key(item.division, item.dancer_1, dancer_2, divisions)
+        if same in seen:
             continue
-        seen.add(key)
+        seen.add(same)
         added.append((item, dancer_2, key))
     return added, len(items) - len(added)
 
@@ -685,13 +704,21 @@ async def append_registrations(
     try:
         existing = (
             await session.execute(
-                select(EventRegistration.entry_key, EventRegistration.position).where(
-                    EventRegistration.event_id == id
-                )
+                select(
+                    EventRegistration.division,
+                    EventRegistration.dancer_1,
+                    EventRegistration.dancer_2,
+                    EventRegistration.position,
+                ).where(EventRegistration.event_id == id)
             )
         ).all()
-        add, skipped = entries_to_add([key for key, _ in existing], body.entries)
-        start = max((position for _, position in existing), default=-1) + 1
+        divisions = (await load_event_divisions(session, id)).divisions
+        add, skipped = entries_to_add(
+            [(r.division, r.dancer_1, r.dancer_2) for r in existing],
+            body.entries,
+            divisions,
+        )
+        start = max((r.position for r in existing), default=-1) + 1
         for offset, (item, dancer_2, key) in enumerate(add):
             session.add(
                 EventRegistration(

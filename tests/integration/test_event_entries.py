@@ -514,6 +514,35 @@ async def test_append_to_an_empty_list_starts_at_position_0(
     assert [(e["position"], e["dancer_1"]) for e in listed] == [(0, "Ada"), (1, "Cara")]
 
 
+async def test_append_skips_another_name_for_a_division_already_listed(
+    client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
+) -> None:
+    admin = await person("admin", admin=True)
+    alice = await person("alice")
+    event_a, _ = await _two_events(client, db, admin, alice)
+    url = _registrations_url(event_a)
+    res = await client.post(
+        f"{url}/append",
+        json={"entries": [_entry("NextGen", "Ada", "Bob")]},
+        headers=admin.headers,
+    )
+    assert res.json()["data"] == {"added": 1, "skipped": 0}
+    res = await client.post(
+        f"{url}/append",
+        json={
+            "entries": [
+                _entry("Novice/Intermediate Routines", "Ada", "Bob"),
+                _entry("Classic", "Ada", "Bob"),
+            ]
+        },
+        headers=admin.headers,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == {"added": 1, "skipped": 1}
+    listed = (await client.get(url, headers=admin.headers)).json()["data"]
+    assert [e["division"] for e in listed] == ["NextGen", "Classic"]
+
+
 async def test_append_authorization_and_validation(
     client: httpx.AsyncClient, person: Callable, db: asyncpg.Connection
 ) -> None:

@@ -8,12 +8,18 @@ entry is an entry already on the list with its names corrected.
 
 :func:`registration_rename_score` is the registration import's rename rule
 for the reconcile engine (:mod:`..reconcile`).
+
+:func:`division_for_registration` is the web app's ``divisionForRegistration``
+(same file): the deejaytools division a registration's division name stands
+for, so an add-only import can tell two names for one division apart from
+two divisions.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from typing import Literal
 
 NameCloseness = Literal["exact", "close", "none"]
@@ -30,6 +36,43 @@ def plain(text: str | None) -> str:
     decomposed = unicodedata.normalize("NFKD", text or "")
     bare = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(_NOT_LETTER_OR_DIGIT.sub(" ", bare.lower()).split())
+
+
+#: Keyword rules, most specific first: the first that matches names the
+#: division. Mirrors ``DIVISION_RULES`` in the web app.
+DIVISION_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), division)
+    for pattern, division in (
+        (r"\bpro ?am\b.*\bleader\b", "ProAm LeaderAm"),
+        (r"\bpro ?am\b.*\bfollow", "ProAm FollowerAm"),
+        (r"\b(rising star|rst)\b.*\bshowcase\b", "Rising Star Showcase"),
+        (r"\b(rising star|rst)\b", "Rising Star Classic"),
+        (r"\b(novint|novice|intermediate|next ?gen)\b", "NextGen"),
+        (r"\bsophisticated\b", "Sophisticated"),
+        (r"\bmasters?\b", "Masters"),
+        (r"\byoung adults?\b", "Young Adult"),
+        (r"\bjuniors?\b", "Juniors"),
+        (r"\bshag\b", "Carolina Shag Divisions"),
+        (r"\bteams?\b", "Teams"),
+        (r"\bcabaret\b", "Cabaret"),
+        (r"\bexhibition\b", "Exhibition"),
+        (r"\bshowcase\b", "Showcase"),
+        (r"\bclassic\b", "Classic"),
+    )
+)
+
+
+def division_for_registration(name: str, divisions: Sequence[str]) -> str | None:
+    """The division of ``divisions`` that registration division ``name``
+    stands for, or None when none is recognised."""
+    key = plain(name)
+    for division in divisions:
+        if plain(division) == key:
+            return division
+    for pattern, division in DIVISION_RULES:
+        if pattern.search(key):
+            return division if division in divisions else None
+    return None
 
 
 def _edit_distance(a: str, b: str) -> int:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from api_deejaytools.registration_names import (
+    division_for_registration,
     name_closeness,
     plain,
     registration_rename_score,
@@ -95,3 +96,24 @@ def test_not_a_rename(
     stored: tuple[str, str, str | None], incoming: tuple[str, str, str | None]
 ) -> None:
     assert registration_rename_score(stored, incoming) is None
+
+
+DIVISIONS = ("Rising Star Classic", "NextGen", "ProAm LeaderAm", "Classic", "Other")
+
+
+@pytest.mark.parametrize(
+    ("name", "division"),
+    [
+        ("NextGen", "NextGen"),
+        ("nextgen", "NextGen"),
+        ("Novice/Intermediate Routines", "NextGen"),
+        ("NovInt", "NextGen"),
+        ("Rising Star", "Rising Star Classic"),
+        ("ProAm Leader-Am", "ProAm LeaderAm"),
+        ("Classic Routines", "Classic"),
+        ("Masters", None),
+        ("Something else", None),
+    ],
+)
+def test_division_for_registration(name: str, division: str | None) -> None:
+    assert division_for_registration(name, DIVISIONS) == division
