@@ -1,3 +1,9 @@
+# [1.84.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.11...v1.84.0) (2026-12-22)
+
+### Features
+
+* **registrations:** email dancers likely on file to submit their song ([48db2fb](https://github.com/mini-app-polis/api-deejaytools/commit/48db2fb8c01d01e302483aaf4faef236cb5bdad1))
+
 ## [1.83.11](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.10...v1.83.11) (2026-12-21)
 
 ### Bug Fixes
