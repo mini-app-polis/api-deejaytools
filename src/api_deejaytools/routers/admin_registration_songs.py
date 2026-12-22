@@ -174,15 +174,18 @@ class RegistrationSongsResponse(Envelope[list[RegistrationSongsData]]):
 class SongOnFile:
     """One live song, loaded once and matched against every entry: its
     dancers' names for matching, its partnership and structured labels for
-    the response, its owner for a reminder email, and its division, season and
+    the response, its owner and its label as they see it (no season year) for
+    a reminder email, and its division, season and
     times for ranking."""
 
     song_id: str
+    owner_first: str
     owner_name: str
     owner_email: str | None
     names: tuple[str, ...]
     label: str
     song_label: str
+    own_label: str
     division: str | None
     season_year: str | None
     created_at: int
@@ -450,6 +453,7 @@ async def songs_on_file(
         songs.append(
             SongOnFile(
                 song_id=r.id,
+                owner_first=full_name(r.owner_first),
                 owner_name=full_name(r.owner_first, r.owner_last)
                 or (r.owner_display or ""),
                 owner_email=r.owner_email or None,
@@ -463,6 +467,16 @@ async def songs_on_file(
                     processed_filename=r.processed_filename,
                     display_name=r.display_name,
                     song_id=r.id,
+                ),
+                own_label=build_structured_song_label(
+                    partnership=label,
+                    division=division,
+                    season_year=None,
+                    routine_name=r.routine_name,
+                    processed_filename=r.processed_filename,
+                    display_name=r.display_name,
+                    song_id=r.id,
+                    separator=" - ",
                 ),
                 division=division,
                 season_year=r.season_year,

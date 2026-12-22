@@ -5,9 +5,10 @@ Each is a single definition here; do not reimplement them locally.
 
 from __future__ import annotations
 
+import calendar
 import re
 import unicodedata
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from functools import lru_cache
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -66,6 +67,25 @@ def song_entity_key(
 def full_name(*parts: str | None) -> str:
     """Join name parts, skipping empty ones, as ``[a, b].filter(Boolean).join(" ")``."""
     return js_trim(" ".join(p for p in parts if p))
+
+
+def event_dates(start_date: str, end_date: str) -> str:
+    """An event's dates as people read them: "Nov 26–29, 2026", "Jan 5, 2027",
+    "Aug 24 – Oct 2, 2026" or "Dec 30, 2026 – Jan 2, 2027", as the web app
+    shows them. As stored when either is malformed."""
+    try:
+        start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    except ValueError:
+        return start_date if start_date == end_date else f"{start_date} – {end_date}"
+    first = f"{calendar.month_abbr[start.month]} {start.day}"
+    last = f"{calendar.month_abbr[end.month]} {end.day}, {end.year}"
+    if start == end:
+        return last
+    if start.year != end.year:
+        return f"{first}, {start.year} – {last}"
+    if start.month != end.month:
+        return f"{first} – {last}"
+    return f"{first}–{end.day}, {end.year}"
 
 
 def is_follower_am_division(division: str | None) -> bool:

@@ -123,12 +123,16 @@ async def test_each_person_is_emailed_once_about_all_their_entries(
     # Nobody is addressed together with anyone else.
     emails = {v["to"][0]["email"]: v["textContent"] for v in sent["messageVersions"]}
     assert all(len(v["to"]) == 1 for v in sent["messageVersions"])
+    assert all(
+        v["bcc"] == [{"email": "owner@example.test"}] for v in sent["messageVersions"]
+    )
     assert set(emails) == {await _email_of(db, ada), await _email_of(db, cy)}
     adas = emails[await _email_of(db, ada)]
     for said in (
-        "Hi Ada Lovelace,",
+        "Hi Ada,",
         "The Open",
-        "- Classic (NASDE): Ada Lovelace & Bob Jones",
+        "- Classic (NASDE): Ada Lovelace & Bob Jones\n"
+        "  Your song: Ada Lovelace & Bob Jones - Classic",
         "- Showcase: Ada Lovelace & Bob Jones",
         f"{SITE}/event-submissions/{event}",
     ):
