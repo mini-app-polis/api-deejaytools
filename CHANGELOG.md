@@ -1,3 +1,13 @@
+# [1.85.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.84.0...v1.85.0) (2026-12-22)
+
+### Bug Fixes
+
+* **email:** deliver emails and bcc the owner in production only ([785e5ea](https://github.com/mini-app-polis/api-deejaytools/commit/785e5ea8ee4379085ec978d0f096bec47d37e4d7))
+
+### Features
+
+* **registrations:** name the song, use friendly dates and bcc the owner on reminder emails ([e63d6fd](https://github.com/mini-app-polis/api-deejaytools/commit/e63d6fd51a259ecdf747d8637599ffc19a82ccad))
+
 # [1.84.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.83.11...v1.84.0) (2026-12-22)
 
 ### Features
