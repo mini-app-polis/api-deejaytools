@@ -7,11 +7,21 @@ from typing import Any
 import httpx
 import sentry_sdk
 
+from ..config import get_settings
+
 BREVO_URL = "https://api.brevo.com/v3/smtp/email"
 
 #: How long one Brevo call may take. Bounded: a route may wait on it, and the
 #: scheduler's pass holds its batch while it runs.
 BREVO_TIMEOUT_SECONDS = 10.0
+
+#: Brevo's sandbox: the request is checked and accepted, and nobody is emailed.
+SANDBOX_HEADERS = {"X-Sib-Sandbox": "drop"}
+
+
+def delivers() -> bool:
+    """Whether emails reach anyone: in production only."""
+    return get_settings().ENVIRONMENT.lower() == "production"
 
 
 def backoff_ms(attempts: int) -> int:
@@ -21,11 +31,14 @@ def backoff_ms(attempts: int) -> int:
 
 
 async def send(key: str, payload: dict[str, Any], what: str) -> str | None:
-    """Send ``payload``. None when Brevo took it, else why not.
+    """Send ``payload``. None when Brevo took it, else why not. Outside
+    production Brevo checks it and delivers nothing (``SANDBOX_HEADERS``).
 
     Never raises. A refusal or an unreachable Brevo is reported to Sentry here,
     named by ``what``; the caller records the outcome.
     """
+    if not delivers():
+        payload = {**payload, "headers": SANDBOX_HEADERS}
     try:
         async with httpx.AsyncClient(timeout=BREVO_TIMEOUT_SECONDS) as client:
             res = await client.post(

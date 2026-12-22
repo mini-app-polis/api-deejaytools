@@ -123,12 +123,16 @@ async def test_each_person_is_emailed_once_about_all_their_entries(
     # Nobody is addressed together with anyone else.
     emails = {v["to"][0]["email"]: v["textContent"] for v in sent["messageVersions"]}
     assert all(len(v["to"]) == 1 for v in sent["messageVersions"])
+    # Not production: Brevo delivers nothing, and the owner is not copied.
+    assert sent["headers"] == {"X-Sib-Sandbox": "drop"}
+    assert all("bcc" not in v for v in sent["messageVersions"])
     assert set(emails) == {await _email_of(db, ada), await _email_of(db, cy)}
     adas = emails[await _email_of(db, ada)]
     for said in (
-        "Hi Ada Lovelace,",
+        "Hi Ada,",
         "The Open",
-        "- Classic (NASDE): Ada Lovelace & Bob Jones",
+        "- Classic (NASDE): Ada Lovelace & Bob Jones\n"
+        "  Your song: Ada Lovelace & Bob Jones - Classic",
         "- Showcase: Ada Lovelace & Bob Jones",
         f"{SITE}/event-submissions/{event}",
     ):
@@ -139,6 +143,26 @@ async def test_each_person_is_emailed_once_about_all_their_entries(
     for row in rows[:3]:
         assert after[row["id"]]["reminded_at"] >= started
         assert after[row["id"]]["reminder_due"] is False
+
+
+async def test_production_delivers_and_copies_the_owner(
+    client: httpx.AsyncClient,
+    person: Callable[..., Any],
+    db: asyncpg.Connection,
+    brevo: respx.Route,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin, ada = await person("admin", admin=True), await person("ada")
+    await _on_file(db, ada, ("Ada", "Lovelace"), ("Bob", "Jones"))
+    event = await insert_event(db)
+    [row] = await _import(client, admin, event, [_entry("Ada Lovelace", "Bob Jones")])
+    monkeypatch.setattr(get_settings(), "ENVIRONMENT", "production")
+    res = await _send(client, admin, event, [row["id"]])
+    assert res.json()["data"] == {"emailed": 1, "entries": 1}
+    sent = json.loads(brevo.calls.last.request.content)
+    assert "headers" not in sent
+    [version] = sent["messageVersions"]
+    assert version["bcc"] == [{"email": "owner@example.test"}]
 
 
 async def test_only_the_confirmed_entries_with_no_music_in_are_emailed_about(

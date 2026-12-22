@@ -12,6 +12,7 @@ from api_deejaytools.domain import (
     canonical_timezone,
     entity_display,
     entity_name_pair,
+    event_dates,
     ms_to_date_in_zone,
     season_year_from_date_string,
     song_entity_key,
@@ -31,6 +32,23 @@ def test_novint_routines_is_nextgen_and_superstar_is_off_the_shared_list() -> No
     assert DIVISIONS.index("NextGen") == DIVISIONS.index("ProAm FollowerAm") + 1
     assert "NovInt Routines" not in DIVISIONS
     assert "Superstar" not in DIVISIONS
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "read"),
+    [
+        ("2026-06-15", "2026-06-15", "Jun 15, 2026"),
+        ("2026-07-01", "2026-07-05", "Jul 1–5, 2026"),
+        ("2026-08-24", "2026-10-02", "Aug 24 – Oct 2, 2026"),
+        ("2026-12-30", "2027-01-02", "Dec 30, 2026 – Jan 2, 2027"),
+        ("nope", "nope", "nope"),
+        ("nope", "later", "nope – later"),
+    ],
+)
+def test_event_dates_read_as_the_site_shows_them(
+    start: str, end: str, read: str
+) -> None:
+    assert event_dates(start, end) == read
 
 
 def test_song_entity_key_precedence() -> None:

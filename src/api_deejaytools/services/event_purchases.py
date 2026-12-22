@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..clock import now_ms
 from ..config import get_settings
+from ..domain import event_dates
 from ..event_creation import new_event
 from ..models import EventPurchase, User
 from ..staff import grant_event_role
@@ -336,7 +337,7 @@ def _email(row: EventPurchase, event_id: str, sender: str, to: str) -> dict[str,
         "to": [{"email": to}],
         "subject": f"Your event is ready: {row.name}",
         "textContent": (
-            f"{row.name} ({row.start_date} to {row.end_date}) is on DeejayTools, "
+            f"{row.name} ({event_dates(row.start_date, row.end_date)}) is on DeejayTools, "
             "and you are its event manager.\n\n"
             f"Set it up here:\n{event_link(row, event_id)}\n\n"
             "From there you can add floor trial sessions, bring in your "

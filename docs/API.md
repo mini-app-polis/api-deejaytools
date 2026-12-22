@@ -4135,7 +4135,7 @@ The entries the admin confirmed, 1 to 1000. Only those `songs-on-file` answers w
 
 **Response:** `{ "data": { "emailed": 2, "entries": 3 } }`: the people emailed, and the entries it was about. Both 0 when none was due.
 
-Each person gets one email, naming the event and each of their entries (division and dancers) and linking to `/event-submissions/:id` on the site the admin is using. They come from `FEEDBACK_FROM_EMAIL`, with the same Brevo key as feedback. All of them go to Brevo in one call, each person their own version, so nobody sees anyone else's address; either all are accepted and every entry's `reminded_at` is set, or none is. Nothing is retried: the admin sends again.
+Each person gets one email, greeting them by first name, naming the event, its dates and each of their entries (division, dancers, and the best candidate song as they see it on the site: no season year), and linking to `/event-submissions/:id` on the site the admin is using. They come from `FEEDBACK_FROM_EMAIL`, with the same Brevo key as feedback, and in production `FEEDBACK_TO_EMAIL` is blind-copied on each. Outside production Brevo checks the call and delivers nothing (its sandbox), as for every email this API sends. All of them go to Brevo in one call, each person their own version, so nobody sees anyone else's address; either all are accepted and every entry's `reminded_at` is set, or none is. Nothing is retried: the admin sends again.
 
 **Errors:**
 
