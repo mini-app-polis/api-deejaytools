@@ -21,6 +21,9 @@ An entry is left out when it is scratched, handled or linked by hand, or
 when a song already submitted to the event names its dancers exactly.
 Deleted songs, legacy songs and songs already submitted to the event are
 never candidates.
+
+Each entry also says who a reminder email would go to, the owner of its best
+candidate, and whether one is due (``admin_registration_emails`` sends them).
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ..auth import Caller, require_scope
+from ..clock import now_ms
 from ..database import get_db_session
 from ..domain import (
     division_label,
@@ -75,6 +79,9 @@ router = APIRouter(prefix="/v1/admin", tags=["admin-event-registrations"])
 
 #: Most candidate songs returned for one entry, best first.
 MAX_CANDIDATES = 5
+
+#: How long after a reminder email before an entry may get another.
+REMIND_AGAIN_MS = 24 * 60 * 60_000
 
 Match = Literal["strong", "possible"]
 
@@ -119,6 +126,13 @@ class SongOnFileData(BaseModel):
     )
 
 
+class ReminderRecipient(BaseModel):
+    """Who a reminder about an entry is emailed to."""
+
+    name: str = Field(..., description="Their name; empty when none is on file.")
+    email: str = Field(..., description="Their account's email.")
+
+
 class RegistrationSongsData(BaseModel):
     """One entry with no music in, and the songs on file that look like its."""
 
@@ -129,6 +143,23 @@ class RegistrationSongsData(BaseModel):
             "Best first: strong before possible, then same division, then the "
             f"event's season year, then submitted elsewhere this season. At "
             f"most {MAX_CANDIDATES}."
+        ),
+    )
+    recipient: ReminderRecipient | None = Field(
+        None,
+        description=(
+            "The owner of the best candidate, whom a reminder email goes to; "
+            "null when their account has no email."
+        ),
+    )
+    reminded_at: int | None = Field(
+        None, description="When it was last emailed about, epoch ms; null: never."
+    )
+    reminder_due: bool = Field(
+        ...,
+        description=(
+            "Whether a reminder email can be sent now: there is a recipient, "
+            "and none was sent in the last 24 hours."
         ),
     )
 
@@ -143,9 +174,12 @@ class RegistrationSongsResponse(Envelope[list[RegistrationSongsData]]):
 class SongOnFile:
     """One live song, loaded once and matched against every entry: its
     dancers' names for matching, its partnership and structured labels for
-    the response, and its division, season and times for ranking."""
+    the response, its owner for a reminder email, and its division, season and
+    times for ranking."""
 
     song_id: str
+    owner_name: str
+    owner_email: str | None
     names: tuple[str, ...]
     label: str
     song_label: str
@@ -363,6 +397,7 @@ async def songs_on_file(
                 owner.first_name.label("owner_first"),
                 owner.last_name.label("owner_last"),
                 owner.display_name.label("owner_display"),
+                owner.email.label("owner_email"),
                 Partner.first_name.label("partner_first"),
                 Partner.last_name.label("partner_last"),
                 Partner.kind.label("partner_kind"),
@@ -415,6 +450,9 @@ async def songs_on_file(
         songs.append(
             SongOnFile(
                 song_id=r.id,
+                owner_name=full_name(r.owner_first, r.owner_last)
+                or (r.owner_display or ""),
+                owner_email=r.owner_email or None,
                 names=names,
                 label=label,
                 song_label=build_structured_song_label(
@@ -488,6 +526,8 @@ async def registration_songs(
     # Who already has music in: the names of every song submitted here.
     covered = {name_set(s.names) for s in songs if s.song_id in in_event}
     available = [s for s in songs if s.song_id not in in_event]
+    by_id = {s.song_id: s for s in available}
+    remind_before = now_ms() - REMIND_AGAIN_MS
 
     out = []
     for entry in open_entries:
@@ -496,8 +536,24 @@ async def registration_songs(
         candidates = rank_candidates(
             entry, available, season_year=season, submitted=submitted
         )
-        if candidates:
-            out.append({"registration_id": entry.id, "candidates": candidates})
+        if not candidates:
+            continue
+        best = by_id[candidates[0]["song_id"]]
+        recipient = (
+            {"name": best.owner_name, "email": best.owner_email}
+            if best.owner_email
+            else None
+        )
+        out.append(
+            {
+                "registration_id": entry.id,
+                "candidates": candidates,
+                "recipient": recipient,
+                "reminded_at": entry.reminded_at,
+                "reminder_due": recipient is not None
+                and (entry.reminded_at is None or entry.reminded_at <= remind_before),
+            }
+        )
     return out
 
 

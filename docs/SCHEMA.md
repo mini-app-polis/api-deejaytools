@@ -929,6 +929,7 @@ An event's registration list, as an admin imported it (`PUT /v1/admin/events/:id
 | `linked_label` | `text` | YES | — | A submission's partnership label it is linked to by hand: by an admin or event staff, or by the dancer confirming a possible match on My Content (`POST /v1/registration-reminders/:id/confirm`) |
 | `handled` | `boolean` | NO | `false` | Marked as needing no submission here |
 | `scratched` | `boolean` | NO | `false` | Migration 010. Signed up but no longer competing; its submissions stay, hidden from the public entry list through `event_song_submissions.hidden_by_registration_id` |
+| `reminded_at` | `bigint` | YES | — | Migration 046. When its dancer was last emailed to submit the song they likely have on file (`POST /v1/admin/events/:id/registrations/reminder-emails`), epoch ms. Admins only |
 | `note` | `text` | YES | — | Admin note |
 | `created_at` | `bigint` | NO | — | Epoch ms |
 | `updated_at` | `bigint` | NO | — | Epoch ms |

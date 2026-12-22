@@ -465,6 +465,10 @@ async def _registration(e: Entry, look: Lookups) -> str | None:
     if e.op == SUMMARY:
         if f.get("kind") == "not-me":
             return f"📋 said they are not {_dancers(f)} on {event}'s registration list"
+        if f.get("kind") == "reminder-emails":
+            emailed = f.get("emailed", 0)
+            people = "dancer" if emailed == 1 else "dancers"
+            return f"📋 emailed {emailed} {people} to submit their song to {event}"
         added, removed = f.get("added", 0), f.get("removed", 0)
         if f.get("kind") == "append":
             skipped = f.get("skipped", 0)
