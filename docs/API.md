@@ -4086,7 +4086,10 @@ Sets the admin's marks; fields not sent are left as they are. `scratched` marks 
           "same_division": true,
           "submitted_this_season": ["DCSX 2026"]
         }
-      ]
+      ],
+      "recipient": { "name": "Ada Lovelace", "email": "ada@example.com" },
+      "reminded_at": null,
+      "reminder_due": true
     }
   ],
   "meta": { "version": "…", "count": 1, "total": 1 }
@@ -4101,12 +4104,47 @@ Only entries with at least one candidate, in list order. A song's names (its man
 
 Candidates, at most 5 per entry, are ranked strong before possible, then same division (`same_division`: the song's division is the entry's, ignoring a trailing parenthetical such as "(NASDE)"), then the event's season year, then submitted to another event of the same season (`submitted_this_season`, their names), then most recently changed.
 
+`recipient` is whom a reminder email about the entry goes to: the owner of its best candidate, or `null` when their account has no email. `reminded_at` is when it was last emailed about (`null`: never). `reminder_due` is whether one can be sent now: there is a recipient, and none was sent in the last 24 hours.
+
 **Errors:**
 
 | Status | Code | Message | Trigger |
 |--------|------|---------|---------|
 | 404 | `NOT_FOUND` | Event not found | Unknown id |
 | 500 | `INTERNAL` | … | Query failed |
+
+---
+
+### POST /v1/admin/events/:id/registrations/reminder-emails
+
+`routers/admin_registration_emails.py`.
+
+**Auth:** `deejaytools.registrations.write`, held through a role (admin only), for the same reason as `songs-on-file` above.
+
+**Purpose:** Email the dancers who likely have a song on file, asking them to submit it to the event.
+
+**Path params:** `id` — event id
+
+**Request body:**
+
+```json
+{ "registration_ids": ["…"] }
+```
+
+The entries the admin confirmed, 1 to 1000. Only those `songs-on-file` answers with `reminder_due` true when the request arrives are emailed about; any other id is ignored, so someone who has submitted since is not written to.
+
+**Response:** `{ "data": { "emailed": 2, "entries": 3 } }`: the people emailed, and the entries it was about. Both 0 when none was due.
+
+Each person gets one email, naming the event and each of their entries (division and dancers) and linking to `/event-submissions/:id` on the site the admin is using. They come from `FEEDBACK_FROM_EMAIL`, with the same Brevo key as feedback. All of them go to Brevo in one call, each person their own version, so nobody sees anyone else's address; either all are accepted and every entry's `reminded_at` is set, or none is. Nothing is retried: the admin sends again.
+
+**Errors:**
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 400 | `VALIDATION_ERROR` | … | Invalid body |
+| 404 | `NOT_FOUND` | Event not found | Unknown id |
+| 409 | `BAD_REQUEST` | Email is not set up | No Brevo key or feedback addresses |
+| 502 | `INTERNAL` | The emails could not be sent. Nobody was emailed. | Brevo refused the call or did not answer |
 
 ---
 

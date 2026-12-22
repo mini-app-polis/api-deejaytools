@@ -182,6 +182,8 @@ class EventRegistration(Base):
     note: Mapped[str | None] = mapped_column(Text)
     # Migration 010: signed up, then withdrew from competing.
     scratched: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    # Migration 046: when its dancer was last emailed to submit their song.
+    reminded_at: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int] = mapped_column(BigInteger)
 

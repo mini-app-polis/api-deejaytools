@@ -189,6 +189,16 @@ def _e(
         ),
         (
             _e(
+                "event_registrations",
+                SUMMARY,
+                event_id="e1",
+                kind="reminder-emails",
+                emailed=2,
+            ),
+            "📋 emailed 2 dancers to submit their song to The Open",
+        ),
+        (
+            _e(
                 "event_staff_grants",
                 CREATED,
                 event_id="e1",

@@ -480,6 +480,9 @@
     "POST /v1/admin/events/{id}/registrations/preview": [
       "admin"
     ],
+    "POST /v1/admin/events/{id}/registrations/reminder-emails": [
+      "admin"
+    ],
     "POST /v1/audio-checks": [
       "dancer",
       "coordinator",
