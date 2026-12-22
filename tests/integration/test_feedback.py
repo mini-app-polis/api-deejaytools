@@ -103,6 +103,8 @@ async def test_with_a_key_it_emails_the_feedback(
         "sender": {"name": "DeejayTools Feedback", "email": FROM},
         "to": [{"email": TO}],
         "subject": "[DeejayTools Feedback] feature: Dark mode",
+        # Not production: Brevo checks it and delivers nothing.
+        "headers": {"X-Sib-Sandbox": "drop"},
     }
     submitted = ISO.search(text)
     reference = UUID.search(text)

@@ -54,7 +54,10 @@ def test_each_person_has_their_own_version() -> None:
     )
 
 
-def test_the_owner_is_not_copied_on_an_email_to_them() -> None:
+def test_nobody_is_copied_on_an_email_to_the_owner_or_with_no_copy_address() -> None:
     people = {"owner@x.test": ("Kay", ["Classic: K"])}
     payload = reminder_payload(EVENT, "from@x.test", "Owner@x.test", LINK, people)
+    assert "bcc" not in payload["messageVersions"][0]
+    people = {"a@x.test": ("Ada", ["Classic: A"])}
+    payload = reminder_payload(EVENT, "from@x.test", None, LINK, people)
     assert "bcc" not in payload["messageVersions"][0]

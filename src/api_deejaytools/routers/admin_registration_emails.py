@@ -8,8 +8,8 @@ has just confirmed; this only sends. Admin only, behind
 someone has a song they have not submitted is not event staff's to know.
 
 One person gets one email, naming each of their entries and the song on file
-for it; the site owner is blind-copied on every one. All of them go to
-Brevo in one call, so either every email is accepted and every entry is
+for it; in production the site owner is blind-copied on every one. All of them
+go to Brevo in one call, so either every email is accepted and every entry is
 marked, or none is. An entry emailed about within ``REMIND_AGAIN_MS`` is left
 out, so a second click, or a retry after an unclear failure, does not write
 to anyone twice.
@@ -106,13 +106,13 @@ def reminder_text(event: Event, name: str, lines: list[str], link: str) -> str:
 def reminder_payload(
     event: Event,
     sender: str,
-    copy_to: str,
+    copy_to: str | None,
     link: str,
     people: dict[str, tuple[str, list[str]]],
 ) -> dict[str, Any]:
     """Every email as one Brevo call: a version each, so nobody sees anyone
     else. ``people`` is each address's first name and entries; ``copy_to`` is
-    blind-copied on each, except one that is to them anyway."""
+    blind-copied on each, except one that is to them anyway; None: nobody is."""
     return {
         "sender": {"name": SENDER_NAME, "email": sender},
         "subject": f"Submit your song for {event.name}",
@@ -123,7 +123,7 @@ def reminder_payload(
                 "to": [{"email": email}],
                 **(
                     {"bcc": [{"email": copy_to}]}
-                    if email.lower() != copy_to.lower()
+                    if copy_to and email.lower() != copy_to.lower()
                     else {}
                 ),
                 "textContent": reminder_text(event, name, lines, link),
@@ -206,9 +206,11 @@ async def send_reminder_emails(
     people = {email: (names[email], lines[email]) for email in lines}
     link = f"{web_app(request.headers.get('origin'))}/event-submissions/{event.id}"
 
+    sender, owner = addresses
+    copy_to = owner if brevo.delivers() else None
     failure = await brevo.send(
         key,
-        reminder_payload(event, *addresses, link, people),
+        reminder_payload(event, sender, copy_to, link, people),
         "registration reminder",
     )
     if failure is not None:
