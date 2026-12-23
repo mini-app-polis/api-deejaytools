@@ -33,3 +33,4 @@ ADR in another repository is cited with that repository's name first, as in
 | [ADR-0018](ADR-0018-event-divisions.md) | An event chooses its divisions from the shared list, and can add its own |
 | [ADR-0019](ADR-0019-audio-checks.md) | Songs are checked against a music standard, which flags and never rejects |
 | [ADR-0020](ADR-0020-deejaytools-worker-hand-off.md) | Heavy jobs move to deejaytools-worker-cog one job type at a time, through machine-only routes |
+| [ADR-0021](ADR-0021-developer-keys-for-platforms.md) | Outside platforms use developer keys, made on a deejaytools account |

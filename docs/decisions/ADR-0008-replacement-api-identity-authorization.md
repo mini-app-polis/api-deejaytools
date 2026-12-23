@@ -53,6 +53,8 @@ the same shape, sharing the schema and never the rows.
   principal is under the `apikey` issuer with the `deejaytools-worker` role
   (scope `deejaytools.worker.run`), and CD-030 is no longer exempt. Every
   other route is still Clerk-only.
+  *Amended 2026-12-23 (ADR-0021):* an outside platform is let in with a
+  developer key, on the `/v1/platform/...` routes only.
 - The enforcement point name is the repository name.
 
 ### Roles
