@@ -22,9 +22,9 @@ What stays here is this service's policy:
   have none — never their email, which does not belong in a shared
   channel. The name is read when a message is sent, never on a request's
   path.
-- **Only production posts.** Changes and faults are posted from production
-  only; any other environment says what it changed and what broke in its
-  own logs. A message's footer is ``api-deejaytools``, with the environment
+- **Only production posts.** Nothing is posted from any other environment
+  (:func:`send`): it says what it changed and what broke in its own logs,
+  and the test suites that run there are not news. A message's footer is ``api-deejaytools``, with the environment
   only outside production (:func:`footer`).
 - **What is not news** (``SUPPRESSED_TABLES``, ``EXCLUDED_PATHS``,
   ``CHANGES_NOT_REPORTED``), each with its reason. ``NOTIFY_DATA_CHANGES``
@@ -71,7 +71,7 @@ import re
 from typing import Any, Literal
 
 from mini_app_polis import activity, discord
-from mini_app_polis.logger import LOG_WARNING, get_logger, with_log_prefix
+from mini_app_polis.logger import LOG_START, LOG_WARNING, get_logger, with_log_prefix
 from sqlalchemy import select
 
 from ..config import Settings, get_settings
@@ -230,11 +230,16 @@ def webhook_source(settings: Settings) -> dict[str, str | None]:
 async def send(channel: str, payload: dict[str, Any], context: str) -> bool:
     """Post a built message to ``channel``'s webhook; never raises.
 
-    The library's ``Sender``. With no webhook for the channel (its own
+    The library's ``Sender``, and the one way out for every message, so
+    "only production posts" is held here. With no webhook for the channel (its own
     variable and ``DISCORD_WEBHOOK_URL`` both unset), notifications are off:
     that is logged once per channel and the message is dropped.
     """
-    url = discord.webhook_url(channel, source=webhook_source(get_settings()))
+    settings = get_settings()
+    if settings.ENVIRONMENT.lower() != "production":
+        logger.info(with_log_prefix(LOG_START, f"discord_not_posted context={context}"))
+        return False
+    url = discord.webhook_url(channel, source=webhook_source(settings))
     if url is None:
         if channel not in _unconfigured_logged:
             _unconfigured_logged.add(channel)

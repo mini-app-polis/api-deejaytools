@@ -15,6 +15,7 @@ import httpx
 import pytest
 from mini_app_polis import discord
 
+from api_deejaytools.config import get_settings
 from api_deejaytools.developer_keys import DEVELOPER_KEY_ISSUER
 
 from .conftest import bearer
@@ -176,6 +177,20 @@ async def test_one_request_is_one_message_to_the_owner(
     assert (await ask(client, owner)).status_code == 409
     assert len(await discord_posts.channel(discord.CHANNEL_ERRORS)) == 1
     assert made["key"] not in json.dumps(discord_posts.sent)
+
+
+async def test_outside_production_the_owner_is_not_told(
+    client: httpx.AsyncClient,
+    owner: Any,
+    discord_posts: Posts,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live suites ask on development each time they run."""
+    monkeypatch.setattr(get_settings(), "ENVIRONMENT", "development")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    assert (await ask(client, owner)).status_code == 201
+    assert await discord_posts.channel(discord.CHANNEL_ERRORS) == []
+    assert discord_posts.sent == []
 
 
 async def test_what_a_person_types_cannot_ping_or_format_the_message(
