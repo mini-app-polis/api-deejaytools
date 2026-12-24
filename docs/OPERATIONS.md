@@ -337,7 +337,7 @@ per caller as well. The windows are kept in Postgres (`rate_limit_windows`,
 `PostgresWindows`), shared by every worker and replica, so each limit is the
 whole service's ([ADR-0014](decisions/ADR-0014-rate-limit-windows-in-postgres.md)).
 On `/v1/platform/*` a platform whose developer key verifies has
-`PLATFORM_RATE_LIMIT` (120) in its place, one window across all of its keys
+`PLATFORM_RATE_LIMIT` (30) in its place, one window across all of its keys
 ([ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)).
 Paths in `UNLIMITED_PATHS` (Stripe's webhook) are never counted. If the
 database cannot be reached, requests are let through. The key for a

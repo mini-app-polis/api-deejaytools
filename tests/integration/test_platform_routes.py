@@ -264,15 +264,15 @@ async def test_last_use_is_kept_to_the_hour(
 # --- the rate limit ---------------------------------------------------------------
 
 
-async def test_a_platform_has_120_a_minute_across_its_keys(
+async def test_a_platform_has_30_a_minute_across_its_keys(
     client: httpx.AsyncClient, db: asyncpg.Connection, person: Any, circuit: Platform
 ) -> None:
-    assert PLATFORM_RATE_LIMIT == 120
+    assert PLATFORM_RATE_LIMIT == 30
     _, second = await make_key(circuit.id)
     assert (await client.get(EVENTS, headers=circuit.headers)).status_code == 200
     window = f"user {DEVELOPER_KEY_ISSUER} {circuit.id}"
     await db.execute(
-        "UPDATE rate_limit_windows SET count = 119, window_start = $2 WHERE key = $1",
+        "UPDATE rate_limit_windows SET count = 29, window_start = $2 WHERE key = $1",
         window,
         time.time(),
     )

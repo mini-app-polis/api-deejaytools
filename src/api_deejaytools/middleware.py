@@ -3,7 +3,7 @@
     body limit   every path   11 MiB      413 payload_too_large
     rate limit   /v1/* only   300 / min   429 too_many_requests   per caller
                  /v1/feedback 5 / min     (as well as the 300)
-                 /v1/platform/* 120 / min per platform, in place of the 300
+                 /v1/platform/* 30 / min  per platform, in place of the 300
     deadline     /v1/* only   30 s        503 request_timeout
                               300 s on /v1/songs/upload/*
 
@@ -56,7 +56,7 @@ PATH_RATE_LIMITS = {"/v1/feedback": 5}
 #: The routes a developer key is accepted on, and each platform's limit there,
 #: across all of its keys (ADR-0021).
 PLATFORM_PREFIX = "/v1/platform/"
-PLATFORM_RATE_LIMIT = 120
+PLATFORM_RATE_LIMIT = 30
 #: The public cached reads (GET): an anonymous request to one is not counted.
 #: A whole event polls them from one venue address (ADR-0013); the response
 #: cache, not a limit, is what keeps them off the database.

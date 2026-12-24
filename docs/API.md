@@ -85,7 +85,7 @@ Applied in [`src/api_deejaytools/middleware.py`](../src/api_deejaytools/middlewa
 | Body limit | `*` | 11 MiB max body; **413** `payload_too_large` |
 | Rate limit | `/v1/*` only | 300 requests / minute per caller: the verified user when signed in, else the client address; anonymous `GET`s of the public cached reads are not counted (see [OPERATIONS.md](./OPERATIONS.md#rate-limit)); **429** `too_many_requests` |
 | Rate limit, feedback | `POST /v1/feedback` | **5 requests / minute** per caller, counted as well as the 300 above; **429** `too_many_requests` |
-| Rate limit, platforms | `/v1/platform/*` | **120 requests / minute** per platform, across its keys, in place of the 300; a key that does not verify counts against the client address; **429** `too_many_requests` |
+| Rate limit, platforms | `/v1/platform/*` | **30 requests / minute** per platform, across its keys, in place of the 300; a key that does not verify counts against the client address; **429** `too_many_requests` |
 | Deadline | `/v1/*` only | **30 s** default; **300 s** for paths starting with `/v1/songs/upload/`; **503** `request_timeout` |
 
 **Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned). `POST /v1/webhooks/stripe` is exempt from rate limiting.
@@ -256,7 +256,7 @@ Read-only event information for platforms other people run ([ADR-0021](decisions
 
 **A stable contract:** a route here only ever gains fields. Removing or changing one takes a new version of the route. [`tests/unit/test_platform_contract.py`](../tests/unit/test_platform_contract.py) holds the fields.
 
-**Limit:** 120 requests a minute for each platform, across its keys; over it is **429** with `Retry-After`. The keys are for servers: CORS admits only deejaytools' own sites.
+**Limit:** 30 requests a minute for each platform, across its keys; over it is **429** with `Retry-After`. The keys are for servers: CORS admits only deejaytools' own sites.
 
 | Route | `data` |
 |-------|--------|
