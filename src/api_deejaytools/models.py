@@ -729,6 +729,25 @@ class DeveloperKey(Base):
     last_used_at: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class DeveloperAccess(Base):
+    """An account's request for developer access, and what became of it
+    (migration 048, ADR-0021). One per account. See developer_access.py.
+    """
+
+    __tablename__ = "developer_access"
+
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    platform_name: Mapped[str] = mapped_column(Text)
+    platform_url: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    requested_at: Mapped[int] = mapped_column(BigInteger)
+    decided_at: Mapped[int | None] = mapped_column(BigInteger)
+    decided_by: Mapped[str | None] = mapped_column(Text)
+
+
 class SiteFeedback(Base):
     """A piece of site feedback, kept from the moment it is accepted.
 

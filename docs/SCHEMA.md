@@ -35,6 +35,7 @@ Every app table's primary key is `text` holding a UUID string (`uuid.uuid4()`), 
 | `rate_limit_windows` | `key` | The rate-limit caller key |
 | `worker_leases` | `name` | The work the lease is on (`folder_sweep`) |
 | `developer_keys` | `id` | The key id, 16 hex digits |
+| `developer_access` | `user_id` | The account that asked (`users.id`) |
 
 The `identity_*` tables have their own keys; see [Identity store](#identity-store).
 
@@ -68,6 +69,7 @@ Explicit overrides:
 | `registration_reminder_dismissals` | `registration_id` | `event_registrations.id` | `CASCADE` |
 | `registration_reminder_dismissals` | `user_id` | `users.id` | `CASCADE` |
 | `developer_keys` | `user_id` | `users.id` | `CASCADE` |
+| `developer_access` | `user_id` | `users.id` | `CASCADE` |
 
 ### PostgreSQL enums
 
@@ -883,6 +885,27 @@ The keys platforms other people run present on `/v1/platform/...` (migration 047
 **Primary key:** `id`
 
 **Indexes:** `idx_developer_keys_user` on `(user_id)`
+
+---
+
+### `developer_access`
+
+Who has asked for developer access, and what became of it (migration 048, [ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)), read and written by `src/api_deejaytools/developer_access.py`. One row per account; asking again after a request was declined or access withdrawn replaces what it said. Deciding and making a key both lock the row, so a key cannot be made while access is being withdrawn, nor a third one by two requests at once.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `user_id` | `text` | NO | — | PK; → `users.id` (CASCADE) |
+| `platform_name` | `text` | NO | — | Also the platform principal's `display_name` once approved |
+| `platform_url` | `text` | NO | — | An http or https address |
+| `purpose` | `text` | NO | — | What the platform is for |
+| `status` | `text` | NO | — | `requested` \| `approved` \| `declined` \| `withdrawn` (CHECK) |
+| `requested_at` | `bigint` | NO | — | Epoch ms, of the latest request |
+| `decided_at` | `bigint` | YES | — | Epoch ms, of the latest decision; null while a request waits |
+| `decided_by` | `text` | YES | — | The admin's `users.id`. Not a FK |
+
+**Primary key:** `user_id`
+
+**Trigger:** `trg_users_end_developer_access`, before a `users` row is deleted, does in the identity store what a withdrawal does: suspends the account's platform and takes `deejaytools-developer` from the person. The account's rows here and in `developer_keys` cascade.
 
 ---
 

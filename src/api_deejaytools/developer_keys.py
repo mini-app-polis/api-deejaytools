@@ -72,7 +72,8 @@ async def make_developer_key(
     """Add a key to an account; returns its row and the key itself.
 
     The key is only ever available here. Does not commit, and decides
-    nothing about who may have a key or how many.
+    nothing about who may have a key or how many: ``developer_access.add_key``
+    does, for a person's own keys.
     """
     key_id = secrets.token_hex(8)
     api_key = f"djt_{key_id}_{secrets.token_urlsafe(32)}"

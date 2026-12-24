@@ -38,6 +38,10 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /internal/tick` | `x-tick-secret` header matching `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps); `403` when `TICK_SECRET` is unset |
 | `POST /v1/worker/...` | `deejaytools.worker.run`, held only by the machine `deejaytools-worker-cog`, proven by its named key (`DEEJAYTOOLS_WORKER_COG_API_KEY`); `401` when the key is unset. See [docs/API.md](docs/API.md), "Worker routes" |
 | `GET /v1/platform/events`, `GET /v1/platform/events/{id}`, `GET /v1/platform/events/{id}/divisions`, `GET /v1/platform/events/{id}/sessions` | `deejaytools.platform.read`, held only by a platform's own principal, proven by its developer key (ADR-0021); a session is a `401`. See [docs/API.md](docs/API.md), "Platform routes" |
+| `GET`/`POST /v1/developer-access` | `deejaytools.profile.write`, the caller's own (ADR-0021) |
+| `GET`/`POST /v1/developer-access/keys`, `DELETE /v1/developer-access/keys/{id}` | `deejaytools.keys.write`, held by an approved developer; the caller's own keys |
+| `GET /v1/admin/developer-access` | `deejaytools.users.read` |
+| `POST /v1/admin/developer-access/{user_id}/approve`, `.../decline`, `.../withdraw` | `deejaytools.users.write` |
 | `POST /v1/auth/sync` | authenticated-only — upserts the `users` row and provisions the principal |
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
 | `PATCH /v1/auth/me` | `deejaytools.profile.write` |
@@ -218,6 +222,9 @@ UPDATE_PERMISSIONS=1 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:
 - `migrations/047_developer_keys.sql` adds `developer_keys`, the hashes of
   the keys platforms present, and the roles `deejaytools-platform` and
   `deejaytools-developer` with their scopes (ADR-0021).
+- `migrations/048_developer_access.sql` adds `developer_access`, who asked for
+  developer access and what was decided, and a trigger on `users` that ends a
+  deleted account's access with it (ADR-0021).
 - `scripts/apply_migrations.py` applies pending files on every deploy,
   tracked in `schema_migrations`, before the app starts.
 - `scripts/backfill_principals.py` runs next, on every deploy: it writes this

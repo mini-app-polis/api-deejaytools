@@ -13,6 +13,7 @@
       "other-event-staff",
       "admin"
     ],
+    "DELETE /v1/developer-access/keys/{id}": [],
     "DELETE /v1/event-song-submissions/{id}": [
       "dancer",
       "coordinator",
@@ -99,6 +100,9 @@
     "GET /v1/admin/checkins/test": [
       "admin"
     ],
+    "GET /v1/admin/developer-access": [
+      "admin"
+    ],
     "GET /v1/admin/drive-jobs": [
       "admin"
     ],
@@ -135,6 +139,16 @@
       "other-event-staff",
       "admin"
     ],
+    "GET /v1/developer-access": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "routines",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
+    "GET /v1/developer-access/keys": [],
     "GET /v1/event-purchases": [
       "dancer",
       "coordinator",
@@ -483,6 +497,15 @@
     "POST /v1/admin/checkins": [
       "admin"
     ],
+    "POST /v1/admin/developer-access/{user_id}/approve": [
+      "admin"
+    ],
+    "POST /v1/admin/developer-access/{user_id}/decline": [
+      "admin"
+    ],
+    "POST /v1/admin/developer-access/{user_id}/withdraw": [
+      "admin"
+    ],
     "POST /v1/admin/drive-jobs/backfill-renames": [
       "admin"
     ],
@@ -531,6 +554,16 @@
       "other-event-staff",
       "admin"
     ],
+    "POST /v1/developer-access": [
+      "dancer",
+      "coordinator",
+      "dj",
+      "routines",
+      "event-manager",
+      "other-event-staff",
+      "admin"
+    ],
+    "POST /v1/developer-access/keys": [],
     "POST /v1/event-purchases": [
       "dancer",
       "coordinator",

@@ -269,6 +269,45 @@ An event that does not exist is **404** `NOT_FOUND`.
 
 ---
 
+## `routers/developer_access.py` — `/v1/developer-access`
+
+A person's own developer access and keys ([ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)). Every route is about the caller's own account; none takes a user id. A developer key is a **401** on all of them.
+
+| Route | Auth | Body | `data` |
+|-------|------|------|--------|
+| `GET /v1/developer-access` | `deejaytools.profile.write` (every signed-in person) | none | `{ platform_name, platform_url, purpose, status, requested_at, decided_at }`, or `null` when the caller never asked. `status` is `requested`, `approved`, `declined` or `withdrawn`; times are epoch ms, `decided_at` null while a request waits |
+| `POST /v1/developer-access` | `deejaytools.profile.write` | `{ platform_name: string (1–100), platform_url: string (http or https, ≤ 500, no user name or password), purpose: string (1–1000) }`, each trimmed | **201**, as above. The owner gets one Discord message. Allowed again after a request was declined or access withdrawn |
+| `GET /v1/developer-access/keys` | `deejaytools.keys.write` (an approved developer) | none | `[{ id, label, created_at, last_used_at }]`, newest first. `id` is the part of the key that is not secret; `last_used_at` is to the hour, null for never |
+| `POST /v1/developer-access/keys` | `deejaytools.keys.write` | `{ label: string (1–100) }`, trimmed | **201**, the same with `key`, the key itself. It is in this answer only (`Cache-Control: private, no-store`) and cannot be read again |
+| `DELETE /v1/developer-access/keys/:id` | `deejaytools.keys.write` | none | **204**. The next request with the key is a **401** |
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 409 | `conflict` | You have already asked for developer access. | A request is waiting, or access is on |
+| 409 | `conflict` | You already have 2 keys. Remove one before making another. | A third key |
+| 404 | `NOT_FOUND` | Key not found | Not a key of the caller's |
+
+---
+
+## `routers/admin_developer_access.py` — `/v1/admin/developer-access`
+
+Who has asked for developer access, and the decisions on it. Each route answers with the account as it is now: the fields of `GET /v1/developer-access` and `user_id`, `email`, `first_name`, `last_name`, `key_count` and `last_used_at` (the latest of its live keys). Never a key or its hash.
+
+| Route | Auth | What it does |
+|-------|------|--------------|
+| `GET /v1/admin/developer-access` | `deejaytools.users.read` | Lists every account that has asked, waiting requests first, then newest request first |
+| `POST /v1/admin/developer-access/:user_id/approve` | `deejaytools.users.write` | Gives the person `deejaytools-developer` and their platform a principal of its own with `deejaytools-platform`, in one transaction |
+| `POST /v1/admin/developer-access/:user_id/decline` | `deejaytools.users.write` | Refuses a waiting request; the person may ask again |
+| `POST /v1/admin/developer-access/:user_id/withdraw` | `deejaytools.users.write` | Deletes every key of the account, takes `deejaytools-developer` from the person and suspends the platform's principal, in one transaction. The rest of the account stays |
+
+| Status | Code | Message | Trigger |
+|--------|------|---------|---------|
+| 404 | `NOT_FOUND` | Developer access not found | The account never asked |
+| 409 | `conflict` | This request has already been decided. | Approving or declining what is not waiting |
+| 409 | `conflict` | This account does not have developer access. | Withdrawing what is not approved |
+
+---
+
 ## `routers/auth.py` — `/v1/auth`
 
 ### POST /v1/auth/sync
