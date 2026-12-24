@@ -34,6 +34,7 @@ Every app table's primary key is `text` holding a UUID string (`uuid.uuid4()`), 
 | `event_staff_grants` | `(event_id, user_id, role)` | Composite |
 | `rate_limit_windows` | `key` | The rate-limit caller key |
 | `worker_leases` | `name` | The work the lease is on (`folder_sweep`) |
+| `developer_keys` | `id` | The key id, 16 hex digits |
 
 The `identity_*` tables have their own keys; see [Identity store](#identity-store).
 
@@ -66,6 +67,7 @@ Explicit overrides:
 | `event_song_submissions` | `hidden_by_registration_id` | `event_registrations.id` | `SET NULL` |
 | `registration_reminder_dismissals` | `registration_id` | `event_registrations.id` | `CASCADE` |
 | `registration_reminder_dismissals` | `user_id` | `users.id` | `CASCADE` |
+| `developer_keys` | `user_id` | `users.id` | `CASCADE` |
 
 ### PostgreSQL enums
 
@@ -865,6 +867,25 @@ Leases deejaytools-worker-cog holds on work that has no row of its own (migratio
 
 ---
 
+### `developer_keys`
+
+The keys platforms other people run present on `/v1/platform/...` (migration 047, [ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)), read and written by `src/api_deejaytools/developer_keys.py`. Only a key's hash is kept, so nothing here works as a credential. A key ends when its row is deleted; they do not expire.
+
+| Column | Type | Nullable | Default | Notes |
+|--------|------|----------|---------|-------|
+| `id` | `text` | NO | — | PK; the key id, the part of `djt_<key id>_<secret>` that is not secret |
+| `user_id` | `text` | NO | — | → `users.id` (CASCADE); the account the key belongs to, and the subject of its platform's principal |
+| `label` | `text` | NO | — | What the account calls it |
+| `key_hash` | `text` | NO | — | SHA-256 of the whole key, 64 hex digits (CHECK) |
+| `created_at` | `bigint` | NO | — | Epoch ms |
+| `last_used_at` | `bigint` | YES | — | Epoch ms, to the hour; null until first used |
+
+**Primary key:** `id`
+
+**Indexes:** `idx_developer_keys_user` on `(user_id)`
+
+---
+
 ### `activity_feed`
 
 The Discord change feed's outbox (migration 016). One row per change a person made, written in the change's own transaction by `services/change_feed.py`; the scheduler posts each person's rows as one message once they have been quiet for a minute (`services/activity_feed.py`), so a rolled-back change posts nothing and one person's minute is one message across workers. Posted rows are pruned after a week.
@@ -1141,7 +1162,7 @@ Migration 030 (ADR-0017). One purchase of one event, paid on Stripe. Holds the e
 
 ## Identity store
 
-The principal store the identity library (`miniapppolis-identity`) reads to authorize every request ([ADR-0008](decisions/ADR-0008-replacement-api-identity-authorization.md)). Created by `002_identity_store.sql`, which also seeds the global roles `deejaytools-dancer` and `deejaytools-admin` with their scopes; `007_event_staff_grants.sql` adds the per-event roles `deejaytools-event-coordinator`, `deejaytools-event-dj` and `deejaytools-event-manager` and the admin's two staff scopes; `009_event_registrations.sql` adds the admin's two registration scopes; `012_admin_entries_write.sql` adds the admin's `deejaytools.entries.write`; `039_routines_staff_role.sql` adds the per-event role `deejaytools-event-routines`; `045_deejaytools_worker.sql` adds the machine-only role `deejaytools-worker` (`deejaytools.worker.run`), which deejaytools-worker-cog's principal is given, under the `apikey` issuer, when its named key first verifies. The migrations are the list of which scope each role holds. The issuer row and each person's principal and `deejaytools-dancer` grant are per environment, written by `scripts/backfill_principals.py` on every deploy and by `POST /v1/auth/sync`.
+The principal store the identity library (`miniapppolis-identity`) reads to authorize every request ([ADR-0008](decisions/ADR-0008-replacement-api-identity-authorization.md)). Created by `002_identity_store.sql`, which also seeds the global roles `deejaytools-dancer` and `deejaytools-admin` with their scopes; `007_event_staff_grants.sql` adds the per-event roles `deejaytools-event-coordinator`, `deejaytools-event-dj` and `deejaytools-event-manager` and the admin's two staff scopes; `009_event_registrations.sql` adds the admin's two registration scopes; `012_admin_entries_write.sql` adds the admin's `deejaytools.entries.write`; `039_routines_staff_role.sql` adds the per-event role `deejaytools-event-routines`; `045_deejaytools_worker.sql` adds the machine-only role `deejaytools-worker` (`deejaytools.worker.run`), which deejaytools-worker-cog's principal is given, under the `apikey` issuer, when its named key first verifies; `047_developer_keys.sql` adds the machine-only role `deejaytools-platform` (`deejaytools.platform.read`), for a platform's principal under the `deejaytools-developer-key` issuer, and `deejaytools-developer` (`deejaytools.keys.write`), for a person who manages their account's keys. The migrations are the list of which scope each role holds. The issuer row and each person's principal and `deejaytools-dancer` grant are per environment, written by `scripts/backfill_principals.py` on every deploy and by `POST /v1/auth/sync`.
 
 Unlike the app's tables, these use `timestamptz` and UUID keys generated by the database (`gen_random_uuid()`).
 

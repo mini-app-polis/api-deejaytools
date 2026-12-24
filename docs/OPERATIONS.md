@@ -336,6 +336,9 @@ its own on the paths in `PATH_RATE_LIMITS` (`POST /v1/feedback`), counted
 per caller as well. The windows are kept in Postgres (`rate_limit_windows`,
 `PostgresWindows`), shared by every worker and replica, so each limit is the
 whole service's ([ADR-0014](decisions/ADR-0014-rate-limit-windows-in-postgres.md)).
+On `/v1/platform/*` a platform whose developer key verifies has
+`PLATFORM_RATE_LIMIT` (120) in its place, one window across all of its keys
+([ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)).
 Paths in `UNLIMITED_PATHS` (Stripe's webhook) are never counted. If the
 database cannot be reached, requests are let through. The key for a
 request is:
@@ -353,7 +356,9 @@ request is:
    waiting lists): not counted. A whole event polls these from one address;
    the response cache keeps them off the database, not a limit. A signed-in
    caller's reads of them count against the user.
-3. **Any other anonymous request**: the client address (below).
+3. **A developer key that verifies**, on `/v1/platform/*`: the platform. One
+   that does not verify counts as anonymous.
+4. **Any other anonymous request**: the client address (below).
 
 `/health`, `/version` and `/internal/tick` are outside `/v1/` and never
 limited.

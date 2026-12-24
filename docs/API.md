@@ -65,7 +65,7 @@ For a caller who holds a scope only through a per-event staff role, a request th
 
 `POST /v1/auth/sync` and `GET /v1/auth/me` are authenticated-only: a valid JWT, no scope. Sync is where the `users` row and the principal are created.
 
-The `/v1/worker/...` routes are the exception: they take deejaytools-worker-cog's named key, never a Clerk session ([Worker routes](#routersworkerpy--v1worker-machine-only)).
+The `/v1/worker/...` routes are the exception: they take deejaytools-worker-cog's named key, never a Clerk session ([Worker routes](#routersworkerpy--v1worker-machine-only)). So are the `/v1/platform/...` routes, which take a platform's developer key ([Platform routes](#routersplatformpy--v1platform-developer-keys-only)).
 
 ### Optional-user pattern
 
@@ -85,6 +85,7 @@ Applied in [`src/api_deejaytools/middleware.py`](../src/api_deejaytools/middlewa
 | Body limit | `*` | 11 MiB max body; **413** `payload_too_large` |
 | Rate limit | `/v1/*` only | 300 requests / minute per caller: the verified user when signed in, else the client address; anonymous `GET`s of the public cached reads are not counted (see [OPERATIONS.md](./OPERATIONS.md#rate-limit)); **429** `too_many_requests` |
 | Rate limit, feedback | `POST /v1/feedback` | **5 requests / minute** per caller, counted as well as the 300 above; **429** `too_many_requests` |
+| Rate limit, platforms | `/v1/platform/*` | **120 requests / minute** per platform, across its keys, in place of the 300; a key that does not verify counts against the client address; **429** `too_many_requests` |
 | Deadline | `/v1/*` only | **30 s** default; **300 s** for paths starting with `/v1/songs/upload/`; **503** `request_timeout` |
 
 **Exempt from rate limiting and the deadline:** `/health`, `/version`, `/internal/tick` (unversioned). `POST /v1/webhooks/stripe` is exempt from rate limiting.
@@ -244,6 +245,27 @@ The routes deejaytools-worker-cog works through ([ADR-0020](decisions/ADR-0020-d
 | `POST /v1/worker/song-builds/:claim_id/fail` | `{ error: string (1–2000) }` | `{ claim_id, song_id }`. Failed as the build fails: a song nothing references is deleted, with any file recorded; any other is retried with backoff, keeping its file |
 
 A body that fails validation is **400** `VALIDATION_ERROR`.
+
+---
+
+## `routers/platform.py` — `/v1/platform` (developer keys only)
+
+Read-only event information for platforms other people run ([ADR-0021](decisions/ADR-0021-developer-keys-for-platforms.md)). Nothing about a person is in any answer: not who made an event, who is checked in, queued or entered, nor how many.
+
+**Auth (every route):** `Authorization: Bearer djt_<key id>_<secret>`, a developer key, checked against its SHA-256 hash in `developer_keys` (`require_platform_scope("deejaytools.platform.read")` in `auth.py`). It proves the platform's own principal (issuer `deejaytools-developer-key`, role `deejaytools-platform`), never the person whose account it belongs to, and every decision is audited. A missing, wrong or removed key, a Clerk session or the worker's key is **401** `UNAUTHORIZED`; a platform that is suspended or was never approved is **403** `FORBIDDEN`. On every other route a developer key is no credential: **401** where one is required, and anonymous on a public route.
+
+**A stable contract:** a route here only ever gains fields. Removing or changing one takes a new version of the route. [`tests/unit/test_platform_contract.py`](../tests/unit/test_platform_contract.py) holds the fields.
+
+**Limit:** 120 requests a minute for each platform, across its keys; over it is **429** with `Retry-After`. The keys are for servers: CORS admits only deejaytools' own sites.
+
+| Route | `data` |
+|-------|--------|
+| `GET /v1/platform/events` | `[{ id, name, start_date, end_date, timezone, season_year, series, status }]`, newest start date first. Dates are `YYYY-MM-DD` in the event's `timezone`; `series` is null for none; `status` is `upcoming`, `active` or `completed` |
+| `GET /v1/platform/events/:id` | The same, for one event |
+| `GET /v1/platform/events/:id/divisions` | `{ groups: string[][] }`: the names of the divisions the event runs, in display groups |
+| `GET /v1/platform/events/:id/sessions` | `[{ id, name, date, checkin_opens_at, floor_trial_starts_at, floor_trial_ends_at, status, divisions }]`, first to start first. Times are epoch ms; `date` is the display date, or null; `status` is `scheduled`, `checkin_open`, `in_progress`, `completed` or `cancelled`; `divisions` names those that can check in, leaving out any that is `not_eligible` in the session |
+
+An event that does not exist is **404** `NOT_FOUND`.
 
 ---
 

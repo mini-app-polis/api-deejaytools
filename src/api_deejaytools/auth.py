@@ -70,9 +70,18 @@ unset every call is a 401. A Clerk session is never accepted there, and the
 machine's key is never accepted anywhere else: every other route verifies
 Clerk's sessions only, for the one issuer in settings.
 
+Platform: ``GET /v1/platform/...`` (routers/platform.py, ADR-0021), called by
+platforms other people run. ``require_platform_scope(scope)`` verifies the
+platform's developer key against the hashes in ``developer_keys``
+(developer_keys.py), then resolves, authorizes and audits as
+``require_scope`` does. The key proves the platform's own principal, never
+the person whose account it belongs to. A Clerk session or the worker's key
+is never accepted there, and a developer key is never accepted anywhere else.
+
 Header parity (AUTH-002): callers send ``Authorization: Bearer <token>``, the
 header common-python-utils' ``KaianoApiClient`` sends: the web app with a
-Clerk session JWT, the worker with its named key.
+Clerk session JWT, the worker with its named key, a platform with its
+developer key.
 """
 
 from __future__ import annotations
@@ -89,7 +98,7 @@ from typing import Any, Literal
 from fastapi import Depends, Header, Request
 from identity.apikey import API_KEY_ISSUER, ApiKeyVerifier, MachineKey
 from identity.clerk import ClerkIssuer, ClerkVerifier
-from identity.errors import IssuerUnavailable
+from identity.errors import CredentialInvalid, IssuerUnavailable
 from identity.policy import authorize as decide
 from identity.store import (
     Issuer,
@@ -106,7 +115,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
-from .database import get_db_session
+from .database import get_db_session, get_sessionmaker
+from .developer_keys import KEY_ID_CLAIM, read_key, verify_developer_key
 from .errors import api_error, forbidden, unauthorized, user_not_synced
 from .event_connections import is_connected
 from .models import EventStaffGrant, QueueEntry, User
@@ -240,6 +250,68 @@ async def verify_bearer(authorization: str | None) -> VerifiedSubject:
         ) from exc
     except Exception as exc:  # noqa: BLE001 - every judged failure is a 401
         logger.warning(with_log_prefix(LOG_WARNING, f"auth_failed: {exc!r}"))
+        raise unauthorized() from exc
+
+
+#: As ``_verified``, for a developer key (``verified_platform``). Apart from
+#: it, so neither kind of guard can take the other's outcome.
+_verified_platform: ContextVar[tuple[str, VerifiedSubject | Exception] | None] = (
+    ContextVar("verified_platform", default=None)
+)
+
+
+async def _verify_platform_key(api_key: str) -> VerifiedSubject:
+    """The platform a developer key proves, or the outcome already reached
+    for this request's key (``verified_platform``)."""
+    kept = _verified_platform.get()
+    if kept is not None and kept[0] == api_key:
+        if isinstance(kept[1], Exception):
+            raise kept[1]
+        return kept[1]
+    presented = read_key(api_key)
+    async with get_sessionmaker()() as session:
+        return await verify_developer_key(presented, session)
+
+
+@asynccontextmanager
+async def verified_platform(
+    authorization: str | None,
+) -> AsyncIterator[VerifiedSubject | None]:
+    """``verified_credential`` for the platform routes: the platform a
+    request's developer key proves, or None. The route's guard takes the
+    outcome rather than verifying the key again."""
+    if not authorization or not authorization.startswith("Bearer "):
+        yield None
+        return
+    api_key = authorization[len("Bearer ") :]
+    outcome: VerifiedSubject | Exception
+    try:
+        outcome = await _verify_platform_key(api_key)
+    except Exception as exc:  # noqa: BLE001 - kept for the route to answer
+        outcome = exc
+    reset_to = _verified_platform.set((api_key, outcome))
+    try:
+        yield None if isinstance(outcome, Exception) else outcome
+    finally:
+        _verified_platform.reset(reset_to)
+
+
+async def verify_platform(authorization: str | None) -> VerifiedSubject:
+    """Verify ``Authorization: Bearer <developer key>``.
+
+    Anything but a live key is a 401, its reason logged and never the key.
+    A database that cannot be read is the error it is anywhere else: the key
+    was not judged.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        logger.warning(
+            with_log_prefix(LOG_WARNING, "platform_auth_failed: missing_token")
+        )
+        raise unauthorized()
+    try:
+        return await _verify_platform_key(authorization[len("Bearer ") :])
+    except CredentialInvalid as exc:
+        logger.warning(with_log_prefix(LOG_WARNING, f"platform_auth_failed: {exc}"))
         raise unauthorized() from exc
 
 
@@ -664,6 +736,48 @@ def require_machine_scope(scope: str):
             audit_resource=None,
         )
         request.state.caller = subject.subject
+        if principal is None or not allowed:
+            raise forbidden()
+        return Caller(principal=principal, subject=subject)
+
+    return _dependency
+
+
+def require_platform_scope(scope: str):
+    """Build a FastAPI dependency enforcing one scope for a platform.
+
+    ``require_scope``'s contract for the platform routes (ADR-0021): verify
+    the developer key (``verify_platform``), resolve the platform's own
+    principal, authorize and emit audit, allow and deny alike. The key's id
+    is logged with each decision. A platform with no principal is refused:
+    only an approval makes one, never the key. No actor is set for the change
+    feed: these routes only read, and the key's last use is not news.
+    """
+
+    async def _dependency(
+        request: Request,
+        authorization: str | None = Header(default=None, alias="Authorization"),
+        session: AsyncSession = Depends(get_db_session),
+    ) -> Caller:
+        subject = await verify_platform(authorization)
+        principal = await _store(session).resolve(subject)
+        allowed = await _decide_and_audit(
+            session,
+            request,
+            principal=principal,
+            subject=subject,
+            scope=scope,
+            event_id=None,
+            audit_resource=None,
+        )
+        key_id = subject.claims[KEY_ID_CLAIM]
+        logger.info(
+            with_log_prefix(
+                LOG_START,
+                f"platform_call platform={subject.subject} key={key_id} "
+                f"scope={scope} allowed={allowed}",
+            )
+        )
         if principal is None or not allowed:
             raise forbidden()
         return Caller(principal=principal, subject=subject)

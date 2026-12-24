@@ -709,6 +709,26 @@ class SongUpload(Base):
     uploaded_by_user_id: Mapped[str | None] = mapped_column(Text)
 
 
+class DeveloperKey(Base):
+    """A developer key of an account's platform (migration 047, ADR-0021).
+
+    ``id`` is the key id, ``key_hash`` the SHA-256 of the whole key; the key
+    itself is never stored. ``last_used_at`` is kept to the hour. See
+    developer_keys.py.
+    """
+
+    __tablename__ = "developer_keys"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE")
+    )
+    label: Mapped[str] = mapped_column(Text)
+    key_hash: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    last_used_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class SiteFeedback(Base):
     """A piece of site feedback, kept from the moment it is accepted.
 
