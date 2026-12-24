@@ -1,3 +1,10 @@
+## [1.87.2](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.1...v1.87.2) (2026-12-24)
+
+### Bug Fixes
+
+* post nothing to Discord outside production ([9faaab7](https://github.com/mini-app-polis/api-deejaytools/commit/9faaab7b5412b7ba4298ff98cf8056765e6a9636))
+* **review:** address the review's findings on [#512](https://github.com/mini-app-polis/api-deejaytools/issues/512) ([358eb41](https://github.com/mini-app-polis/api-deejaytools/commit/358eb41dbea83958892e9b5fe29425b6f23688b9))
+
 ## [1.87.1](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.0...v1.87.1) (2026-12-24)
 
 ### Bug Fixes
