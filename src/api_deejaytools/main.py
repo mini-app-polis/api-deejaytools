@@ -61,6 +61,7 @@ from .routers import (
     meta,
     pairs,
     partners,
+    platform,
     queue,
     registration_reminders,
     runs,
@@ -257,6 +258,7 @@ def _build_app() -> FastAPI:
         audio_check_files.router,
         audio_checks.router,
         worker.router,
+        platform.router,
     )
     for router in routers:
         app.include_router(router)

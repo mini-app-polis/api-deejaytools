@@ -116,7 +116,7 @@ The key's id is logged with it, never the key.
 
 ### Rate limit
 
-**120 requests a minute for each platform**, across both of its keys and every
+**30 requests a minute for each platform**, across both of its keys and every
 worker (ADR-0014). Over it is a 429 with `Retry-After`, as elsewhere. Event
 information changes a few times a day, so a platform that reads it on a schedule
 is far below this, and one that calls on each of its own page views is told to

@@ -6,7 +6,7 @@ files.
 
 The decisions behind it are in [docs/decisions/](docs/decisions/):
 ADR-0007 (the service), ADR-0008 (authorization), ADR-0009 (migrations),
-ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles), ADR-0016 (DJ song lists), ADR-0017 (buying an event), ADR-0018 (an event's divisions) and ADR-0019 (audio checks).
+ADR-0010 (wire contract and testing), ADR-0012 (per-event staff roles), ADR-0016 (DJ song lists), ADR-0017 (buying an event), ADR-0018 (an event's divisions), ADR-0019 (audio checks) and ADR-0021 (developer keys for platforms).
 The behavior spec is ADR-0006 and [docs/API.md](docs/API.md),
 [docs/SCHEMA.md](docs/SCHEMA.md), [docs/DRIVE.md](docs/DRIVE.md) and
 [docs/AUDIO-TAGGING.md](docs/AUDIO-TAGGING.md), with the audio checks in
@@ -37,6 +37,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /version` | public — package version and the commit the image was built from, for the pipeline's verify stage, deejaytools.com's live contract suite and the web app's `useApiVersion` hook |
 | `GET /internal/tick` | `x-tick-secret` header matching `TICK_SECRET` (or `TICK_SECRET_PREVIOUS` while a rotation overlaps); `403` when `TICK_SECRET` is unset |
 | `POST /v1/worker/...` | `deejaytools.worker.run`, held only by the machine `deejaytools-worker-cog`, proven by its named key (`DEEJAYTOOLS_WORKER_COG_API_KEY`); `401` when the key is unset. See [docs/API.md](docs/API.md), "Worker routes" |
+| `GET /v1/platform/events`, `GET /v1/platform/events/{id}`, `GET /v1/platform/events/{id}/divisions`, `GET /v1/platform/events/{id}/sessions` | `deejaytools.platform.read`, held only by a platform's own principal, proven by its developer key (ADR-0021); a session is a `401`. See [docs/API.md](docs/API.md), "Platform routes" |
 | `POST /v1/auth/sync` | authenticated-only — upserts the `users` row and provisions the principal |
 | `GET /v1/auth/me` | authenticated-only — the caller's record, `role` derived from their grants |
 | `PATCH /v1/auth/me` | `deejaytools.profile.write` |
@@ -101,7 +102,7 @@ grant from a per-event staff role (ADR-0012) on that event only.
 | `GET /v1/admin/checkins/test` | `deejaytools.testdata.read` |
 
 Requests are limited by `src/api_deejaytools/middleware.py`: 11 MiB bodies, 300 requests a minute
-per signed-in user or anonymous client address on `/v1/*` (docs/OPERATIONS.md, "Rate limit"), and a 30 s deadline (300 s for uploads).
+per signed-in user or anonymous client address on `/v1/*`, 30 per platform on `/v1/platform/*` (docs/OPERATIONS.md, "Rate limit"), and a 30 s deadline (300 s for uploads).
 
 The full contract is checked by the conformance suite
 ([docs/CONFORMANCE.md](docs/CONFORMANCE.md)). Background work (session
@@ -153,7 +154,7 @@ Who may call each scope-guarded route is pinned in
 [docs/permissions.json](docs/permissions.json):
 `tests/integration/test_permission_matrix.py` calls every such route as
 someone with no roles, a dancer, an event's coordinator, DJ and event
-manager, staff of another event, and an admin, and fails when what happens
+manager, staff of another event, an admin, and a platform, and fails when what happens
 differs from the table or from the identity store. After a deliberate
 permission change, regenerate the table and commit it with the change:
 
@@ -214,6 +215,9 @@ UPDATE_PERMISSIONS=1 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:
 - `migrations/018_registration_reminder_dismissals.sql` adds
   `registration_reminder_dismissals`: a dancer's "Not me" on a registration
   entry their My Content reminders named, so it is left out for them.
+- `migrations/047_developer_keys.sql` adds `developer_keys`, the hashes of
+  the keys platforms present, and the roles `deejaytools-platform` and
+  `deejaytools-developer` with their scopes (ADR-0021).
 - `scripts/apply_migrations.py` applies pending files on every deploy,
   tracked in `schema_migrations`, before the app starts.
 - `scripts/backfill_principals.py` runs next, on every deploy: it writes this

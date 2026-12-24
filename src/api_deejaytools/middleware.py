@@ -3,11 +3,13 @@
     body limit   every path   11 MiB      413 payload_too_large
     rate limit   /v1/* only   300 / min   429 too_many_requests   per caller
                  /v1/feedback 5 / min     (as well as the 300)
+                 /v1/platform/* 30 / min  per platform, in place of the 300
     deadline     /v1/* only   30 s        503 request_timeout
                               300 s on /v1/songs/upload/*
 
-The rate limit's caller is the verified user for a signed-in request and the
-client address for an anonymous one; an anonymous request to a public cached
+The rate limit's caller is the verified user for a signed-in request, the
+platform for a developer key that verifies (ADR-0021) and the client address
+for any other; an anonymous request to a public cached
 read (``PUBLIC_READS``) is not counted, nor is Stripe's webhook
 (``UNLIMITED_PATHS``; docs/OPERATIONS.md, "Rate limit").
 Its windows are kept in Postgres (``PostgresWindows``), shared by every
@@ -40,7 +42,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .auth import verified_credential
+from .auth import verified_credential, verified_platform
 from .database import get_engine
 from .errors import error_body
 
@@ -51,6 +53,10 @@ RATE_LIMIT = 300
 #: Routes with a lower per-caller limit of their own, on top of the global one.
 #: Feedback is public and each valid request sends one email.
 PATH_RATE_LIMITS = {"/v1/feedback": 5}
+#: The routes a developer key is accepted on, and each platform's limit there,
+#: across all of its keys (ADR-0021).
+PLATFORM_PREFIX = "/v1/platform/"
+PLATFORM_RATE_LIMIT = 30
 #: The public cached reads (GET): an anonymous request to one is not counted.
 #: A whole event polls them from one venue address (ADR-0013); the response
 #: cache, not a limit, is what keeps them off the database.
@@ -364,6 +370,10 @@ class RateLimitMiddleware:
     ``auth.verified_credential``: the route reuses its outcome rather than
     verifying the credential a second time.
 
+    On the platform routes the credential is a developer key:
+    ``verify_platform`` is ``auth.verified_platform``, and a platform whose
+    key verifies has ``platform_limit`` in place of ``limit``.
+
     ``store`` holds the windows. The app passes ``PostgresWindows`` so the
     limits hold across workers and replicas (ADR-0014); the default,
     ``MemoryWindows``, is one process's view, for tests.
@@ -379,6 +389,10 @@ class RateLimitMiddleware:
         verify: Callable[
             [str | None], AbstractAsyncContextManager[VerifiedSubject | None]
         ] = verified_credential,
+        platform_limit: int = PLATFORM_RATE_LIMIT,
+        verify_platform: Callable[
+            [str | None], AbstractAsyncContextManager[VerifiedSubject | None]
+        ] = verified_platform,
         store: WindowStore | None = None,
     ) -> None:
         self.app = app
@@ -387,13 +401,20 @@ class RateLimitMiddleware:
         self.window = window_seconds
         self.clock = clock
         self.verify = verify
+        self.platform_limit = platform_limit
+        self.verify_platform = verify_platform
         self.store = store if store is not None else MemoryWindows()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if not _versioned(scope) or scope["path"] in UNLIMITED_PATHS:
             await self.app(scope, receive, send)
             return
-        async with self.verify(_header(scope, b"authorization")) as subject:
+        platform = scope["path"].startswith(PLATFORM_PREFIX)
+        verify = self.verify_platform if platform else self.verify
+        async with verify(_header(scope, b"authorization")) as subject:
+            limit = (
+                self.platform_limit if platform and subject is not None else self.limit
+            )
             if subject is not None:
                 key = f"user {subject.issuer} {subject.subject}"
             elif scope["method"] == "GET" and PUBLIC_READS.fullmatch(scope["path"]):
@@ -402,7 +423,7 @@ class RateLimitMiddleware:
             else:
                 key = f"address {client_address(scope)}"
             now = self.clock()
-            retry_after = await self.store.take(key, self.limit, self.window, now)
+            retry_after = await self.store.take(key, limit, self.window, now)
             path_limit = self.path_limits.get(scope["path"])
             if retry_after is None and path_limit is not None:
                 retry_after = await self.store.take(

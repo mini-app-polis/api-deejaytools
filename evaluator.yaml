@@ -15,3 +15,6 @@ exemptions:
   - rule: API-004
     routes: [/internal/tick]
     reason: "GET /internal/tick is intentionally unversioned: operators, monitors and the conformance suite call it at that stable path to force one scheduler pass. It is gated by TICK_SECRET (x-tick-secret header), not Clerk, and fails closed when the secret is unset. All substantive routes are under /v1/. See ADR-0008 and ADR-0010."
+
+  - rule: CD-030
+    reason: "Developer keys (ADR-0021) are the exception: a platform someone else runs makes and removes its own keys, so they are kept at run time in developer_keys, as SHA-256 hashes and never as keys, and src/api_deejaytools/developer_keys.py compares them itself, in constant time, because the identity library reads keys from configuration only. They are accepted on /v1/platform/... and nowhere else, and prove a principal of the platform's own. It is not narrowed to that file because the rule's findings name no path. The fleet's own machine still meets the rule: deejaytools-worker-cog's key is held in configuration and compared through identity.apikey (ADR-0020), which tests/integration/test_worker_routes.py holds."
