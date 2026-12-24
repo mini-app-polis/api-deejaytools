@@ -1,3 +1,13 @@
+# [1.86.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.85.3...v1.86.0) (2026-12-24)
+
+### Bug Fixes
+
+* **platform:** limit each platform to 30 requests a minute ([26f6cc6](https://github.com/mini-app-polis/api-deejaytools/commit/26f6cc60256009b97361359d863046254d5ba095))
+
+### Features
+
+* **platform:** let outside platforms read events with a developer key ([b4a7201](https://github.com/mini-app-polis/api-deejaytools/commit/b4a72017937f3d2f97a32e81f9ebf3c8cbd00b44))
+
 ## [1.85.3](https://github.com/mini-app-polis/api-deejaytools/compare/v1.85.2...v1.85.3) (2026-12-23)
 
 ### Bug Fixes
