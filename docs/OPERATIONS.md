@@ -595,6 +595,10 @@ logged, and the first drop of an episode is reported to Sentry.
 
 **`errors`**
 
+- **Developer access asked for** (ADR-0021): the platform's name, address and
+  purpose, and the person's name, never their email. One message per request;
+  decide it with `POST /v1/admin/developer-access/{user_id}/approve` or
+  `/decline`.
 - **An event purchase refunded or disputed**, and a dispute won: the event, the
   buyer's name and the amount. The event is still there.
 - **Every 5xx and unhandled exception** a request ends with (`fault · 500`,
@@ -638,6 +642,7 @@ logged, and the first drop of an episode is reported to Sentry.
 |----------|-----|
 | `identity_audit_events` (suppressed table) | One row per authorization decision on every scoped request, the polled GETs included. It would turn the feed into the access log. |
 | `song_uploads` (suppressed table) | Staged upload bytes, written with the song and deleted when its build finishes. The song is announced on its own. |
+| `developer_access`, `developer_keys` (suppressed tables) | A request for developer access has a message of its own, the decision is the reader's own, and an account's keys are its own business. |
 | `identity_*` tables, `pairs` (suppressed tables) | Who may do what, and a dancer and partner as one check-in entity: written alongside a change that is news in its own right (a staff grant, an admin role, a song), which says it. |
 | `drive_jobs` (suppressed table, except under `/v1/admin/drive-jobs`) | Queue rows enqueued as a side effect of a submission or a delete, already reported under their own table, and churned by the scheduler. An admin's retry or rename backfill is reported. |
 | Changes made by `POST /v1/auth/sync` | Every sign-in updates the users row and re-ensures the principal. Faults are still posted. |

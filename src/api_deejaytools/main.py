@@ -33,6 +33,7 @@ from .middleware import (
 )
 from .routers import (
     admin_checkins,
+    admin_developer_access,
     admin_drive_jobs,
     admin_event_registrations,
     admin_event_submissions,
@@ -44,6 +45,7 @@ from .routers import (
     audio_checks,
     auth,
     checkins,
+    developer_access,
     divisions,
     dj_songs,
     event_divisions,
@@ -259,6 +261,8 @@ def _build_app() -> FastAPI:
         audio_checks.router,
         worker.router,
         platform.router,
+        developer_access.router,
+        admin_developer_access.router,
     )
     for router in routers:
         app.include_router(router)

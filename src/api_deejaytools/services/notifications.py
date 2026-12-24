@@ -58,6 +58,8 @@ What stays here is this service's policy:
 
 - **Event purchases** (``announce_purchase``): an event bought goes to
   activity; a refund or a dispute goes to ``errors``, where the owner looks.
+- **Developer access asked for** (``announce_developer_request``): goes to
+  ``errors`` too, since the owner has a decision to make.
 
 Nothing here raises into a request or a job: a dropped notification is not
 a failed request.
@@ -127,6 +129,11 @@ SUPPRESSED_TABLES = frozenset(
         # A dancer and a partner as one check-in entity: made on the way to
         # a check-in or a song, never news by itself.
         "pairs",
+        # A request for developer access is announced on its own
+        # (announce_developer_request), the decision is the reader's own, and
+        # an account's keys are its own business.
+        "developer_access",
+        "developer_keys",
     }
 )
 
@@ -512,5 +519,49 @@ def announce_purchase(title: str, lines: list[str], *, alert: bool = False) -> N
                 "allowed_mentions": dict(discord.NO_MENTIONS),
             },
             "event_purchase",
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Developer access
+# ---------------------------------------------------------------------------
+
+
+def _one_line(value: str) -> str:
+    """Text a person typed, on one line and with its markdown escaped, so it
+    cannot start a heading, a list or a line of its own."""
+    return _md(" ".join(value.split()))
+
+
+def announce_developer_request(who: str, name: str, url: str, purpose: str) -> None:
+    """Tell the owner that someone asked for developer access (ADR-0021).
+
+    One message per request, without waiting on Discord. Names the person,
+    never their email. No key exists yet, and none is ever in a message.
+    """
+    activity.dispatch(
+        send(
+            discord.CHANNEL_ERRORS,
+            {
+                "embeds": [
+                    {
+                        "title": f"{discord.environment_prefix()}developer access asked for",
+                        "color": _ALERT_COLOR,
+                        "description": "\n".join(
+                            f"{label}: {_one_line(value)}"
+                            for label, value in (
+                                ("Platform", name),
+                                ("Address", url),
+                                ("For", purpose),
+                                ("Asked by", who),
+                            )
+                        ),
+                        "footer": {"text": footer()},
+                    }
+                ],
+                "allowed_mentions": dict(discord.NO_MENTIONS),
+            },
+            "developer_access",
         )
     )

@@ -145,6 +145,10 @@ STAFF_WRITE_SCOPE = "deejaytools.staff.write"
 # The one machine caller (ADR-0020) and the role its principal holds.
 WORKER_MACHINE = "deejaytools-worker-cog"
 ROLE_WORKER = "deejaytools-worker"
+#: What an approval of developer access gives (ADR-0021): the person's role,
+#: to manage their account's keys, and their platform's, to read events.
+ROLE_DEVELOPER = "deejaytools-developer"
+ROLE_PLATFORM = "deejaytools-platform"
 
 
 # ---------------------------------------------------------------------------
