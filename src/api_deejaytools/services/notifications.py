@@ -24,8 +24,9 @@ What stays here is this service's policy:
   path.
 - **Only production posts.** Nothing is posted from any other environment
   (:func:`send`): it says what it changed and what broke in its own logs,
-  and the test suites that run there are not news. A message's footer is ``api-deejaytools``, with the environment
-  only outside production (:func:`footer`).
+  and the test suites that run there are not news. A message's footer is
+  ``api-deejaytools``, with the environment only outside production
+  (:func:`footer`).
 - **What is not news** (``SUPPRESSED_TABLES``, ``EXCLUDED_PATHS``,
   ``CHANGES_NOT_REPORTED``), each with its reason. ``NOTIFY_DATA_CHANGES``
   turns the change feed off altogether without a deploy, as in
