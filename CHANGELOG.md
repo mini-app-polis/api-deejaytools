@@ -1,3 +1,9 @@
+# [1.87.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.86.0...v1.87.0) (2026-12-24)
+
+### Features
+
+* **platform:** ask for, approve and withdraw developer access, and manage an account's own keys ([b9afbd1](https://github.com/mini-app-polis/api-deejaytools/commit/b9afbd1b0b3a2518ff58f949012bfedfeac4f60d))
+
 # [1.86.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.85.3...v1.86.0) (2026-12-24)
 
 ### Bug Fixes
