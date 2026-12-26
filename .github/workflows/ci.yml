@@ -9,8 +9,9 @@ name: CI
 # on main the release and its deploy to production, each verified.
 #
 # Two jobs follow the pipeline, at its post-deploy extension point: a smoke
-# test of the API that is now live, and on dev the request to deejaytools.com
-# to run its live contract suite against it.
+# test of the API that is now live, and on dev the request to each contract
+# consumer (deejaytools-com, deejaytools-worker-cog) to run its live contract
+# suite against it.
 on:
   push:
     branches: [main, dev]
@@ -104,15 +105,17 @@ jobs:
             || fail "$API/v1/auth/me answered 401 without the error envelope."
           echo "API OK at $API"
 
-  # Once development runs this commit, deejaytools.com is asked to run its
-  # live contract suite against it; the suite lives there, next to the
-  # schemas it checks, and waits until /version reports this commit.
-  # Production gets only the smoke test: the contract suite writes data and
-  # never runs there. A repeated ask (a re-run) is harmless.
+  # Once development runs this commit, each consumer is asked to run its
+  # live contract suite against it; a suite lives with its consumer:
+  #   deejaytools-com: next to the schemas it checks; it waits until
+  #   /version reports this commit;
+  #   deejaytools-worker-cog: the /v1/worker routes, through its client.
+  # Production gets only the smoke test: the contract suites run against
+  # development alone. A repeated ask (a re-run) is harmless.
   #
-  # A repository_dispatch needs a token with Contents: write on
-  # deejaytools-com, which GITHUB_TOKEN never has, so it is the promote
-  # App's (the same org secrets as promote and automerge).
+  # A repository_dispatch needs a token with Contents: write on each
+  # consumer, which GITHUB_TOKEN never has, so it is the promote App's (the
+  # same org secrets as promote and automerge).
   contract:
     needs: [pipeline, smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
@@ -120,23 +123,27 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Mint an App token for deejaytools-com
+      - name: Mint an App token for the contract consumers
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
           private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
           owner: mini-app-polis
-          repositories: deejaytools-com
+          repositories: |
+            deejaytools-com
+            deejaytools-worker-cog
           permission-contents: write
 
-      - name: Run the contract suite against the new API
+      - name: Run the contract suites against the new API
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh api repos/mini-app-polis/deejaytools-com/dispatches \
-            -f event_type=dev-api-deployed \
-            -f "client_payload[api_sha]=$SHA"
-          echo "Asked deejaytools-com to run the contract suite against $SHA."
+          for repo in deejaytools-com deejaytools-worker-cog; do
+            gh api "repos/mini-app-polis/$repo/dispatches" \
+              -f event_type=dev-api-deployed \
+              -f "client_payload[api_sha]=$SHA"
+            echo "Asked $repo to run its contract suite against $SHA."
+          done

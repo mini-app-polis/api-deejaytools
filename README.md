@@ -257,7 +257,8 @@ service, which builds it from the Dockerfile; Railway does not deploy from
 a branch. The pipeline's
 verify stage then checks `/health` and `/version`, and two jobs after it in
 `ci.yml` check that an authenticated route refuses without a token and, on
-`dev`, ask deejaytools.com to run its live contract suite. The checks that
+`dev`, ask deejaytools-com and deejaytools-worker-cog to run their live
+contract suites. The checks that
 need the database beyond pytest (the drizzle baseline, the web app's
 schemas against `docs/openapi.json`, the conformance suite) run in the
 pipeline's integration stage, from `scripts/integration_checks.sh`.
