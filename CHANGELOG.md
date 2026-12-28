@@ -1,3 +1,9 @@
+## [1.87.4](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.3...v1.87.4) (2026-12-28)
+
+### Bug Fixes
+
+* **deps:** bump the dependencies group with 5 updates ([e5b3eb3](https://github.com/mini-app-polis/api-deejaytools/commit/e5b3eb3e219acb1b961e44429d115ac5acb27979))
+
 ## [1.87.3](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.2...v1.87.3) (2026-12-24)
 
 ### Bug Fixes
