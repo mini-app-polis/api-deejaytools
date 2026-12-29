@@ -161,8 +161,9 @@ about 99% of reads answered at the edge, so two workers carry an event with
 room to spare, and every extra worker is a process whose memory Railway
 bills around the clock. Set `WEB_CONCURRENCY` on the service to change it,
 up to one per CPU of the 4 Railway allows (`.railway/railway.ts`). Each
-worker is its own process with its own database engine, response cache and
-rate-limit windows, and its own scheduler (safe to run more than once).
+worker is its own process with its own database engine and response cache,
+and its own scheduler (safe to run more than once). Rate-limit windows are
+shared (Rate limit, below).
 
 Each engine holds at most `pool_size` 8 + `max_overflow` 4 = 12
 connections (`src/api_deejaytools/database.py`), and each worker also holds
