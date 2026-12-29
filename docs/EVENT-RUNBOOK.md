@@ -48,10 +48,16 @@ the queue's rules are in
    running.
 3. **No scale-up is needed.** The load test (OPERATIONS.md, Capacity) put
    3,000 phones on one replica at under a fifth of its 4 vCPU. If an event
-   is much larger than that, raise the service's CPU limit in Railway, or
-   its replica count (the response cache and its cross-worker invalidation
-   work across replicas; the rate limit is per worker, so more workers
-   loosen it slightly).
+   is much larger than that, set `WEB_CONCURRENCY` to 4 on the service in
+   Railway, up from 2. Each worker uses about one CPU, so raising the CPU
+   limit alone changes nothing. Setting it restarts the API and loses any
+   upload in progress, so do it the day before. Rate limits stay the same,
+   because every worker shares them. Put it back to 2 after the event: each
+   worker's memory is billed around the clock.
+
+   **Never add a replica.** The pieces of an upload wait in one replica's own
+   `/tmp`, and Railway sends each request to any replica. A song, FX or
+   audio-check upload split between two of them fails and saves nothing.
 4. **Don't deploy during the event.** Merge nothing to `main` from the day
    before until the event is over. A deploy restarts the API mid-trial.
 
@@ -62,7 +68,7 @@ errors Discord channel and Sentry.
 
 | You see | It means | Do |
 | --- | --- | --- |
-| p95 latency rising past a second, or the p95-latency alarm | The API or database is struggling | Check Railway's CPU and memory for api-deejaytools and the database row on `mini-app-polis-data`; raise the CPU limit or add a replica in Railway if CPU is at its limit. Search the Deploy Logs for "slow request" to see which routes |
+| p95 latency rising past a second, or the p95-latency alarm | The API or database is struggling | Check Railway's CPU and memory for api-deejaytools and the database row on `mini-app-polis-data`; if the API's CPU is near one vCPU per worker (2 by default), set `WEB_CONCURRENCY` to 4 in Railway, which restarts the API and loses any upload in progress. Never add a replica: uploads split between them fail. Search the Deploy Logs for "slow request" to see which routes |
 | 5xx on the dashboard, the 5xx-rate alarm, errors in Discord or Sentry | Requests are failing | Sentry has the stack. One failing action can wait; widespread failures are the fallback below |
 | Dancers or staff told to slow down, or a Cloudflare "1015" page | A rate limit refused them | The API's per-user limit is far above what a person sends. A whole venue blocked at once is Cloudflare's per-IP ceiling (`cloudflare_rules.tf`): raise `requests_per_period` there, or disable that rule in the dashboard for the day and put it back after |
 | The queue page not changing for a minute | Normal: it polls once a minute, from a random start | Staff can press Refresh on Active Sessions |
