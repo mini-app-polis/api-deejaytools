@@ -48,8 +48,8 @@ waveform due first, and the folder sweep at most once an hour
 Also read: `DEEJAYTOOLS_WORKER_COG_API_KEY` (and `_PREVIOUS` during a rotation),
 the worker's named key, without which `/v1/worker/...` refuses every call;
 and `DEEJAYTOOLS_WORKER_QUEUE_URL`, the worker's FIFO queue
-(`deejaytools-worker-jobs.fifo`), sent to with the fleet's API identity
-(`EVALUATION_QUEUE_PRODUCER_*`). Unset, production sends to that queue by
+(`deejaytools-worker-jobs.fifo`), sent to with this API's own key
+(`DEEJAYTOOLS_QUEUE_PRODUCER_*`). Unset, production sends to that queue by
 its known URL (`worker_queue.queue_url`), as api-kaianolevine-com does for its
 cogs, and development (api-dev, `ENVIRONMENT=development`) to the development
 worker's, `deejaytools-worker-dev-jobs.fifo`; anywhere else nothing is sent

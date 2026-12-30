@@ -72,7 +72,7 @@ types; for those it only wakes the worker (below).
 ### Waking the worker
 
 - Every message is `{type, version: 1, payload}`, in one message group,
-  sent with the fleet's API identity (`EVALUATION_QUEUE_PRODUCER_*`) to
+  sent with this API's own key (`DEEJAYTOOLS_QUEUE_PRODUCER_*`) to
   `DEEJAYTOOLS_WORKER_QUEUE_URL`.
 - Adding a Drive job sends `{type: "deejaytools.drive-job", payload:
   {job_type, job_id}}` once its transaction commits, deduplicated on the

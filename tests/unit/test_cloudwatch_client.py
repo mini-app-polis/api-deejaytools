@@ -26,8 +26,10 @@ def test_the_producer_key_is_used_when_both_halves_are_set(
 ) -> None:
     settings = Settings.model_construct(
         AWS_REGION="us-east-2",
-        EVALUATION_QUEUE_PRODUCER_KEY_ID="AKIA_TEST",
-        EVALUATION_QUEUE_PRODUCER_SECRET="secret",
+        DEEJAYTOOLS_QUEUE_PRODUCER_KEY_ID="AKIA_TEST",
+        DEEJAYTOOLS_QUEUE_PRODUCER_SECRET="secret",
+        EVALUATION_QUEUE_PRODUCER_KEY_ID=None,
+        EVALUATION_QUEUE_PRODUCER_SECRET=None,
     )
     cloudwatch.client_factory(settings)
     assert made == [
@@ -50,8 +52,10 @@ def test_without_a_whole_key_the_default_chain_applies(
 ) -> None:
     settings = Settings.model_construct(
         AWS_REGION="us-east-2",
-        EVALUATION_QUEUE_PRODUCER_KEY_ID=key_id,
-        EVALUATION_QUEUE_PRODUCER_SECRET=secret,
+        DEEJAYTOOLS_QUEUE_PRODUCER_KEY_ID=key_id,
+        DEEJAYTOOLS_QUEUE_PRODUCER_SECRET=secret,
+        EVALUATION_QUEUE_PRODUCER_KEY_ID=None,
+        EVALUATION_QUEUE_PRODUCER_SECRET=None,
     )
     cloudwatch.client_factory(settings)
     assert made == [("cloudwatch", {"region_name": "us-east-2"})]

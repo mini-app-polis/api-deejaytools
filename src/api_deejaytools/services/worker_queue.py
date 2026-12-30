@@ -14,7 +14,7 @@ deleted-event folder sweep; the scheduler only wakes it
 Every message is the fleet's queue envelope, ``{type, version, payload}``,
 in one message group (the queue is FIFO with one group), deduplicated on the
 job's id. The client is made as ``services.cloudwatch`` makes its own, with
-the fleet's API identity (``EVALUATION_QUEUE_PRODUCER_*``).
+this API's own key (``DEEJAYTOOLS_QUEUE_PRODUCER_*``).
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings, get_settings
+from .aws_credentials import aws_credentials
 
 logger = get_logger()
 
@@ -113,16 +114,9 @@ def song_message(type_: str, song_id: str) -> dict[str, Any]:
 def client_factory(settings: Settings) -> Any:
     """An SQS client for this API's region, as ``cloudwatch.client_factory``
     makes its own; with no key configured, boto3's default chain applies."""
-    credentials: dict[str, str] = {}
-    if (
-        settings.EVALUATION_QUEUE_PRODUCER_KEY_ID
-        and settings.EVALUATION_QUEUE_PRODUCER_SECRET
-    ):
-        credentials = {
-            "aws_access_key_id": settings.EVALUATION_QUEUE_PRODUCER_KEY_ID,
-            "aws_secret_access_key": settings.EVALUATION_QUEUE_PRODUCER_SECRET,
-        }
-    return boto3.client("sqs", region_name=settings.AWS_REGION, **credentials)
+    return boto3.client(
+        "sqs", region_name=settings.AWS_REGION, **aws_credentials(settings)
+    )
 
 
 def reset() -> None:
