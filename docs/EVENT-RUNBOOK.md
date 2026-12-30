@@ -73,6 +73,11 @@ errors Discord channel and Sentry.
 | Dancers or staff told to slow down, or a Cloudflare "1015" page | A rate limit refused them | The API's per-user limit is far above what a person sends. A whole venue blocked at once is Cloudflare's per-IP ceiling (`cloudflare_rules.tf`): raise `requests_per_period` there, or disable that rule in the dashboard for the day and put it back after |
 | The queue page not changing for a minute | Normal: it polls once a minute, from a random start | Staff can press Refresh on Active Sessions |
 
+If it is a provider that is down (Cloudflare, Railway, AWS, Clerk or Google),
+or you are locked out of one, infra's
+[Losing a provider](https://github.com/mini-app-polis/infra/blob/main/docs/losing-a-provider.md)
+says what stops and what to do in the first hour.
+
 ## If the app goes down
 
 *Print this page.*
