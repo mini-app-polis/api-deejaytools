@@ -167,8 +167,10 @@ def test_the_client_uses_the_producer_key(
 ) -> None:
     settings = Settings.model_construct(
         AWS_REGION="us-east-2",
-        EVALUATION_QUEUE_PRODUCER_KEY_ID="AKIA_TEST",
-        EVALUATION_QUEUE_PRODUCER_SECRET="secret",
+        DEEJAYTOOLS_QUEUE_PRODUCER_KEY_ID="AKIA_TEST",
+        DEEJAYTOOLS_QUEUE_PRODUCER_SECRET="secret",
+        EVALUATION_QUEUE_PRODUCER_KEY_ID=None,
+        EVALUATION_QUEUE_PRODUCER_SECRET=None,
     )
     worker_queue.client_factory(settings)
     assert made == [
@@ -188,6 +190,8 @@ def test_without_a_key_the_default_chain_applies(
 ) -> None:
     settings = Settings.model_construct(
         AWS_REGION="us-east-1",
+        DEEJAYTOOLS_QUEUE_PRODUCER_KEY_ID=None,
+        DEEJAYTOOLS_QUEUE_PRODUCER_SECRET=None,
         EVALUATION_QUEUE_PRODUCER_KEY_ID=None,
         EVALUATION_QUEUE_PRODUCER_SECRET=None,
     )

@@ -53,18 +53,25 @@ class Settings(BaseSettings):
         default=None, description="Sentry DSN. Unset turns Sentry off."
     )
 
-    # CD-036. Credentials the request-metrics middleware publishes to
-    # CloudWatch with: the fleet's API identity, the same key pair
-    # api-kaianolevine-com publishes its metrics with (the EVALUATION_ prefix
-    # is historical; that IAM user holds cloudwatch:PutMetricData). Unset
-    # falls back to boto3's default chain. Only read in production, where
-    # the middleware records anything at all.
+    # This API's own AWS key, one per environment: it may send to
+    # deejaytools-worker-cog's queue (services.worker_queue) and, in
+    # production, publish the request-metrics middleware's metrics to
+    # CloudWatch (CD-036; the middleware records nothing elsewhere). Unset
+    # falls back to boto3's default chain.
     AWS_REGION: str = Field(default="us-east-1", description="AWS region.")
+    DEEJAYTOOLS_QUEUE_PRODUCER_KEY_ID: str | None = Field(
+        default=None, description="AWS access key id for the worker's queue."
+    )
+    DEEJAYTOOLS_QUEUE_PRODUCER_SECRET: str | None = Field(
+        default=None, description="AWS secret access key for the worker's queue."
+    )
+    # The key this API shared with api-kaianolevine-com: used only while its
+    # own is unset, and removed once every environment has its own.
     EVALUATION_QUEUE_PRODUCER_KEY_ID: str | None = Field(
-        default=None, description="AWS access key id for PutMetricData."
+        default=None, description="The shared AWS access key id, being retired."
     )
     EVALUATION_QUEUE_PRODUCER_SECRET: str | None = Field(
-        default=None, description="AWS secret access key for PutMetricData."
+        default=None, description="The shared AWS secret access key, being retired."
     )
 
     # POST /v1/feedback emails through Brevo when a key is set; unset, the
