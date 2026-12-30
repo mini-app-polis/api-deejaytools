@@ -65,8 +65,8 @@ class Settings(BaseSettings):
     DEEJAYTOOLS_QUEUE_PRODUCER_SECRET: str | None = Field(
         default=None, description="AWS secret access key for the worker's queue."
     )
-    # The key this API shared with api-kaianolevine-com: used only while its
-    # own is unset, and removed once every environment has its own.
+    # Fallback key pair, read only while this API's own is unset; remove it
+    # once every environment has its own.
     EVALUATION_QUEUE_PRODUCER_KEY_ID: str | None = Field(
         default=None, description="The shared AWS access key id, being retired."
     )
