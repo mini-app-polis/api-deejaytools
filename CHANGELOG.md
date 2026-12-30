@@ -1,3 +1,13 @@
+# [1.88.0](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.5...v1.88.0) (2026-12-30)
+
+### Bug Fixes
+
+* **review:** address the review's findings on [#525](https://github.com/mini-app-polis/api-deejaytools/issues/525) ([3c3b048](https://github.com/mini-app-polis/api-deejaytools/commit/3c3b048e994f0a7ee2145e7edc8e1636ad723db9))
+
+### Features
+
+* **aws:** send to the worker's queue with this API's own key ([5644a13](https://github.com/mini-app-polis/api-deejaytools/commit/5644a1390010046ed8ee1cf9e3ac71dd9b98cf9d))
+
 ## [1.87.5](https://github.com/mini-app-polis/api-deejaytools/compare/v1.87.4...v1.87.5) (2026-12-28)
 
 ### Bug Fixes
