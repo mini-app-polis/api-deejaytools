@@ -42,6 +42,7 @@ class FakeDrive:
         self.existing: dict[str, tuple[str, str]] = {}
         self.fail_upload: Exception | None = None
         self.gate: asyncio.Event | None = None
+        self.at_gate = asyncio.Event()
 
     async def find_song_file(
         self, *, key: str, value: str, **_: Any
@@ -54,11 +55,17 @@ class FakeDrive:
 
     async def upload_song_file(self, data: bytes, **kwargs: Any) -> str:
         if self.gate is not None:
+            self.at_gate.set()
             await self.gate.wait()
         if self.fail_upload is not None:
             raise self.fail_upload
         self.uploads.append({"data": data, **kwargs})
         return f"file-{len(self.uploads)}"
+
+    async def held(self) -> None:
+        """Wait until a build is held at the gate: claimed, and uploading."""
+        async with asyncio.timeout(30):
+            await self.at_gate.wait()
 
     async def share_song_file(self, file_id: str, emails: Any) -> ShareResult:
         self.shares.append((file_id, list(emails)))
@@ -75,6 +82,10 @@ def fake_drive(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeDrive]:
         monkeypatch.setattr(drive, name, getattr(fake, name))
     stand_in_worker.use_drive(fake)
     yield fake
+    # A test that failed with a build still held would leave the clean-up,
+    # which waits for every build, waiting for ever.
+    if fake.gate is not None:
+        fake.gate.set()
 
 
 def _form(upload_id: str, index: int, total: int, **extra: str) -> dict[str, str]:
@@ -871,6 +882,7 @@ async def test_interrupted_build_resumes_without_uploading_twice(
     alice = await person("alice")
     fake_drive.gate = asyncio.Event()
     song = await _upload(client, alice)
+    await fake_drive.held()
     # The process "dies": the in-flight build is abandoned, its lease runs out.
     for task in list(stand_in_worker._in_flight):
         task.cancel()
@@ -930,6 +942,7 @@ async def test_song_deleted_mid_build_has_its_file_deprecated(
     alice = await person("alice")
     fake_drive.gate = asyncio.Event()
     song = await _upload(client, alice)
+    await fake_drive.held()
     res = await client.delete(f"/v1/songs/{song['id']}", headers=alice.headers)
     assert res.status_code == 204
     fake_drive.gate.set()
@@ -1007,7 +1020,7 @@ async def test_build_taken_over_stops_without_writing(
     alice = await person("alice")
     fake_drive.gate = asyncio.Event()
     song = await _upload(client, alice)
-    await asyncio.sleep(0.05)  # the build is waiting on the Drive upload
+    await fake_drive.held()
     await db.execute("UPDATE song_uploads SET claim_id = 'the-new-owner'")
     fake_drive.fail_upload = RuntimeError("drive down")
     fake_drive.gate.set()
@@ -1034,7 +1047,7 @@ async def test_build_taken_over_after_upload_does_not_record(
     alice = await person("alice")
     fake_drive.gate = asyncio.Event()
     song = await _upload(client, alice)
-    await asyncio.sleep(0.05)
+    await fake_drive.held()
     await db.execute("UPDATE song_uploads SET claim_id = 'the-new-owner'")
     fake_drive.gate.set()
     await stand_in_worker.wait_for_builds()
