@@ -1005,7 +1005,7 @@ async def _held_build(
     """A song whose build is running (held at the Drive upload): id, claim."""
     drive.gate = asyncio.Event()
     song = await _upload(client, who)
-    await asyncio.sleep(0.05)
+    await drive.held()
     claim = await db.fetchval("SELECT claim_id FROM song_uploads")
     return song["id"], claim
 
